@@ -2,11 +2,13 @@
 
 pub(crate) mod access;
 pub mod apart;
+pub mod ask;
 pub mod catalog;
 pub mod dashboards;
 pub mod edge;
 pub mod files;
 pub mod fleet;
+pub mod fleet_rules;
 pub mod gate;
 pub mod history;
 pub mod metadata;
@@ -107,6 +109,8 @@ pub struct StudioState {
     pub tests: Option<Arc<dyn tests::ProjectTests>>,
     /// Bringing nodes, blocks and files into the project, under `blokctl dev` only (BLOK-446).
     pub plans: Option<Arc<dyn plans::ProjectPlans>>,
+    /// Asking for a workflow in words, under `blokctl dev` only (BLOK-451).
+    pub assistant: Option<Arc<dyn ask::Assistant>>,
     /// What the project is set to (BLOK-450).
     pub settings: Option<Arc<dyn settings::ProjectSettings>>,
     pub clock: Arc<dyn Clock>,

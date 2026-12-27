@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { ApiError } from "@/api/client";
 import { Button, Dialog, Input, KeyValue, Mono, Status } from "@/ds";
 import { count, duration, moment } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { split } from "@/lib/names";
 import { useSay } from "@/shell/Toasts";
 import { type Connection, type Connections, type TestAsk, type Tested, backTo, useConnect, useDisconnect, useRemove, useTest } from "./api";
@@ -13,7 +14,7 @@ import { askOf, labelOf, stateOf, troubleOf, workflows } from "./words";
 const NAMED = 3;
 
 function Users({ ids }: { ids: string[] }) {
-	if (!ids.length) return <Mono color="t3">ninguém</Mono>;
+	if (!ids.length) return <Mono color="t3">{t("ninguém")}</Mono>;
 	if (ids.length > NAMED) return <Mono>{workflows(ids.length)}</Mono>;
 	return (
 		<span className="cn-users">
@@ -60,7 +61,7 @@ export function ConnectionDialog({ connection, can, onClose }: { connection: Con
 	};
 	const enter = () =>
 		connect.mutate(backTo(name), {
-			onSuccess: ({ url }) => (url ? location.assign(url) : say({ text: `${name} conectada` })),
+			onSuccess: ({ url }) => (url ? location.assign(url) : say({ text: t("{name} conectada", { name }) })),
 			onError: (error) => say({ text: troubleOf(error), color: "red" }),
 		});
 
@@ -68,7 +69,7 @@ export function ConnectionDialog({ connection, can, onClose }: { connection: Con
 		const done = () => {
 			setAsking(null);
 			setResult(null);
-			say({ text: `${name} guardada` });
+			say({ text: t("{name} guardada", { name }) });
 		};
 		return <ConnectionForm title={name} name={name} asks={connection.asks} at={asking.at} onClose={() => setAsking(null)} onDone={done} />;
 	}
@@ -77,19 +78,19 @@ export function ConnectionDialog({ connection, can, onClose }: { connection: Con
 	if (asking?.do === "cost") {
 		return (
 			<Dialog
-				title={`Testar ${name}?`}
+				title={t("Testar {name}?", { name })}
 				onClose={() => setAsking(null)}
 				onSubmit={() => run({ inputs: asking.inputs, confirm: true })}
 				actions={
 					<>
-						<Button onClick={() => setAsking(null)}>Cancelar</Button>
+						<Button onClick={() => setAsking(null)}>{t("Cancelar")}</Button>
 						<Button submit variant="primary" disabled={test.isPending}>
-							Testar
+							{t("Testar")}
 						</Button>
 					</>
 				}
 			>
-				<p>O serviço cobra por esta chamada.</p>
+				<p>{t("O serviço cobra por esta chamada.")}</p>
 				<p style={{ color: "var(--t2)" }}>{asking.cost}</p>
 			</Dialog>
 		);
@@ -104,63 +105,63 @@ export function ConnectionDialog({ connection, can, onClose }: { connection: Con
 				<>
 					{!empty && (account ? can.connect && state !== "not_connected" : can.write) && (
 						<Button variant="danger" icon={account ? "plug" : "trash"} onClick={() => setAsking({ do: "remove" })}>
-							{account ? "Desligar" : "Tirar"}
+							{account ? t("Desligar") : t("Tirar")}
 						</Button>
 					)}
 					{connection.canTest && state !== "not_connected" && (
 						<Button variant="secondary" icon="play" disabled={test.isPending} onClick={() => run({})}>
-							{test.isPending ? "Testando" : "Testar"}
+							{test.isPending ? t("Testando") : t("Testar")}
 						</Button>
 					)}
 					{account && can.connect && (state !== "ok" || !!connection.missingScopes?.length) && (
 						<Button variant="primary" icon="refresh" disabled={connect.isPending} onClick={enter}>
-							{state === "not_connected" ? "Entrar" : "Entrar de novo"}
+							{state === "not_connected" ? t("Entrar") : t("Entrar de novo")}
 						</Button>
 					)}
 					{!account && can.write && (empty || state === "refused" || state === "unreadable") && (
 						<Button variant="primary" onClick={() => setAsking({ do: "fields" })}>
-							{empty ? "Preencher" : "Trocar"}
+							{empty ? t("Preencher") : t("Trocar")}
 						</Button>
 					)}
 				</>
 			}
 		>
 			<div className="cn-rows">
-				<KeyValue label="Estado">
+				<KeyValue label={t("Estado")}>
 					<Status look={look.look}>{look.word}</Status>
 				</KeyValue>
 				{result && (
-					<KeyValue label="Teste">
-						{result.error ? <span className="cn-why">{troubleOf(result.error)}</span> : <Status look="ok">Respondeu em {duration(result.tookMs)}</Status>}
+					<KeyValue label={t("Teste")}>
+						{result.error ? <span className="cn-why">{troubleOf(result.error)}</span> : <Status look="ok">{t("Respondeu em")} {duration(result.tookMs)}</Status>}
 					</KeyValue>
 				)}
 				{since != null && (
-					<KeyValue label="Desde">
+					<KeyValue label={t("Desde")}>
 						<Mono>{moment(since)}</Mono>
 					</KeyValue>
 				)}
 				{stopped.length > 0 && (
-					<KeyValue label="Parou">
+					<KeyValue label={t("Parou")}>
 						<Users ids={stopped} />
 					</KeyValue>
 				)}
 				{connection.error && (
-					<KeyValue label="Motivo">
+					<KeyValue label={t("Motivo")}>
 						<span className="cn-why">{connection.error}</span>
 					</KeyValue>
 				)}
 				{connection.account && (
-					<KeyValue label="Conta">
+					<KeyValue label={t("Conta")}>
 						<Mono>{connection.account}</Mono>
 					</KeyValue>
 				)}
 				{account && !connection.renewsItself && connection.expiresAtMs != null && (
-					<KeyValue label="Vence">
+					<KeyValue label={t("Vence")}>
 						<Mono>{moment(connection.expiresAtMs)}</Mono>
 					</KeyValue>
 				)}
 				{!!connection.missingScopes?.length && (
-					<KeyValue label="Faltou permitir">
+					<KeyValue label={t("Faltou permitir")}>
 						<Mono color="rtxt">{connection.missingScopes.join(", ")}</Mono>
 					</KeyValue>
 				)}
@@ -169,21 +170,21 @@ export function ConnectionDialog({ connection, can, onClose }: { connection: Con
 						.filter((ask) => ask.given || lacking.includes(ask))
 						.map((ask) => (
 							<KeyValue key={ask.name} label={<span title={ask.about ?? undefined}>{labelOf(ask.name)}</span>}>
-								<Mono color={ask.given ? "t2" : "t3"}>{ask.given ? "guardado" : "vazio"}</Mono>
+								<Mono color={ask.given ? "t2" : "t3"}>{ask.given ? t("guardado") : t("vazio")}</Mono>
 								{can.write && (
-									<Button compact variant="secondary" onClick={() => setAsking({ do: "fields", at: ask.name })} label={`${ask.given ? "Trocar" : "Preencher"} ${labelOf(ask.name)}`}>
-										{ask.given ? "Trocar" : "Preencher"}
+									<Button compact variant="secondary" onClick={() => setAsking({ do: "fields", at: ask.name })} label={`${ask.given ? t("Trocar") : t("Preencher")} ${labelOf(ask.name)}`}>
+										{ask.given ? t("Trocar") : t("Preencher")}
 									</Button>
 								)}
 							</KeyValue>
 						))}
-				<KeyValue label="Usada por">
+				<KeyValue label={t("Usada por")}>
 					<Users ids={usedBy} />
 				</KeyValue>
 				{budget && (
-					<KeyValue label={budget.perMs === 86_400_000 ? "Hoje" : `Em ${duration(budget.perMs)}`}>
+					<KeyValue label={budget.perMs === 86_400_000 ? t("Hoje") : t("Em {time}", { time: duration(budget.perMs) })}>
 						<Mono color={budget.used >= budget.limit ? "rtxt" : "t2"}>
-							{count(budget.used)} de {count(budget.limit)}
+							{count(budget.used)} {t("de")} {count(budget.limit)}
 						</Mono>
 					</KeyValue>
 				)}
@@ -198,11 +199,11 @@ function Remove({ connection, onClose, onDone }: { connection: Connection; onClo
 	const remove = useRemove(name);
 	const leave = useDisconnect(name);
 	const say = useSay();
-	const word = account ? "Desligar" : "Tirar";
+	const word = account ? t("Desligar") : t("Tirar");
 	const act = () => {
 		const told = {
 			onSuccess: () => {
-				say({ text: account ? `${name} desligada` : `${name} tirada`, color: "port" as const });
+				say({ text: account ? t("{name} desligada", { name }) : t("{name} tirada", { name }), color: "port" as const });
 				onDone();
 			},
 			onError: (error: ApiError) => say({ text: troubleOf(error), color: "red" }),
@@ -210,7 +211,7 @@ function Remove({ connection, onClose, onDone }: { connection: Connection; onClo
 		if (account) leave.mutate(undefined, told);
 		else remove.mutate(undefined, told);
 	};
-	const text = usedBy.length === 0 ? "Nenhum workflow usa esta conexão." : usedBy.length === 1 ? "1 workflow usa esta conexão e vai parar." : `${workflows(usedBy.length)} usam esta conexão e vão parar.`;
+	const text = usedBy.length === 0 ? t("Nenhum workflow usa esta conexão.") : usedBy.length === 1 ? t("1 workflow usa esta conexão e vai parar.") : t("{count} usam esta conexão e vão parar.", { count: workflows(usedBy.length) });
 	return (
 		<Dialog
 			title={`${word} ${name}?`}
@@ -218,7 +219,7 @@ function Remove({ connection, onClose, onDone }: { connection: Connection; onClo
 			onSubmit={act}
 			actions={
 				<>
-					<Button onClick={onClose}>Cancelar</Button>
+					<Button onClick={onClose}>{t("Cancelar")}</Button>
 					<Button submit variant="danger" icon={account ? "plug" : "trash"} disabled={remove.isPending || leave.isPending}>
 						{word}
 					</Button>
@@ -236,14 +237,14 @@ function Inputs(p: { name: string; ask: string[]; busy: boolean; onClose: () => 
 	const whole = p.ask.every((one) => values[one]?.trim());
 	return (
 		<Dialog
-			title={`Testar ${p.name}`}
+			title={t("Testar {name}", { name: p.name })}
 			onClose={p.onClose}
 			onSubmit={() => whole && p.onSend(values)}
 			actions={
 				<>
-					<Button onClick={p.onClose}>Cancelar</Button>
+					<Button onClick={p.onClose}>{t("Cancelar")}</Button>
 					<Button submit variant="primary" disabled={p.busy || !whole}>
-						Testar
+						{t("Testar")}
 					</Button>
 				</>
 			}

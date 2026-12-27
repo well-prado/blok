@@ -26,7 +26,7 @@ const CHECK: Duration = Duration::from_mins(5);
 const TEST: Duration = Duration::from_mins(20);
 const RUN: Duration = Duration::from_mins(2);
 
-pub(super) struct Tools {
+pub(crate) struct Tools {
     project: PathBuf,
     allow_code: bool,
     app: runs::App,
@@ -90,7 +90,7 @@ struct Add {
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Kind {
+pub(crate) enum Kind {
     Connector,
     Node,
     Block,
@@ -143,7 +143,7 @@ fn args<T: DeserializeOwned>(given: Value) -> Result<T, BlokError> {
 }
 
 impl Tools {
-    pub(super) fn new(project: &Path, app: &str, allow_code: bool) -> Result<Self, BlokError> {
+    pub(crate) fn new(project: &Path, app: &str, allow_code: bool) -> Result<Self, BlokError> {
         let io = |e: std::io::Error| crate::project::cli_io("open the project", &e);
         Ok(Self {
             project: project.canonicalize().map_err(io)?,
@@ -159,7 +159,7 @@ impl Tools {
         serde_json::from_str(DESCRIBED).unwrap_or(Value::Null)
     }
 
-    pub(super) async fn call(&self, name: &str, given: Value) -> Answer {
+    pub(crate) async fn call(&self, name: &str, given: Value) -> Answer {
         let _turn = self.turn.lock().await;
         self.answer(name, given)
             .await
@@ -292,6 +292,22 @@ impl Tools {
                 .map_err(|e| BlokError::unexpected(e.to_string(), "cli.mcp"))?
         });
         fetched.await.map(PathBuf::as_path)
+    }
+
+    /// Whether the project could bring `name` from BLOK or its catalog; an error when nobody can
+    /// tell.
+    pub(crate) async fn offers(&self, kind: Kind, name: &str) -> Result<bool, BlokError> {
+        if matches!(kind, Kind::Block) {
+            let blocks = blok_registry::builtin_block_catalog();
+            return Ok(blocks.iter().any(|block| block.name == name));
+        }
+        let catalog = Catalog::open(self.catalog().await?.to_str(), None)?;
+        let is_it = |entry: &Value| entry["name"] == name;
+        Ok(match kind {
+            Kind::Connector => catalog.connectors.iter().any(is_it),
+            Kind::Recipe => catalog.recipes.iter().any(is_it),
+            _ => published_contract(&catalog, name).is_some(),
+        })
     }
 
     async fn search(&self, words: &str) -> Answer {

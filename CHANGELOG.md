@@ -13,9 +13,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Upgrade
 
-- A Studio key without `seeValues` now gets 403 from `GET /__blok/api/logs/count` for `q`, `sum` or a `by` other than `level`, `app`, `replica`,
-  `source` and `environment` (BLOK-567).
-- The label `instance` of the app's own series is now `host:port`: change a panel or an alert that names one (BLOK-456).
 - `blokctl check` warns when two PHP files declare the same function or class, or two Elixir files the same module: the nodes of each language share one
   worker, where the second file never loaded, or replaced the first one's code. Give each PHP file its own `namespace` (and write `\BlokError` in it), and name
   each Elixir module after its node.
@@ -30,14 +27,66 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`ctx.kv` in every language (BLOK-681).** Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart handlers use the host's key-value store as
   JavaScript and Python do: `get`, `set`, `delete`, `incr` and `publish`, in the forms of the languages guide. `blokctl check` asks for the `kv` effect in all of
   them. A time to live or a step that is not a whole number is now refused with `kv_invalid`; it ended the worker before.
+- **A Go, Java, Kotlin, Swift, C# or Python node may have more than one file (BLOK-656).** What is beside the handler is part of it, and so is a module
+  its contract lists in `uses.modules`. Two nodes may each have a `helper` with the same names. The
+  [languages guide](docs/guides/languages.md) also shows the database, a connection and long numbers in every language (BLOK-661).
+
+### Fixed
+
+- **An accent or an emoji no longer breaks an Elixir node (BLOK-653)**, nor a Ruby one on a machine with no locale (a service, a CI job, a bare container); and Java and
+  Kotlin build in a folder with an accent there (BLOK-654).
+- **C# and Swift: a field the output requires and may be null is sent as null (BLOK-655).** It was left out, and the step failed with `invalid_output`.
+- **Two nodes of one language no longer mix their code (BLOK-658):** two Ruby helpers with the same method, or two Elixir modules with the same name, such as the
+  ones `blokctl new node` wrote for `pay@1` and `pay@2`, answered with the other node's.
+- **`blokctl dev` runs what you just edited:** Dart reloads at all (BLOK-666), Rust and Dart see an edited helper file (BLOK-657), Python an edit made in the
+  same second as another (BLOK-667), and a change in `lib/` or in `uses.modules` counts (BLOK-668).
+- **A broken file that Elixir nodes share answers its error (BLOK-672)** instead of leaving every Elixir node waiting.
+- **Go keeps a whole number past 2^53 (BLOK-659)** as an `int64`, and `blok.Int` reads either kind; Swift keeps it in an open field (BLOK-670).
+- **Smaller ones:** Kotlin's `count("orders", 1)` compiles (BLOK-660), a compiler's error in Java, Kotlin or C# names the right line (BLOK-669),
+  `blokctl runtime list` shows Elixir's version, not Erlang's (BLOK-662), and `blokctl test` shows a long error once (BLOK-663).
+
+## [3.0.0-beta.44] — 2026-12-27
+
+Studio edits a published app through Git, shows and queries its tables, and drafts a workflow from words; far more of n8n comes over; and the docs site covers every subject.
+
+### Upgrade
+
+- `blokctl upgrade` brings `@blok/webhooks` 3.1.2 and `@blok/notifications` 4.0.2, which close BLOK-616 below. An app that sends to addresses its
+  users typed should take them.
+- An event published to a realtime channel needs a name of 1 to 128 bytes with no line breaks or control characters (400 `invalid_event`).
+- A Studio key without `seeValues` now gets 403 from `GET /__blok/api/logs/count` for `q`, `sum` or a `by` other than `level`, `app`, `replica`,
+  `source` and `environment` (BLOK-567).
+- The label `instance` of the app's own series is now `host:port`: change a panel or an alert that names one (BLOK-456).
+- Rules of `alerts/rules.json` now count every replica of `serve` (BLOK-555): raise a limit that was set for one replica, and write `sum(..)` or `max(..)` where one
+  alert for the app is wanted, not one for each `instance`.
+- A cron or a `channel` workflow whose only change is one commit no longer has a row in `blok_runs` for each run (BLOK-557), and a run of one that changed
+  nothing is in the history once a minute. Count its runs with `/metrics`, or set `BLOK_TRACE_RUNS_PER_SECOND=all` to keep them all.
+- `blokctl serve` now sends `Strict-Transport-Security: max-age=31536000`, without `includeSubDomains`. An app that wants every subdomain on https
+  too says so in blok.json: `"defaults": { "response": { "headers": { "Strict-Transport-Security": "max-age=31536000; includeSubDomains" } } }` (BLOK-645).
+
+### Added
+
+- **Studio in English and Portuguese (BLOK-634).** It follows the browser's language, English when that is neither, and Settings has the choice. A test
+  keeps every text in both. See [Studio](docs/guides/studio.md#the-language).
+- **Ask for a workflow in words, in Studio (BLOK-451).** Say what you want ("when an order arrives, tell the team in Slack") and the blocks appear dashed
+  over the drawing, already checked. They stay only if you accept them, and you still save. It uses your own AI account (Claude, or any service with OpenAI's
+  API, one on your machine included), set in the settings; without a key the button is not there. The model is told names and contracts of nodes, never
+  runs, secrets or the values written in the workflow. `blokctl dev` only.
+  See [Asking for a workflow in words](docs/guides/studio-api.md#asking-for-a-workflow-in-words).
 - **The app's tables in Studio (BLOK-452).** The new Tables area lists the tables of the app with how many rows each has and the workflows that write
   and read it, then its rows: filters, order, a row open in place with its links to other tables, and on a phone. It only reads. The rows ask for a new
   permission, `seeTables`, that no existing key has: `blokctl studio keys add --name Ana --can see,seeTables`. Columns that hold a password or a token
   are hidden from everybody, a search stops after 2 seconds, and each reading is recorded with the columns it was filtered by. See
   [Studio](docs/guides/studio.md) and [the Studio API](docs/guides/studio-api.md).
+- **A query is written inside its block (BLOK-586).** A database block picks a query, or starts a new one from a table; what the database refuses is
+  said under its line, with the name that was meant; "Test" runs it before it is a file, and it is saved with the workflow. A query that others
+  run says so. New routes: `GET /queries`, `POST /queries/check`.
+- The start of a route lists the fields of its request, to add, rename and require without writing a schema (BLOK-587).
+- A run kept as a test can hold the route to its status and to the fields of its answer you choose (BLOK-590).
+- The map of an app with more than 60 workflows is of its folders, each opening in place (BLOK-591).
 - **Workflows of a published app are edited in Studio, through Git (BLOK-458, CLOUD-513).** With `"studio": { "git": { "repository": "owner/name" } }` in
   blok.json and a token in the connection `studio-git`, `blokctl studio serve` saves each change as a commit on `blok-studio/<branch>`, and the button
-  Publicar shows what waits, with its problems and the repository's tests, and opens a pull request or joins it. A protected branch takes only a pull
+  Publish shows what waits, with its problems and the repository's tests, and opens a pull request or joins it. A protected branch takes only a pull
   request, and nothing is ever forced. New routes `/__blok/api/v1/publish`. A panel gives the repository and a short token with its ticket (`git`), and
   then may give `edit`.
 - **The Studio inside a panel holds up better against its own guests.** A security review of `studio serve --tickets` found no way from one project
@@ -58,9 +107,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Panels and Logs show every replica (BLOK-456).** With `--backend blok` each process of `serve` keeps its own numbers and lines; Studio now asks
   all of them and shows one answer, also from `blokctl studio serve`. A replica that does not answer is named (`missing`), never left out in silence.
   The label `instance` of the app's own series is now `host:port`.
-- **A Go, Java, Kotlin, Swift, C# or Python node may have more than one file (BLOK-656).** What is beside the handler is part of it, and so is a module
-  its contract lists in `uses.modules`. Two nodes may each have a `helper` with the same names. The
-  [languages guide](docs/guides/languages.md) also shows the database, a connection and long numbers in every language (BLOK-661).
 - **Agents of n8n with tools and a memory come over (BLOK-541).** `blokctl import n8n` makes them a step of `@blok/agent`, and each tool a workflow whose
   `input` says what the model fills (`$fromAI`): services, HTTP Request, workflows, code, the calculator, another agent and MCP servers.
 - **Vector stores of n8n come over (BLOK-551)**: Supabase, Qdrant, Pinecone, Postgres and the Simple Vector Store, as a step, as an agent's tool and
@@ -77,9 +123,45 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Files that n8n kept on its disk, and its S3 steps, go to a bucket (BLOK-542)**, with the catalog's `s3/*` Nodes.
 - **A question to a whole Slack channel or Telegram group (BLOK-540).** An approver's address may be the channel's id: anybody in it answers, and the trail
   keeps who pressed. It needs the recipes `approvals-slack` or `approvals-telegram` 1.1.0.
+- **Guides for what had none (BLOK-649)**: writing a workflow, testing, ready parts and upgrades, connections and secrets, and BLOK Cloud. The
+  documentation site has a search, a menu by subject, a dark mode, a layout for phones and links to each section.
+- **`http/request@1` takes a connected account as its `auth` (BLOK-611).** The account's token goes as `Authorization: Bearer`, renewed by BLOK, and its
+  other fields stay out of the request.
+- **163 more operations of services of n8n come over (BLOK-605)**: Outlook, Teams, Excel, Google Analytics, Contacts, Slides and Tasks, Shopify, WooCommerce,
+  QuickBooks, MongoDB, Trello, Baserow, Spotify and others, Edit Image, and a post with a picture on LinkedIn.
+- **A workflow of n8n that starts with a call of a service comes over (BLOK-609)**: GitHub, Shopify, Calendly, ClickUp, Linear, Typeform, Stripe and HubSpot,
+  with the signature checked, and Jotform, Pipedrive, Postmark and Gumroad; Google Calendar and Outlook are listened to.
+- **What n8n saw in past runs, two lists side by side, and zips (BLOK-607)**: Remove Duplicates over its past runs, Compare Datasets, Rename Keys and Compression.
+- **A photo in the question to a model, Ollama, and answers read as a list come over (BLOK-606)**, and so does a file as the answer to a webhook (BLOK-608).
+
+### Changed
+
+- In the list of runs, what a schedule ran is one row, with how many times it ran and failed (BLOK-589). `GET /runs/schedules` answers them, and
+  `startedBy=!cron` leaves them out of `GET /runs`.
+- **Alert rules count every replica (BLOK-555).** The replica that evaluates `alerts/rules.json` asks the others for their numbers, so a rule on a sum
+  fires when the whole app passes the limit. When one does not answer, the alert and its notification say which, and no alert ends meanwhile.
+- **A cron or a channel that makes one commit keeps no run for each tick (BLOK-557).** One of every second stored 86,400 runs a day, with steps,
+  spans and leases. Its mark now moves in the same commit as its work, so a crash neither loses a tick nor writes one twice. A tick that changes nothing is
+  in the history once a minute, a tick's lease lasts a minute instead of a day, and `blokctl check` warns (`busy-cron`) about a cron under a
+  minute that still stores every run. ADR 0059 has the rules.
+- **`blokctl new workflow` writes a route that already works (BLOK-625).** It reads the node's contract and fills the step's inputs from the request, the
+  trigger's `body` or `query` schema, a status for each error, the connections the node needs and the description. With
+  `--node open-meteo/search-place@1` the check used to list 10 problems; now it passes and the route answers. For a built-in node that acts, such as
+  `http/request@1` or `db/query@1`, it writes only the errors and says which inputs are left: an address or a query never comes from the caller.
+- The first commands say what comes next (BLOK-630): `init` ends with `cd my-app && blokctl dev`, `node add` says when a connection is optional, and
+  the help of each command no longer speaks in internal codes.
+- `blokctl run nightly` suggests `blokctl run workflows/nightly@1` (BLOK-629).
 
 ### Fixed
 
+- **The Studio inside a panel says when an app wrote no release yet (BLOK-637)**, instead of "Nenhum workflow ainda": the ticket is answered with
+  `studio_not_published`, and the page asks to publish the app again.
+- **An own host of BLOK Cloud no longer restarts every app when the system updates libc6 (CLOUD-588).** systemd starts itself again at that moment, and
+  the agent took its silence for apps that had stopped. Now it asks again.
+- **An app on a root domain no longer shuts the plain http of its neighbours (BLOK-645).** `blokctl serve` sent `includeSubDomains` by default: one visit
+  to an app on `example.com` made that browser refuse http on every other site of the domain for a year. The next visit clears it.
+- **A request held for a sleeping app survives a restart of the host's edge (BLOK-623).** The edge that stops no longer hears the agent, so a request it
+  still held was cut when the drain ended. It now wakes the app through the edge that took over, and passes the request on.
 - In Studio, choosing from a list inside the filters of the runs no longer closes the filters.
 - **A first walk through the Studio with two real apps.** Building: blocks are found by their name in Portuguese, the most used come first, and
   "e-mail" finds "email"; the start of a route asks for the app's access rule, without which it could not be saved; the body typed in "Rodar com"
@@ -90,25 +172,42 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - `blokctl studio` takes `--db` and `--workers`, as `blokctl dev` does.
 - Starting on SQLite no longer lists `.postgres.sql` migrations as applied: it says how many did nothing there. `blokctl runtime list` no longer takes
   an address in `JAVA_TOOL_OPTIONS` for the version of Java.
-- **An accent or an emoji no longer breaks an Elixir node (BLOK-653)**, nor a Ruby one on a machine with no locale (a service, a CI job, a bare container); and Java and
-  Kotlin build in a folder with an accent there (BLOK-654).
-- **C# and Swift: a field the output requires and may be null is sent as null (BLOK-655).** It was left out, and the step failed with `invalid_output`.
-- **Two nodes of one language no longer mix their code (BLOK-658):** two Ruby helpers with the same method, or two Elixir modules with the same name, such as the
-  ones `blokctl new node` wrote for `pay@1` and `pay@2`, answered with the other node's.
-- **`blokctl dev` runs what you just edited:** Dart reloads at all (BLOK-666), Rust and Dart see an edited helper file (BLOK-657), Python an edit made in the
-  same second as another (BLOK-667), and a change in `lib/` or in `uses.modules` counts (BLOK-668).
-- **A broken file that Elixir nodes share answers its error (BLOK-672)** instead of leaving every Elixir node waiting.
-- **Go keeps a whole number past 2^53 (BLOK-659)** as an `int64`, and `blok.Int` reads either kind; Swift keeps it in an open field (BLOK-670).
-- **Smaller ones:** Kotlin's `count("orders", 1)` compiles (BLOK-660), a compiler's error in Java, Kotlin or C# names the right line (BLOK-669),
-  `blokctl runtime list` shows Elixir's version, not Erlang's (BLOK-662), and `blokctl test` shows a long error once (BLOK-663).
+- **A file saved with an error says so in Studio (BLOK-588).** `blokctl dev` went on with the version before it and only the terminal said why: now
+  there is a notice with the file, the line and the message, gone once the file loads. The same when the server of the app's pages did not start. On the canvas
+  a notice opens the code at the wrong line.
+- In an app of hundreds of workflows, Studio's map asked for each one of them, and the search waited behind them (BLOK-593): it now reads only the
+  ones with a run to draw, and a node's page none.
+- In Studio, what the check finds is said in few words under its block, with the whole message one press away (BLOK-592), and the list of data no
+  longer covers the field it fills, nor spells out `[REDACTED]` letter by letter (BLOK-594).
+- The commands that read a catalog delete the clone they made in the temporary folder, 70 MB each (BLOK-595).
 - **Two MCP servers of one app may each have a tool with the same name (BLOK-597).** `blokctl check` refused it, though each server lists only its own.
 - **What n8n's Extract from File gives (BLOK-542):** the file's content alone, unless the step keeps the item it came with.
+- **`.xml`, `.webmanifest` and `.pdf` files of `public/` are served with their own type (BLOK-651)**, not as a download.
 - **A cron that only reads no longer loses its turn when a deploy stops its worker (BLOK-603).** A platform may stop every process of a container at
   once. The tick then ended as `worker_lost`, was logged as a failure and nothing ran it again. It now runs once more, on a fresh worker. A cron
   with effects is a durable run, which was already handed to the next replica.
 - **A Python program that hosts the kernel (`blok_pyo3`) no longer aborts as it ends (BLOK-613).** A step past its `timeoutMs` still runs after its
   call answered, and one that came back while Python closed took the process down with exit code 134. The exit now waits for it, as Python does
   for its own threads; Ctrl-C ends the wait.
+
+### Security
+
+- **`webhooks/deliver@1` and `notifications/dispatch@1` send to the address they checked (BLOK-616).** The name was looked up twice, once to refuse the
+  server's own network and once to connect, so a name whose answer changed in between could lead inside. Host and certificate are still the name's.
+- **A realtime event's name with a line break no longer breaks the SSE streams of its channel (BLOK-614).** It is refused, and one that an older replica
+  passes on is shown on one line.
+- **`POST /__blok/api/v1/connections/<name>/test` takes only the inputs its connector asks for (BLOK-615).** Others could turn the connector's harmless
+  read into another call.
+- Waking a database that slept no longer writes "LISTEN lost its connection (attempted to acquire a connection on a closed pool)" (BLOK-604).
+- **`blokctl new workflow` wrote over a workflow with the same name (BLOK-624).** It now refuses, whether that one is in JSON, TypeScript or Rust.
+- **A new project's `.gitignore` left `.env` out (BLOK-627)**, where the `compose.yaml` of `blokctl deploy init` keeps the database's password. `init`
+  now lists `.env`, `node_modules/` and `.blok/mail-outbox/`, and `deploy init --target compose` adds `.env` to a project that lacks it.
+- `blokctl doctor --reuse` no longer sends a node that does arithmetic to `data/map@1`, which cannot (BLOK-628).
+
+### Documentation
+
+- [Getting started](docs/getting-started.md) and the README's first node work as written, and CI runs the page (BLOK-626). The guides' workflows pass
+  `blokctl doctor --workflows` in their names (BLOK-631), and the queues guide shows how to run a cron now.
 
 ## [3.0.0-beta.43] — 2026-12-27
 

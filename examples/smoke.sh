@@ -35,7 +35,8 @@ case $1 in
     call 200 POST /auth/login '{"email":"ana@example.com","password":"a long passphrase"}' >/dev/null
     ;;
   saas-pilot)
-    call 200 GET /login | grep -q '<html'
+    page=$(call 200 GET /login)
+    [[ $page == *'<html'* ]]
     token=$(sign_up ana)
     call 201 POST /projects '{"name":"Launch"}' >/dev/null
     ;;

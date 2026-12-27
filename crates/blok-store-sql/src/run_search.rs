@@ -173,6 +173,12 @@ impl Table {
         }
         sql.equals(&format!("{alias}.workflow_id"), search.workflow_id.as_ref());
         sql.equals(&format!("{alias}.started_by"), search.started_by.as_ref());
+        if let Some(by) = &search.not_started_by {
+            let by = sql.text(by);
+            sql.and(format!(
+                "({alias}.started_by IS NULL OR {alias}.started_by <> {by})"
+            ));
+        }
         sql.equals(&format!("{alias}.subject"), search.subject.as_ref());
     }
 
@@ -680,7 +686,7 @@ fn listed(row: &AnyRow) -> Result<RunRecord, BlokError> {
         facts: RunFacts {
             started_by: text("started_by")?,
             subject: text("subject")?,
-            tags: BTreeMap::new(),
+            ..RunFacts::default()
         },
         lease: RunLease {
             attempt: int("attempt")?.unwrap_or_default(),

@@ -9,6 +9,7 @@ import { durationSeconds, promDuration, refreshMs, stepFor } from "@/lib/dashboa
 import type { BlokDashboard, DashboardPanel, DashboardVariable } from "@/lib/dashboard/types";
 import { ALL_VALUE, initialValue, interpolate, variableQuery } from "@/lib/dashboard/variables";
 import { ago, duration } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { split } from "@/lib/names";
 import { LogLines } from "./LogLines";
 import { Since } from "./parts";
@@ -60,7 +61,7 @@ export function Board({ board, minutes, pick, onPick, bare, tools }: BoardProps)
 	if (!board.panels.length && !tools) {
 		return (
 			<div className="page-mid">
-				<Empty title="Nada para mostrar ainda" />
+				<Empty title={t("Nada para mostrar ainda")} />
 			</div>
 		);
 	}
@@ -92,7 +93,7 @@ export function Board({ board, minutes, pick, onPick, bare, tools }: BoardProps)
 }
 
 function choices(one: DashboardVariable, found: string[]) {
-	const all = one.includeAll ? [{ value: ALL_VALUE, text: `${one.label ?? one.name}: todos` }] : [];
+	const all = one.includeAll ? [{ value: ALL_VALUE, text: t("{label}: todos", { label: one.label ?? one.name }) }] : [];
 	return [...all, ...[...(one.options ?? []), ...found].map((value) => ({ value, text: value.startsWith("workflows/") ? split(value).name : value }))];
 }
 
@@ -113,9 +114,9 @@ function Failed({ error, off, retry }: { error: unknown; off: string; retry: () 
 				off
 			) : (
 				<>
-					<span title={error instanceof Error ? error.message : undefined}>Não deu para ler</span>
+					<span title={error instanceof Error ? error.message : undefined}>{t("Não deu para ler")}</span>
 					<Button compact variant="secondary" icon="refresh" onClick={retry}>
-						Tentar de novo
+						{t("Tentar de novo")}
 					</Button>
 				</>
 			)}
@@ -128,7 +129,7 @@ function Numbers(tile: Tile) {
 	const asks = panel.queries ?? [];
 	const reads = useQueries({ queries: asks.map(({ expr }) => (panel.type === "timeseries" ? observe.line(fill(expr), span, every) : observe.value(fill(expr), every))) });
 	const broken = reads.find((read) => read.isError && !read.data);
-	if (broken) return <Failed error={broken.error} off="O app não guarda números" retry={broken.refetch} />;
+	if (broken) return <Failed error={broken.error} off={t("O app não guarda números")} retry={broken.refetch} />;
 	if (reads.some((read) => read.isPending)) return <Quiet>…</Quiet>;
 	const since = reads.flatMap((read) => read.data ?? []).find((one) => one.since)?.since;
 	return (
@@ -151,7 +152,7 @@ function LogNumbers(tile: Tile) {
 	const asks = panel.queries?.length ? panel.queries : [{ expr: "", legend: undefined }];
 	const reads = useQueries({ queries: asks.map(({ expr }) => observe.logCount({ q: fill(expr) || undefined, by, sum, level, app, limit }, span, panel.type !== "timeseries", every)) });
 	const broken = reads.find((read) => read.isError && !read.data);
-	if (broken) return <Failed error={broken.error} off="O app não guarda logs" retry={broken.refetch} />;
+	if (broken) return <Failed error={broken.error} off={t("O app não guarda logs")} retry={broken.refetch} />;
 	if (reads.some((read) => read.isPending)) return <Quiet>…</Quiet>;
 	return <Draw {...tile} span={span} series={reads.flatMap((read, index) => (read.data ?? []).map((one) => ({ ...one, name: nameOf(one.labels, asks[index]?.legend) })))} />;
 }
@@ -166,7 +167,7 @@ function Draw({ panel, span, series }: Tile & { series: Drawing[] }) {
 			</div>
 		);
 	}
-	if (!drawn.length) return <Quiet>{panel.noValue ?? "Sem valor"}</Quiet>;
+	if (!drawn.length) return <Quiet>{panel.noValue ?? t("Sem valor")}</Quiet>;
 	const last = (one: Drawing) => one.points.at(-1)?.[1] ?? Number.NaN;
 	switch (panel.type) {
 		case "timeseries": {
@@ -210,7 +211,7 @@ function Draw({ panel, span, series }: Tile & { series: Drawing[] }) {
 					<Table
 						label={panel.title}
 						minWidth={names.length * 110 + 100}
-						columns={[...names.map((name) => ({ name, width: "minmax(0, 1fr)" })), { name: "Valor", width: "100px", align: "right" as const }]}
+						columns={[...names.map((name) => ({ name, width: "minmax(0, 1fr)" })), { name: t("Valor"), width: "100px", align: "right" as const }]}
 						rows={ranked(drawn).map(({ labels, value }, index) => ({
 							key: String(index),
 							cells: [
@@ -232,8 +233,8 @@ function Draw({ panel, span, series }: Tile & { series: Drawing[] }) {
 function LogTile({ panel, span, fill, every }: Tile) {
 	const { level, app, limit = 50 } = panel.options ?? {};
 	const lines = useQuery(observe.logs({ q: fill(panel.queries?.[0]?.expr ?? "") || undefined, level, app }, span.seconds, limit, every));
-	if (lines.isError && !lines.data) return <Failed error={lines.error} off="O app não guarda logs" retry={lines.refetch} />;
-	if (!lines.data?.length) return <Quiet>{lines.isPending ? "…" : "Nenhuma linha"}</Quiet>;
+	if (lines.isError && !lines.data) return <Failed error={lines.error} off={t("O app não guarda logs")} retry={lines.refetch} />;
+	if (!lines.data?.length) return <Quiet>{lines.isPending ? "…" : t("Nenhuma linha")}</Quiet>;
 	return (
 		<div className="board-scroll scr">
 			<LogLines label={panel.title} lines={lines.data} days={span.seconds > 86_400} />
@@ -244,17 +245,17 @@ function LogTile({ panel, span, fill, every }: Tile) {
 function RunTile({ panel, every }: Tile) {
 	const { workflow, status, limit = 20 } = panel.options ?? {};
 	const runs = useQuery(queries.runs({ workflow, status, limit }, every || 60_000));
-	if (runs.isError && !runs.data) return <Failed error={runs.error} off="O app não respondeu" retry={runs.refetch} />;
-	if (!runs.data?.runs.length) return <Quiet>{runs.isPending ? "…" : "Nenhuma execução"}</Quiet>;
+	if (runs.isError && !runs.data) return <Failed error={runs.error} off={t("O app não respondeu")} retry={runs.refetch} />;
+	if (!runs.data?.runs.length) return <Quiet>{runs.isPending ? "…" : t("Nenhuma execução")}</Quiet>;
 	return (
 		<div className="board-scroll scr">
 			<Table
 				label={panel.title}
 				columns={[
-					{ name: "Estado", width: "120px" },
+					{ name: t("Estado"), width: "120px" },
 					{ name: "Workflow", width: "minmax(0, 1fr)" },
-					{ name: "Durou", width: "80px", align: "right" },
-					{ name: "Quando", width: "70px", align: "right" },
+					{ name: t("Durou"), width: "80px", align: "right" },
+					{ name: t("Quando"), width: "70px", align: "right" },
 				]}
 				rows={runs.data.runs.map((run) => ({
 					key: run.id,

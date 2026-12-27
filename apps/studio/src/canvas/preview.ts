@@ -1,6 +1,7 @@
 import type { Block } from "./graph";
 import type { Record as Ran } from "./play";
 import { REDACTED, brief, count } from "@/lib/format";
+import { t } from "@/lib/lang";
 
 /** What a block shows of its result, by the shape of the value: the same drawing for the same thing. */
 export type Preview =
@@ -47,7 +48,7 @@ function rowsOf(list: unknown[]): [string, string][] {
 	return list.slice(0, 3).map((one, index): [string, string] => {
 		if (!isItem(one)) return [String(index + 1), brief(one)];
 		const entries = Object.entries(one).filter(([, value]) => typeof value !== "object");
-		const name = nameOf(one) ?? (one.id == null ? undefined : `nº ${one.id}`) ?? brief(entries[0]?.[1]);
+		const name = nameOf(one) ?? (one.id == null ? undefined : t("nº {id}", { id: String(one.id) })) ?? brief(entries[0]?.[1]);
 		const other = entries.find(([key, value]) => key !== "id" && value !== nameOf(one) && value !== entries[0]?.[1]);
 		return [name, other ? brief(other[1]) : ""];
 	});
@@ -56,7 +57,7 @@ function rowsOf(list: unknown[]): [string, string][] {
 export function ofValue(value: unknown): Preview | null {
 	if (value == null) return null;
 	if (typeof value === "number") return { kind: "number", value: count(value), unit: "" };
-	if (value === REDACTED) return { kind: "rows", rows: [["valor", "escondido"]] };
+	if (value === REDACTED) return { kind: "rows", rows: [[t("valor"), t("escondido")]] };
 	if (typeof value === "string") return IMAGE.test(value) ? { kind: "image", src: value } : value ? { kind: "text", text: value } : null;
 	if (Array.isArray(value)) return value.length ? { kind: "rows", rows: rowsOf(value) } : null;
 	if (!isItem(value)) return null;
@@ -68,7 +69,7 @@ export function ofValue(value: unknown): Preview | null {
 			if (name) return { kind: "person", name, sub: aside(first, name) };
 			return ofValue(first);
 		}
-		return value.rows.length ? { kind: "rows", rows: rowsOf(value.rows) } : { kind: "rows", rows: [["linhas", "0"]] };
+		return value.rows.length ? { kind: "rows", rows: rowsOf(value.rows) } : { kind: "rows", rows: [[t("linhas"), "0"]] };
 	}
 	if (typeof value.status === "number" && value.status >= 100 && value.status < 600) {
 		return { kind: "http", status: String(value.status), sub: text(value.contentType) ?? brief(value.body ?? "") };
@@ -98,14 +99,14 @@ export function previewOf(block: Block, ran: Ran | undefined, blocksInside = 3):
 		return { kind: "each", done: steps.filter((step) => step.state === "succeeded").length, failed, total: steps.length };
 	}
 	const step = steps[0];
-	if (step?.state === "failed") return { kind: "error", text: step.message ?? step.error ?? "falhou" };
+	if (step?.state === "failed") return { kind: "error", text: step.message ?? step.error ?? t("falhou") };
 	return step?.output.kept ? ofValue(step.output.value) : null;
 }
 
 /** One line for a step inside a transaction. */
 export function lineOf(ran: Pick<Ran, "steps"> | undefined): string {
 	const step = ran?.steps[0];
-	if (step?.state === "failed") return step.error ?? "falhou";
+	if (step?.state === "failed") return step.error ?? t("falhou");
 	if (!step?.output.kept) return "";
 	const shown = ofValue(step.output.value);
 	switch (shown?.kind) {
@@ -115,7 +116,7 @@ export function lineOf(ran: Pick<Ran, "steps"> | undefined): string {
 			return shown.unit ? `${shown.unit} ${shown.value}` : shown.value;
 		case "rows": {
 			const [name = "", value = ""] = shown.rows[0] ?? [];
-			return name === "id" ? `nº ${value}` : `${name} ${value}`;
+			return name === "id" ? t("nº {value}", { value }) : `${name} ${value}`;
 		}
 		case "text":
 			return shown.text;

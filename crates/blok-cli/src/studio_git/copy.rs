@@ -31,9 +31,15 @@ const READ_MOST: usize = 16 * 1024 * 1024;
 pub(super) fn is_ours(file: &str) -> bool {
     file == "blok.json"
         || file.starts_with("workflows/")
+        || is_query(file)
         || file
             .strip_prefix(LAYOUT)
             .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn is_query(file: &str) -> bool {
+    let name = file.strip_prefix("queries/");
+    name.and_then(|name| name.strip_suffix(".sql")).is_some()
 }
 
 /// What is read beside them: code that names a workflow stops its move.
@@ -233,6 +239,7 @@ impl Copy {
         let project = std::fs::read_to_string(self.now.join("blok.json")).ok();
         let project = project.map(|text| ("blok.json".to_owned(), text));
         let now = self.texts("workflows")?.chain(self.texts(LAYOUT)?);
+        let now = now.chain(self.texts("queries")?);
         let mut gone: BTreeSet<&String> = self.committed.keys().collect();
         let mut changed = BTreeMap::new();
         for (file, text) in now.chain(project) {
@@ -356,10 +363,11 @@ mod tests {
     }
 
     #[test]
-    fn only_workflows_their_drawing_and_the_project_file_go_in_a_commit() {
+    fn only_workflows_their_queries_and_drawing_and_the_project_file_go_in_a_commit() {
         for file in [
             "blok.json",
             "workflows/v1/a/a.json",
+            "queries/orders/one.sql",
             "studio/layout/v1/a/a.json",
         ] {
             assert!(is_ours(file), "{file}");
@@ -371,6 +379,8 @@ mod tests {
             "nodes/v1/a/a.mjs",
             "studio/layouts.json",
             "workflows.json",
+            "queries/orders/one.json",
+            "migrations/0001_orders.sql",
         ] {
             assert!(!is_ours(file), "{file}");
         }

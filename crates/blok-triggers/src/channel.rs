@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use blok_domain::{BlokError, CODE_WORKFLOW_SUSPENDED, ChannelTrigger};
-use blok_engine::{CODE_RUN_RETRYING, CallOptions, Clock, ConcurrencyLeaseStore, Engine, freeze};
+use blok_engine::{
+    CODE_RUN_RETRYING, CallOptions, Clock, ConcurrencyLeaseStore, Engine, MadeUp, freeze,
+};
 use blok_http::live::{Heard, Listener, LiveHost};
 use serde_json::json;
 use tokio::sync::watch;
@@ -154,6 +156,8 @@ impl ChannelWorker {
         let input = json!({ "body": self.trigger.body() });
         let options = CallOptions {
             started_by: Some("channel"),
+            // Whoever holds the lease next runs it at once.
+            made_up: Some(MadeUp::default()),
             ..CallOptions::default()
         };
         let run = self

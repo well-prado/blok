@@ -8,7 +8,7 @@ else is there. Nothing is declared: a channel exists while somebody is in it.
 |---|---|
 | `GET /__blok/realtime/ws/<channel>` | Joins over WebSocket: receives events, sends `{"type":"publish","event":"..","payload":..}`, `{"type":"presence","meta":{..}}` and `{"type":"ping"}`. |
 | `GET /__blok/realtime/sse/<channel>` | Joins over Server-Sent Events, to receive only. |
-| `POST /__blok/realtime/publish/<channel>` | Publishes `{"event": "..", "payload": ..}`. |
+| `POST /__blok/realtime/publish/<channel>` | Publishes `{"event": "..", "payload": ..}`. The event's name has 1 to 128 bytes and no line breaks or control characters (else 400 `invalid_event`, here and on the WebSocket). |
 | `GET /__blok/realtime/presence/<channel>` | Who is in the channel. |
 | `GET /__blok/realtime/channels` | The open channels the caller may read. |
 

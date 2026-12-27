@@ -708,6 +708,7 @@ fn is_pure_reshape(node: &CustomNode) -> bool {
         && !node.has(&SQL_SIGNS)
         && !node.has(&HTTP_SIGNS)
         && !node.has(&LOGIC)
+        && !computes(&node.code)
         && !node.has(&[
             "from \"./",
             "from \"../",
@@ -717,6 +718,18 @@ fn is_pure_reshape(node: &CustomNode) -> bool {
             "import .",
         ])
         && node.source.lines().filter(|l| !l.trim().is_empty()).count() <= 15
+}
+
+/// Whether the code does arithmetic, which `data/map@1` cannot. A `+` beside a quote joins texts,
+/// as `${}` does in a template.
+fn computes(code: &str) -> bool {
+    let quote = |c: Option<char>| matches!(c, Some('"' | '\'' | '`'));
+    let adds = code.match_indices(" + ").any(|(at, sign)| {
+        !quote(code[..at].chars().next_back()) && !quote(code[at + sign.len()..].chars().next())
+    });
+    adds || [" * ", " - ", " / ", " % "]
+        .iter()
+        .any(|s| code.contains(s))
 }
 
 fn lint_services(node: &CustomNode) -> Vec<ReuseFinding> {
@@ -826,8 +839,8 @@ pub fn render_report(report: &ReuseReport) -> String {
             let _ = writeln!(out, "      answered: {why}");
         }
     }
-    let _ = writeln!(out, "Built-in nodes: {}.", report.builtins.join(", "));
     if open > 0 {
+        let _ = writeln!(out, "Built-in nodes: {}.", report.builtins.join(", "));
         let _ = writeln!(
             out,
             "{open} open finding(s). For each: use what exists, or answer in the node's contract: \"reuse\": {{ \"checked\": [\"db/query@1\", \"catalog: stripe\"], \"why\": \"..\" }}."
@@ -994,6 +1007,23 @@ mod tests {
             .find(|f| f.code == "connector")
             .unwrap();
         assert!(charge.suggestion.contains("blokctl node search stripe"));
+    }
+
+    #[test]
+    fn a_sum_is_not_a_reshape_and_a_joined_text_is() {
+        let dir = project("sum");
+        let code = |out: &str| format!("export default function execute(i) {{ return {out}; }}");
+        node(&dir, "math/add@1", "", &code("{ sum: i.a + i.b }"));
+        node(
+            &dir,
+            "demo/greet@1",
+            "",
+            &code("{ text: \"Hello, \" + i.name }"),
+        );
+        workflow(&dir, &["math/add@1", "demo/greet@1"]);
+        let report = reuse_report(&dir).unwrap();
+        assert!(!codes(&report, "math/add@1").contains(&"builtin_map"));
+        assert!(codes(&report, "demo/greet@1").contains(&"builtin_map"));
     }
 
     #[test]

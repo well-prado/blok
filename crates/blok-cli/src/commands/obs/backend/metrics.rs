@@ -253,36 +253,42 @@ impl MetricsBackend for MetricStore {
 
 impl QueryEngine for MetricStore {
     fn instant(&self, expr: &str, at_ms: i64) -> Result<Vec<Sample>, BlokError> {
-        let failed = |message: &str| {
-            BlokError::new(
-                "metrics_query_failed",
-                message,
-                "alerting.query",
-                ErrorCategory::Internal,
-            )
-        };
         let open = self.read();
         let Some(Open { db, .. }) = open.as_ref() else {
             return Err(failed("the metrics store is not open"));
         };
         let result =
             instant_query(&Source(db), expr, at_ms).map_err(|err| failed(&err.to_string()))?;
-        match result {
-            QueryResult::Vector(samples) => Ok(samples
-                .into_iter()
-                .map(|s| Sample {
-                    labels: s.labels,
-                    value: s.value,
-                })
-                .collect()),
-            // Prometheus alerts on a scalar expression as one sample with no labels.
-            QueryResult::Scalar { value, .. } => Ok(vec![Sample {
-                labels: blok_alerting::Labels::new(),
-                value,
-            }]),
-            QueryResult::Matrix(_) => Err(failed("an alert expression cannot be a range vector")),
-        }
+        samples_of(result)
     }
+}
+
+/// An answer as the alert rules read it.
+pub(super) fn samples_of(result: QueryResult) -> Result<Vec<Sample>, BlokError> {
+    match result {
+        QueryResult::Vector(samples) => Ok(samples
+            .into_iter()
+            .map(|s| Sample {
+                labels: s.labels,
+                value: s.value,
+            })
+            .collect()),
+        // Prometheus alerts on a scalar expression as one sample with no labels.
+        QueryResult::Scalar { value, .. } => Ok(vec![Sample {
+            labels: blok_alerting::Labels::new(),
+            value,
+        }]),
+        QueryResult::Matrix(_) => Err(failed("an alert expression cannot be a range vector")),
+    }
+}
+
+pub(super) fn failed(message: &str) -> BlokError {
+    BlokError::new(
+        "metrics_query_failed",
+        message,
+        "alerting.query",
+        ErrorCategory::Internal,
+    )
 }
 
 /// `blok-tsdb` as the series source of `blok-promql`.

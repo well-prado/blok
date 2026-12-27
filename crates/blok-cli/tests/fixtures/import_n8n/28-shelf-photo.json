@@ -1,0 +1,153 @@
+{
+  "id": "28-shelf-photo",
+  "name": "Shelf photo",
+  "nodes": [
+    {
+      "id": "webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "shelf-photo",
+        "responseMode": "lastNode",
+        "responseData": "allEntries",
+        "options": {}
+      },
+      "webhookId": "shelf-photo"
+    },
+    {
+      "id": "the-photo",
+      "name": "The photo",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        200,
+        0
+      ],
+      "parameters": {
+        "operation": "toBinary",
+        "sourceProperty": "body.photo",
+        "options": {
+          "fileName": "shelf.png",
+          "mimeType": "image/png"
+        }
+      }
+    },
+    {
+      "id": "list-it",
+      "name": "List it",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        400,
+        0
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "=What is on the shelf of {{ $('Webhook').first().json.body.shop }}?",
+        "hasOutputParser": true,
+        "messages": {
+          "messageValues": [
+            {
+              "message": "Name only products"
+            },
+            {
+              "type": "HumanMessagePromptTemplate",
+              "messageType": "imageBinary"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "model",
+      "name": "Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        300,
+        200
+      ],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "id",
+          "value": "gpt-4o-mini"
+        },
+        "options": {}
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "oai",
+          "name": "OpenAI"
+        }
+      }
+    },
+    {
+      "id": "one-a-line",
+      "name": "One a line",
+      "type": "@n8n/n8n-nodes-langchain.outputParserItemList",
+      "typeVersion": 1,
+      "position": [
+        500,
+        200
+      ],
+      "parameters": {
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "The photo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "The photo": {
+      "main": [
+        [
+          {
+            "node": "List it",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "List it",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One a line": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "List it",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {}
+}

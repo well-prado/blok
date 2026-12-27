@@ -84,7 +84,12 @@ jobs:
             exit 1
           fi
 
-      - name: Workspace Unit & Integration Tests
+      # With a Postgres, so every test that takes one runs: a list of them here left some out for weeks
+      # (BLOK-641). Among them, blok-store-sql: conformance, crash replay, claims of jobs and wake-ups
+      # raced for by several replicas (BLOK-47), locks, retention.
+      - name: Workspace Unit & Integration Tests, on PostgreSQL 16 too
+        env:
+          BLOK_TEST_POSTGRES_URL: postgres://blok:blok_ci_password@127.0.0.1:5432/blok_test
         run: cargo test --workspace
 
       - name: Live TCP gRPC Sidecar E2E
@@ -96,15 +101,6 @@ jobs:
         env:
           BLOK_TEST_HTTP_REGISTRY: "1"
         run: cargo test -p blok-registry --test http_registry_e2e -- --nocapture
-
-      # Every blok-store-sql test that takes a Postgres DSN: conformance, crash replay, claims of
-      # jobs and wake-ups raced for by several replicas (BLOK-47), locks, retention.
-      - name: Live PostgreSQL 16 Conformance, Crash-Replay & Replica Races
-        env:
-          BLOK_TEST_POSTGRES_URL: postgres://blok:blok_ci_password@127.0.0.1:5432/blok_test
-        run: |
-          cargo test -p blok-store-sql -- --nocapture
-          cargo test -p blok-cli --test node_test_postgres_e2e --test blocks_checks_e2e --test pause_e2e --test channel_trigger_e2e --test live_routes_e2e --test studio_truth_e2e -- --nocapture
 
       # Real `blokctl serve --workers` replicas on a private Postgres the tests stop, start and
       # outlive (initdb/pg_ctl of the runner's PostgreSQL), with replicas killed by SIGKILL:
@@ -168,10 +164,14 @@ jobs:
         env:
           BLOK_PROVE_REQUIRE: "1"
         run: |
-          # GitHub's file server answers 503 now and then.
-          curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/elan-init.sh" \
+          # GitHub answers some of these with 503: ask again, and stop here when it goes on.
+          curl -sSfL --retry 8 --retry-all-errors -o elan-init.sh \
             https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh
-          sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain leanprover/lean4:v4.37.1
+          for try in 1 2 3 4 5; do
+            if sh elan-init.sh -y --default-toolchain leanprover/lean4:v4.37.1; then break; fi
+            [ "$try" -lt 5 ] && sleep $((try * 5))
+          done
+          rm elan-init.sh
           export PATH="$HOME/.elan/bin:$PATH"
           lean --version
           cargo test -p blok-cli --test node_prove_e2e -- --nocapture

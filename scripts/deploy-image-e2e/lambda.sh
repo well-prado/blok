@@ -31,6 +31,23 @@ cd app
 "$BLOKCTL" new workflow count --method POST --path /count --node "e2e/count@1" >/dev/null
 "$BLOKCTL" deploy init --target aws-lambda
 
+# Amazon's public registry answers a machine without an account with HTTP 429 when many ask from the
+# same address (BLOK-665): the adapter's image is kept in CACHE, and asked for again after a wait.
+CACHE="${BLOK_IMAGE_CACHE:-$HOME/.cache/blok/images}"
+ADAPTER=$(sed -n 's/^COPY --from=\(public.ecr.aws[^ ]*\) .*/\1/p' Dockerfile.lambda)
+[ -n "$ADAPTER" ] || fail "Dockerfile.lambda takes no adapter from public.ecr.aws"
+KEPT="$CACHE/$(tr '/:' '__' <<<"$ADAPTER").tar"
+if [ -s "$KEPT" ]; then
+  docker load -q -i "$KEPT" >/dev/null
+else
+  for wait in 15 30 60 90 120 0; do
+    if docker pull -q "$ADAPTER" >/dev/null; then break; fi
+    [ "$wait" -gt 0 ] || fail "public.ecr.aws did not give $ADAPTER"
+    sleep "$wait"
+  done
+  mkdir -p "$CACHE" && docker save -o "$KEPT.part" "$ADAPTER" && mv "$KEPT.part" "$KEPT"
+fi
+
 mkdir "$WORK/base" && cp "$BLOKCTL" "$WORK/base/blokctl"
 printf 'FROM scratch\nCOPY blokctl /usr/local/bin/blokctl\n' >"$WORK/base/Dockerfile"
 docker build -q -t "$TAG-blokctl" "$WORK/base" >/dev/null
@@ -73,11 +90,18 @@ print(json.dumps(answer))
 PY
 }
 
+# answers METHOD PATH BODY TEXT: whether the answer holds TEXT. The whole answer is read first: with
+# `invoke | grep -q`, grep may leave before invoke has written, and pipefail then fails the pipe.
+answers() {
+  local answer
+  answer=$(invoke "$1" "$2" "$3") && [[ $answer == *"$4"* ]]
+}
+
 sleep 1
 # The first one starts the function, as a cold start does.
-invoke POST /hello '{"name":"Lambda"}' | grep -q 'Hello, Lambda!' || fail "POST /hello (Bun)"
-invoke POST /hello '{"name":"again"}' | grep -q 'Hello, again!' || fail "a second POST /hello"
-invoke POST /count '{}' | grep -q '"statusCode": 200' || fail "POST /count (Python)"
-invoke GET /health '' | grep -q '"statusCode": 200' || fail "GET /health"
-invoke GET /nothing '' | grep -q '"statusCode": 404' || fail "an unknown path is a 404"
+answers POST /hello '{"name":"Lambda"}' 'Hello, Lambda!' || fail "POST /hello (Bun)"
+answers POST /hello '{"name":"again"}' 'Hello, again!' || fail "a second POST /hello"
+answers POST /count '{}' '"statusCode": 200' || fail "POST /count (Python)"
+answers GET /health '' '"statusCode": 200' || fail "GET /health"
+answers GET /nothing '' '"statusCode": 404' || fail "an unknown path is a 404"
 echo "The Lambda image answers under AWS's emulator."

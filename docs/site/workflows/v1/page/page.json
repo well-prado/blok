@@ -1,6 +1,7 @@
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
   "name": "page",
+  "description": "One page of the documentation, by its slug.",
   "version": "1.0.0",
   "trigger": {
     "http": {

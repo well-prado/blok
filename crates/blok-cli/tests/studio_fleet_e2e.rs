@@ -9,7 +9,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use blok_engine::studio_access::random_hex;
-use blok_store_sql::ScratchDatabase;
+use blok_engine::studio_asks::StudioAsks;
+use blok_store_sql::{ScratchDatabase, SqlStore};
 use reqwest::{Client, StatusCode, Url};
 use serde_json::{Value, json};
 
@@ -147,6 +148,15 @@ impl Shop {
         let made = self.blokctl(&args).output().unwrap();
         let made: Value = serde_json::from_slice(&made.stdout).unwrap();
         made["secret"].as_str().unwrap().to_owned()
+    }
+
+    /// What time does to a process that died: it is no longer believed to be there.
+    async fn forget_the_silent(&self, alerts: &Value) {
+        let missing = alert(alerts, "Short").and_then(|(_, missing)| missing);
+        let missing = missing.unwrap();
+        let name = missing.split_once('(').unwrap().1.trim_end_matches(')');
+        let store = SqlStore::connect(&self.dsn).await.unwrap();
+        store.app_left(name).await.unwrap();
     }
 
     async fn done(self) {
@@ -299,6 +309,80 @@ async fn three_processes_are_read_as_one_and_a_dead_one_is_named() {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{nobody}");
         assert_eq!(nobody["errorType"], "app_did_not_answer");
         drop(apart);
+        shop.done().await;
+    }
+}
+
+/// Rules only three processes together can trip, and what is left of them without one.
+fn with_rules(shop: &Shop) {
+    let mut config: Value =
+        serde_json::from_str(&std::fs::read_to_string(shop.dir.join("blok.json")).unwrap())
+            .unwrap();
+    let modules = config["observability"]["modules"].as_array_mut().unwrap();
+    modules.push(json!("alerting"));
+    write(&shop.dir.join("blok.json"), &config);
+    let rules = json!({ "groups": [{ "name": "all", "interval": "1s", "rules": [
+        { "alert": "Full", "expr": "sum(up) >= 3" },
+        { "alert": "Short", "expr": "sum(up) < 3" },
+    ] }] });
+    write(&shop.dir.join("alerts/rules.json"), &rules);
+}
+
+/// The state of the alert `name`, and what its answer lacked.
+fn alert(all: &Value, name: &str) -> Option<(String, Option<String>)> {
+    let mut each = all["alerts"].as_array()?.iter();
+    let one = each.find(|a| a["labels"]["alertname"] == name)?;
+    let text = |v: &Value| v.as_str().map(str::to_owned);
+    Some((text(&one["status"])?, text(&one["annotations"]["missing"])))
+}
+
+/// BLOK-555: one process evaluates the rules, over the numbers of all three.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_alert_counts_every_process_and_says_who_was_missing() {
+    for shop in Shop::each().await {
+        with_rules(&shop);
+        let rules = shop.start(&["serve", "--workers", "--studio"], "a").await;
+        let web = shop.start(&["serve"], "b").await;
+        let third = shop.start(&["serve", "--workers"], "c").await;
+        let key = shop.key();
+        let reader = Reader {
+            shop: &shop,
+            base: &rules.base,
+            key: &key,
+        };
+        let is = |all: &Value, name: &str, want: &str| {
+            alert(all, name).is_some_and(|(state, _)| state == want)
+        };
+        reader
+            .until("alerts", &[], |all| {
+                is(all, "Full", "firing") && !is(all, "Short", "firing")
+            })
+            .await;
+
+        // Killed, it is still believed to be there: its silence ends no alert.
+        drop(web);
+        reader
+            .until("alerts", &[], |all| {
+                alert(all, "Short").is_some_and(|(state, missing)| {
+                    state == "firing"
+                        && missing.is_some_and(|who| who.starts_with("1 of the app's 3"))
+                })
+            })
+            .await;
+        let (_, all) = reader.get("alerts", &[]).await;
+        assert!(is(&all, "Full", "firing"), "{all}");
+        let said = "did not answer: 1 of the app's 3 processes";
+        assert!(shop.log().contains(said), "{}", shop.log());
+
+        // Stopped, it is gone, and the two that are left are the whole app.
+        shop.forget_the_silent(&all).await;
+        reader
+            .until("alerts", &[], |all| {
+                is(all, "Full", "resolved")
+                    && alert(all, "Short") == Some(("firing".to_owned(), None))
+            })
+            .await;
+        drop((rules, third));
         shop.done().await;
     }
 }

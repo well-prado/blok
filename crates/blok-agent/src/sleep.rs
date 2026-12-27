@@ -208,7 +208,8 @@ impl Sleeper {
     }
 
     async fn can_start(&self, spec: &InstanceSpec) -> bool {
-        if spec.sleep.is_none() || self.runtime.is_running(&spec.id).await.unwrap_or(false) {
+        // Not known counts as running: the next pass asks again.
+        if spec.sleep.is_none() || self.runtime.is_running(&spec.id).await.unwrap_or(true) {
             return false;
         }
         let why = if !self.runtime.can_freeze().await {
@@ -445,7 +446,7 @@ impl Sleeper {
             Err(e) => {
                 note(&format!("{} could not be frozen: {e}", nap.id));
                 nap.wait(NOT_ABLE);
-                if !self.runtime.is_running(&nap.id).await.unwrap_or(false) {
+                if !self.runtime.is_running(&nap.id).await.unwrap_or(true) {
                     *phase = self.start_again(nap).await;
                     return;
                 }

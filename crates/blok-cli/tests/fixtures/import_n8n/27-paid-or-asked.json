@@ -1,0 +1,94 @@
+{
+  "id": "27-paid-or-asked",
+  "name": "Paid or asked",
+  "nodes": [
+    {
+      "id": "survey",
+      "name": "Survey",
+      "type": "n8n-nodes-base.typeformTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "formId": "F1",
+        "simplifyAnswers": true,
+        "onlyAnswers": true
+      },
+      "webhookId": "survey",
+      "credentials": {
+        "typeformApi": {
+          "id": "tf",
+          "name": "Typeform"
+        }
+      }
+    },
+    {
+      "id": "payment",
+      "name": "Payment",
+      "type": "n8n-nodes-base.stripeTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {
+        "events": [
+          "charge.succeeded"
+        ]
+      },
+      "webhookId": "payment",
+      "credentials": {
+        "stripeApi": {
+          "id": "st",
+          "name": "Stripe"
+        }
+      }
+    },
+    {
+      "id": "tell-the-desk",
+      "name": "Tell the desk",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        200,
+        100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:18888/messages",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { from: $json['Your name?'] ?? 'Stripe', text: $json['What would you change?'] ?? $json.data.object.amount } }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Survey": {
+      "main": [
+        [
+          {
+            "node": "Tell the desk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Payment": {
+      "main": [
+        [
+          {
+            "node": "Tell the desk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {}
+}

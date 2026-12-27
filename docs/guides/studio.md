@@ -37,6 +37,12 @@ kill %1 && wait %1
 
 What to do there once it is open: [Working on a workflow in Studio](studio-workflows.md).
 
+## The language
+
+Studio speaks English and Portuguese. It follows the first of the two in your browser's list of languages, and English when neither is there.
+To choose one yourself: **Settings**, **Studio**, **Language**. The choice stays in that browser. What is yours (names of workflows, titles, errors
+your Nodes write) shows as you wrote it.
+
 ## Who can open it
 
 Only this computer. The app listens on `127.0.0.1`, answers no other site open in your browser, and asks for a key before it changes a file, a
@@ -161,9 +167,9 @@ blokctl connection add github --name studio-git --field token=github_pat_...
 The connection `studio-git` (or the one `"connection"` names) holds a `token` for GitHub that reaches this repository alone, with write access to
 **Contents** and **Pull requests**, and read access to **Checks** and **Commit statuses**. Without the last two Studio cannot say how the tests went.
 
-1. **Salvar** makes a commit on the branch `blok-studio/main`, by the person who saved. Nothing that runs changes.
-2. **Publicar** lists what waits, file by file, with what `blokctl check` finds and how the repository's tests went.
-3. **Abrir pull request** opens it, or **Publicar** joins it to `main` at once. The app changes when your deploy of `main` ends.
+1. **Save** makes a commit on the branch `blok-studio/main`, by the person who saved. Nothing that runs changes.
+2. **Publish** lists what waits, file by file, with what `blokctl check` finds and how the repository's tests went.
+3. **Open pull request** opens it, or **Publish** joins it to `main` at once. The app changes when your deploy of `main` ends.
 
 | `"publish"` | How it is published |
 |---|---|
@@ -174,8 +180,8 @@ The connection `studio-git` (or the one `"connection"` names) holds a `token` fo
 - **A protected branch always takes a pull request**, even when the token could go around the rule.
 - **What does not load is not joined**, nor is anything while the tests run. After tests that failed, somebody has to say to publish anyway.
 - **Nobody's work is lost.** Studio never forces a push. When `main` moved, it is brought into Studio's branch at the next save; when both changed the
-  same place, Studio says so, and the way out is the pull request or **Descartar**, which goes back to what is deployed and stays in the history.
-- **Only workflows and their tests and drawings are written.** Nodes, settings, connections and dashboards are edited on your computer, and so is trying a
+  same place, Studio says so, and the way out is the pull request or **Discard**, which goes back to what is deployed and stays in the history.
+- **Only workflows and their queries, tests and drawings are written.** A query goes in the same commit as the workflow it was written with. Nodes, settings, connections and dashboards are edited on your computer, and so is trying a
   workflow out: this Studio runs none of the project's code.
 - Drafts stay in the app's database and never reach GitHub. `"api": "https://git.example.com/api/v3"` is for GitHub Enterprise.
 
@@ -210,6 +216,8 @@ blokctl studio serve --tickets https://cloud.example.com --host 0.0.0.0 --port 4
 - **The panel takes somebody out at once** with `POST /revoke` on this service, `Authorization: Bearer <the secret>` and
   `{ "user_id", "project_ids"? }` (`who.id`; every project without the list). It ends their sessions and live views and answers `{ "ended": 2 }`.
   Call it after the change is saved: a ticket being traded meanwhile opens nothing. Without the call, what is open lasts until `ends_at`.
+- **An app shows once it wrote what it is**: `blokctl serve` writes its release in the database as it starts. One on a BLOK older than
+  3.0.0-beta.43 answers `studio_app_too_old`, and one that wrote no release yet `studio_not_published`; the page asks to publish it again.
 - **One project does not take the service from the others**: a person has 20 sessions at once (`who.id` says who), a project 200, and one more
   ends the oldest; a statement on a project's database stops after 15 seconds; a release over 8 MB of text is not shown (`release_too_large`).
 - **A project's owner cannot fill its memory** by writing in their tables. A value over 1 MB is dropped as it arrives and reads as too large, and

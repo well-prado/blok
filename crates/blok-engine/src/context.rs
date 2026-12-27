@@ -159,6 +159,9 @@ pub struct CallOptions {
     /// The caller waits for the answer and hears when the call fails (an http request): a run
     /// whose one change is one commit on the project database then needs no journal (ADR 0059).
     pub caller_waits: bool,
+    /// Whoever starts the run makes up for one a crash cut before its one commit (a cron, a
+    /// channel), so that needs no journal though nobody waits for its answer.
+    pub made_up: Option<crate::MadeUp>,
     /// The caller hears the error a run ends with, though it waits for no single commit (an agent
     /// calling a tool): an error below 500 is then an answer, not a failure to tell (ADR 0075).
     pub hears_error: bool,

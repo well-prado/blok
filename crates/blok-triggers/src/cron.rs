@@ -5,16 +5,20 @@
 //! milliseconds, so a six-field schedule (`*/15 * * * * *`) gets one lease per second it names. With a mark store, each
 //! job keeps the last tick it handled (`blok.cron/<workflow_id>`): a tick due while every replica
 //! was down fires once when one comes back, and a job seen for the first time fires nothing past.
+//! The mark moves only from the tick this replica knew, so two never both handle one.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use blok_domain::{
-    BlokError, ClockChange, Schedule, next_run, parse_schedule, parse_time_zone, previous_run,
+    BlokError, CODE_LEASE_LOST, ClockChange, Schedule, next_run, parse_schedule, parse_time_zone,
+    previous_run,
 };
 use blok_engine::{
-    CallOptions, Clock, ConcurrencyLeaseStore, Engine, MetadataRecord, StudioMetadataStore, freeze,
+    CODE_WRITE_OUTCOME_UNKNOWN, CallOptions, Clock, ConcurrencyLeaseStore, Engine, MadeUp,
+    MetadataRecord, StudioMetadataStore, freeze,
 };
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
 use chrono_tz::Tz;
@@ -119,6 +123,9 @@ pub struct CronScheduler {
 pub use blok_engine::CRON_MARKS;
 /// Downtime longer than this catches up from this far back.
 const CATCH_UP_MS: u64 = 366 * 24 * 3_600_000;
+/// How long a tick's lease lasts, renewed while its run works. A day of it left a cron of every
+/// second with 86,400 rows (BLOK-557).
+const TICK_LEASE_MS: u64 = 60_000;
 
 impl std::fmt::Debug for CronScheduler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -173,15 +180,12 @@ impl CronScheduler {
         for job in &self.jobs {
             if self.engine.is_paused(&job.workflow_id).await {
                 // Read again after the pause, which leaves it at its end.
-                self.seen
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&job.workflow_id);
+                self.forget(&job.workflow_id);
                 continue;
             }
             let since = self.mark(job, now_ms).await?;
             if let Some(fire_ms) = latest_fire(job, since, now_ms) {
-                outcomes.push(self.fire(job, fire_ms, now_ms).await?);
+                outcomes.push(self.fire(job, (Some(since), fire_ms), now_ms).await?);
             }
         }
         Ok(outcomes)
@@ -206,37 +210,83 @@ impl CronScheduler {
             if fire_ms > window_end_ms {
                 continue;
             }
-            outcomes.push(self.fire(job, fire_ms, now_ms).await?);
+            outcomes.push(self.fire(job, (None, fire_ms), now_ms).await?);
         }
         Ok(outcomes)
     }
 
-    /// Runs `job`'s tick at `fire_ms` unless another replica holds it; its mark moves first, so
-    /// a replica that dies mid-run leaves the run (durable runs resume) and never a second one.
+    /// Runs `job`'s tick at `fire_ms`, handled through `since` until now, unless another replica
+    /// has it. The mark moves before the run, so a replica that dies in it leaves the run (durable
+    /// ones resume) and never a second one; or in the run's own commit, when it makes only one
+    /// (ADR 0059): cut before it, the tick is still due.
     async fn fire(
         &self,
         job: &CronJob,
-        fire_ms: u64,
+        (since, fire_ms): (Option<u64>, u64),
         now_ms: u64,
     ) -> Result<CronTickOutcome, BlokError> {
-        let lease_key = format!("{}:{fire_ms}", job.workflow_id);
-        let acquired = self
-            .leases
-            .acquire("cron", &lease_key, 1, &self.owner_id, job.lease_ms, now_ms)
-            .await?;
-        if !acquired {
-            self.remember(&job.workflow_id, fire_ms);
-            return Ok(CronTickOutcome::SkippedLeaseHeld {
-                workflow_id: job.workflow_id.clone(),
-                fire_at_ms: fire_ms,
-            });
+        let workflow_id = &job.workflow_id;
+        let lease_key = format!("{workflow_id}:{fire_ms}");
+        let skipped = CronTickOutcome::SkippedLeaseHeld {
+            workflow_id: workflow_id.clone(),
+            fire_at_ms: fire_ms,
+        };
+        let lease_ms = self.lease_ms(job);
+        let ask = |now| {
+            let (leases, key, owner) = (&self.leases, lease_key.as_str(), self.owner_id.as_str());
+            leases.acquire("cron", key, 1, owner, lease_ms, now)
+        };
+        if !ask(now_ms).await? {
+            if self.marks.is_some() {
+                // Read again: its holder may die before it handled the tick.
+                self.forget(workflow_id);
+            } else {
+                self.remember(workflow_id, fire_ms);
+            }
+            return Ok(skipped);
         }
-        if let Err(err) = self.save_mark(job, fire_ms, now_ms).await {
-            self.leases
-                .release("cron", &lease_key, &self.owner_id)
-                .await?;
-            return Err(err);
+        let made_up = self.claim(job, (since, fire_ms), now_ms);
+        let claims = made_up.is_some();
+        if !claims {
+            match self.move_mark(job, (since, fire_ms), now_ms).await {
+                Ok(true) => {}
+                Ok(false) => return Ok(skipped),
+                Err(err) => {
+                    let release = self.leases.release("cron", &lease_key, &self.owner_id);
+                    release.await?;
+                    return Err(err);
+                }
+            }
         }
+        let plain = !self.engine.changes_state(workflow_id);
+        let made_up = made_up.or_else(|| plain.then(MadeUp::default));
+        let run = self.run(job, fire_ms, made_up.clone());
+        let result = tokio::select! {
+            result = run => result,
+            never = keep(lease_ms, || ask(self.clock.now_ms())) => match never {},
+        };
+        if let Some(claim) = made_up.filter(|_| claims) {
+            self.settle(job, (since, fire_ms), &claim, &result).await?;
+            if result
+                .as_ref()
+                .is_err_and(|err| err.code == CODE_LEASE_LOST)
+            {
+                return Ok(skipped);
+            }
+        }
+        Ok(CronTickOutcome::Executed {
+            workflow_id: workflow_id.clone(),
+            fire_at_ms: fire_ms,
+            result,
+        })
+    }
+
+    async fn run(
+        &self,
+        job: &CronJob,
+        fire_ms: u64,
+        made_up: Option<MadeUp>,
+    ) -> Result<Value, BlokError> {
         let payload = json!({
             "body": job.body,
             "params": {
@@ -247,17 +297,75 @@ impl CronScheduler {
         let opts = CallOptions {
             run_id: Some(CronJob::run_id(&job.workflow_id, fire_ms)),
             started_by: Some("cron"),
+            made_up,
             ..CallOptions::default()
         };
-        let result = self
-            .engine
+        let engine = &self.engine;
+        engine
             .call_with_options(&job.workflow_id, payload, opts)
-            .await;
-        Ok(CronTickOutcome::Executed {
-            workflow_id: job.workflow_id.clone(),
-            fire_at_ms: fire_ms,
-            result,
-        })
+            .await
+    }
+
+    /// With marks a lease only has to outlast its tick by the clocks' difference: a replica that
+    /// comes later finds the mark moved.
+    fn lease_ms(&self, job: &CronJob) -> u64 {
+        match self.marks {
+            Some(_) => job.lease_ms.min(TICK_LEASE_MS),
+            None => job.lease_ms,
+        }
+    }
+
+    /// The move of the mark as part of the run, when the run can commit it.
+    fn claim(
+        &self,
+        job: &CronJob,
+        (since, fire_ms): (Option<u64>, u64),
+        now_ms: u64,
+    ) -> Option<MadeUp> {
+        let can = self.engine.commits_with_claim(&job.workflow_id);
+        let marks = self.marks.as_ref().filter(|_| can)?;
+        let move_it = marks.replacing(&through(since?), &mark_of(job, fire_ms, now_ms))?;
+        Some(MadeUp::claiming(move_it))
+    }
+
+    /// Moves the mark from `since`; `false` when another replica moved it first.
+    async fn move_mark(
+        &self,
+        job: &CronJob,
+        (since, fire_ms): (Option<u64>, u64),
+        now_ms: u64,
+    ) -> Result<bool, BlokError> {
+        if let (Some(marks), Some(since)) = (&self.marks, since) {
+            let mark = mark_of(job, fire_ms, now_ms);
+            if !marks.replace(&through(since), &mark).await? {
+                self.forget(&job.workflow_id);
+                return Ok(false);
+            }
+        }
+        self.remember(&job.workflow_id, fire_ms);
+        Ok(true)
+    }
+
+    /// After a run that was to move the mark itself: one that ended without a commit is over too,
+    /// and one whose commit nobody can tell, or that could not begin, leaves the tick to the mark.
+    async fn settle(
+        &self,
+        job: &CronJob,
+        tick: (Option<u64>, u64),
+        claim: &MadeUp,
+        result: &Result<Value, BlokError>,
+    ) -> Result<(), BlokError> {
+        let is_open = |err: &BlokError| {
+            err.retryable || [CODE_LEASE_LOST, CODE_WRITE_OUTCOME_UNKNOWN].contains(&&*err.code)
+        };
+        if claim.is_claimed() {
+            self.remember(&job.workflow_id, tick.1);
+        } else if result.as_ref().is_err_and(is_open) {
+            self.forget(&job.workflow_id);
+        } else {
+            self.move_mark(job, tick, self.clock.now_ms()).await?;
+        }
+        Ok(())
     }
 
     /// The last tick `job` handled: remembered here, else stored, else (a new job) the moment
@@ -292,16 +400,16 @@ impl CronScheduler {
 
     async fn save_mark(&self, job: &CronJob, at: u64, now_ms: u64) -> Result<(), BlokError> {
         if let Some(marks) = &self.marks {
-            let record = MetadataRecord {
-                namespace: CRON_MARKS.to_owned(),
-                key: job.workflow_id.clone(),
-                value: json!({ "throughMs": at }),
-                updated_at_ms: now_ms,
-            };
-            marks.put(&record).await?;
+            marks.put(&mark_of(job, at, now_ms)).await?;
         }
         self.remember(&job.workflow_id, at);
         Ok(())
+    }
+
+    /// The next tick reads the mark again.
+    fn forget(&self, workflow_id: &str) {
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        seen.remove(workflow_id);
     }
 
     fn remember(&self, workflow_id: &str, at: u64) {
@@ -342,6 +450,31 @@ fn last_between(job: &CronJob, from: u64, now_ms: u64) -> Option<u64> {
         after = next;
     }
     last
+}
+
+/// The value of a mark at `at`.
+fn through(at: u64) -> Value {
+    json!({ "throughMs": at })
+}
+
+fn mark_of(job: &CronJob, at: u64, now_ms: u64) -> MetadataRecord {
+    MetadataRecord {
+        namespace: CRON_MARKS.to_owned(),
+        key: job.workflow_id.clone(),
+        value: through(at),
+        updated_at_ms: now_ms,
+    }
+}
+
+/// Renews a lease every third of it; one that is not renewed does not stop the run.
+async fn keep<F: Future<Output = Result<bool, BlokError>>>(
+    lease_ms: u64,
+    ask: impl Fn() -> F,
+) -> std::convert::Infallible {
+    loop {
+        tokio::time::sleep(Duration::from_millis((lease_ms / 3).max(1))).await;
+        let _ = ask().await;
+    }
 }
 
 fn ms_to_utc(ms: u64) -> DateTime<Utc> {

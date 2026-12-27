@@ -1,3 +1,5 @@
+import { t } from "@/lib/lang";
+
 export interface BoardSearch {
 	board?: string;
 	/** Minutes back from now. */
@@ -20,8 +22,8 @@ export const RANGES = [
 	{ value: "60", text: "1 h" },
 	{ value: "360", text: "6 h" },
 	{ value: "1440", text: "24 h" },
-	{ value: "10080", text: "7 dias" },
-	{ value: "43200", text: "30 dias" },
+	{ value: "10080", text: t("7 dias") },
+	{ value: "43200", text: t("30 dias") },
 ];
 
 const text = (value: unknown) => (typeof value === "string" && value ? value : typeof value === "number" ? String(value) : undefined);

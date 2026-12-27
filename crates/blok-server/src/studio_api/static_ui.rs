@@ -379,6 +379,9 @@ pub(super) fn mime_for_path(path: &Path) -> &'static str {
         "gif" => "image/gif",
         "txt" => "text/plain; charset=utf-8",
         "wasm" => "application/wasm",
+        "xml" => "application/xml; charset=utf-8",
+        "webmanifest" => "application/manifest+json",
+        "pdf" => "application/pdf",
         _ => "application/octet-stream",
     }
 }
@@ -410,5 +413,11 @@ mod tests {
         ] {
             assert_eq!(cache_control_for(Path::new(plain)), "no-cache", "{plain}");
         }
+    }
+
+    #[test]
+    fn a_sitemap_is_xml_and_not_a_download() {
+        let kind = mime_for_path(Path::new("public/sitemap.xml"));
+        assert_eq!(kind, "application/xml; charset=utf-8");
     }
 }

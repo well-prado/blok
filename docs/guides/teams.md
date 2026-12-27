@@ -40,7 +40,7 @@ ORDER BY t.created_at, t.id
 ```json file=workflows/v1/my-teams/my-teams.json
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
-  "name": "MyTeams",
+  "name": "my-teams",
   "description": "Lists the teams the caller belongs to, with their role.",
   "version": "1.0.0",
   "trigger": { "http": { "method": "GET", "path": "/me/teams", "auth": { "mode": "required" } } },
@@ -69,7 +69,7 @@ ON CONFLICT (team_id, user_id) DO NOTHING
 ```json file=workflows/v1/add-member/add-member.json
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
-  "name": "AddMember",
+  "name": "add-member",
   "description": "Adds a user to a team the caller owns.",
   "version": "1.0.0",
   "trigger": {

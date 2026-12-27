@@ -618,3 +618,46 @@ async fn a_socketio_path_that_is_a_route_or_no_path_is_refused_at_start() {
         assert_eq!(refused.code.as_str(), "invalid_socketio", "{path}");
     }
 }
+
+#[tokio::test]
+async fn an_event_name_with_a_line_break_reaches_nobody_and_the_sse_stream_goes_on() {
+    let addr = spawn_server(
+        ServerConfig {
+            enable_realtime: true,
+            realtime_require_auth: false,
+            enforce_runtime_readiness: false,
+            ..ServerConfig::default()
+        },
+        None,
+    )
+    .await;
+    let http = reqwest::Client::new();
+    let base = format!("http://{addr}/__blok/realtime");
+    let mut sse = http.get(format!("{base}/sse/orders")).send().await.unwrap();
+    let (mut ws, _) = connect_async(format!("ws://{addr}/__blok/realtime/ws/orders"))
+        .await
+        .unwrap();
+    let _ = next_ws_json(&mut ws).await;
+
+    let long = "x".repeat(129);
+    for name in ["a\nb", "a\rb", "", long.as_str()] {
+        let frame = json!({ "type": "publish", "event": name, "payload": 1 });
+        ws.send(Message::Text(frame.to_string())).await.unwrap();
+        assert_eq!(next_ws_json(&mut ws).await["error"], "invalid_event");
+        let posted = http.post(format!("{base}/publish/orders"));
+        let posted = posted.json(&json!({ "event": name })).send().await.unwrap();
+        assert_eq!(posted.status(), 400, "{name:?}");
+    }
+
+    let posted = http.post(format!("{base}/publish/orders"));
+    let posted = posted.json(&json!({ "event": "order.paid" }));
+    posted.send().await.unwrap();
+    let mut heard = String::new();
+    while !heard.contains("event: order.paid") {
+        let chunk = tokio::time::timeout(Duration::from_secs(3), sse.chunk());
+        let chunk = chunk.await.unwrap().unwrap();
+        heard.push_str(&String::from_utf8_lossy(
+            &chunk.expect("the stream goes on"),
+        ));
+    }
+}

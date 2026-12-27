@@ -4,6 +4,7 @@ import { useKnown } from "@/api/known";
 import { shapeOf } from "@/canvas/silhouette";
 import { Button, Empty, Mono, Pieces, Search, Silhouette, Skeleton, Status, type Tone } from "@/ds";
 import { count } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { useSettings } from "@/settings/api";
 import { Trouble } from "@/shell/Page";
 import { type Queue, useQueues } from "./api";
@@ -21,8 +22,8 @@ export function QueuesPage() {
 		<Places at="/queues" right={
 				all.length > 0 && (
 					<>
-						{idle && <Status look="off">Não rodam aqui</Status>}
-						<Search value={words} onChange={setWords} placeholder="Buscar fila" />
+						{idle && <Status look="off">{t("Não rodam aqui")}</Status>}
+						<Search value={words} onChange={setWords} placeholder={t("Buscar fila")} />
 					</>
 				)
 			}>
@@ -43,7 +44,7 @@ export function QueuesPage() {
 				</div>
 			) : (
 				<div className="page-mid">
-					<Empty shape="qbb" title={all.length ? "Nenhuma fila com esse nome" : "Nenhuma fila"} action={all.length ? <Button onClick={() => setWords("")}>Limpar busca</Button> : undefined} />
+					<Empty shape="qbb" title={all.length ? t("Nenhuma fila com esse nome") : t("Nenhuma fila")} action={all.length ? <Button onClick={() => setWords("")}>{t("Limpar busca")}</Button> : undefined} />
 				</div>
 			)}
 		</Places>
@@ -76,11 +77,11 @@ export function Numbers({ queue }: { queue: Queue }) {
 	const rate = queue.rate && Math.round(queue.rate.perMinute * 10) / 10;
 	return (
 		<span className="qu-numbers">
-			<Amount value={queue.running} word="rodando" color="gtxt" />
-			<Amount value={queue.ready} word={queue.ready === 1 ? "pronto" : "prontos"} />
-			<Amount value={queue.delayed} word="para depois" />
-			<Amount value={queue.dead} word={queue.dead === 1 ? "morto" : "mortos"} color={queue.dead ? "rtxt" : "t1"} />
-			{rate != null && <Amount value={rate} word="por minuto" />}
+			<Amount value={queue.running} word={t("rodando")} color="gtxt" />
+			<Amount value={queue.ready} word={queue.ready === 1 ? t("pronto") : t("prontos")} />
+			<Amount value={queue.delayed} word={t("para depois")} />
+			<Amount value={queue.dead} word={queue.dead === 1 ? t("morto") : t("mortos")} color={queue.dead ? "rtxt" : "t1"} />
+			{rate != null && <Amount value={rate} word={t("por minuto")} />}
 		</span>
 	);
 }

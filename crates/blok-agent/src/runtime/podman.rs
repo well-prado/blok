@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -256,18 +256,27 @@ fn is_over(dir: &Path, bytes: u64, files: usize) -> bool {
 
 /// Runs `args` and answers its stdout; a non-zero exit is an error carrying stderr.
 pub(crate) async fn run(args: &[&str]) -> Result<String> {
+    let out = output(args).await?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    Err(failed(args, &out))
+}
+
+async fn output(args: &[&str]) -> Result<Output> {
     let (program, rest) = args
         .split_first()
         .ok_or_else(|| AgentError::Invalid("empty command".into()))?;
-    let out = Command::new(program)
+    Command::new(program)
         .args(rest)
         .stdin(Stdio::null())
         .output()
         .await
-        .map_err(|e| AgentError::Runtime(format!("{}: {e}", shell_line(args))))?;
-    if out.status.success() {
-        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
-    }
+        .map_err(|e| AgentError::Runtime(format!("{}: {e}", shell_line(args))))
+}
+
+/// The error of `args`, which ended with `out`.
+fn failed(args: &[&str], out: &Output) -> AgentError {
     let err = String::from_utf8_lossy(&out.stderr);
     let tail: String = err
         .chars()
@@ -277,12 +286,22 @@ pub(crate) async fn run(args: &[&str]) -> Result<String> {
         .into_iter()
         .rev()
         .collect();
-    Err(AgentError::Runtime(format!(
+    AgentError::Runtime(format!(
         "{} exited with {}: {}",
         shell_line(args),
         out.status,
         tail.trim()
-    )))
+    ))
+}
+
+/// Whether the unit runs, from what `systemctl is-active` printed. `None` when it printed no state:
+/// systemd did not answer, which happens while it takes itself up again after an update of the
+/// system (CLOUD-588), and says nothing about the unit.
+fn active(printed: &str) -> Option<bool> {
+    match printed.trim() {
+        "" => None,
+        state => Some(matches!(state, "active" | "reloading" | "refreshing")),
+    }
 }
 
 /// Whether the reference starts with a registry's host; an image a builder host made
@@ -533,11 +552,12 @@ impl Runtime for PodmanRuntime {
 
     async fn is_running(&self, instance: &str) -> Result<bool> {
         check_id("instance", instance)?;
-        Ok(
-            run(&["systemctl", "is-active", "--quiet", &unit_name(instance)])
-                .await
-                .is_ok(),
-        )
+        let args = ["systemctl", "is-active", &unit_name(instance)];
+        let out = output(&args).await?;
+        match active(&String::from_utf8_lossy(&out.stdout)) {
+            Some(running) => Ok(running),
+            None => Err(failed(&args, &out)),
+        }
     }
 
     async fn stats(&self) -> HashMap<String, Stats> {
@@ -719,6 +739,16 @@ mod tests {
         assert_eq!(s.mem_mb, 180);
         assert!(parse_stats_line("other|1%|1MB / 2MB").is_none());
         assert_eq!(parse_mem_mb("1.5GB / 4GB"), 1500);
+    }
+
+    #[test]
+    fn a_systemd_that_does_not_answer_is_not_a_stopped_instance() {
+        assert_eq!(active("active\n"), Some(true));
+        assert_eq!(active("inactive\n"), Some(false));
+        assert_eq!(active("failed\n"), Some(false));
+        assert_eq!(active("activating\n"), Some(false));
+        // `Failed to get load state of blok-ins_1.service: Connection reset by peer`, on stderr.
+        assert_eq!(active(""), None);
     }
 
     #[test]

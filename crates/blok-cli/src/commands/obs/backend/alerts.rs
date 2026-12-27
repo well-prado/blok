@@ -1,7 +1,7 @@
 //! The alert loop of `blokctl serve --workers` (CLOUD-16): `alerts/rules.json` evaluated over the
-//! process' metrics store, each notification a run of the app's notify workflow. One replica at a
-//! time evaluates, the one holding the lease; the alerts are in the project database, so the next
-//! holder carries on where it stopped.
+//! metrics stores of every process of the app (BLOK-555), each notification a run of the app's
+//! notify workflow. One replica at a time evaluates, the one holding the lease; the alerts are in
+//! the project database, so the next holder carries on where it stopped.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -14,9 +14,13 @@ use blok_alerting::{
 };
 use blok_domain::{BlokError, ErrorCategory};
 use blok_engine::{ConcurrencyLeaseStore, RunJournal, RunLease, RunRecord, RunStatus, rest};
+use blok_server::studio_api::fleet::Fleet;
+use blok_server::studio_api::fleet_rules::Together;
+use blok_server::studio_api::observability::MetricsBackend;
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
+use super::metrics::{failed, samples_of};
 use super::{MetricStore, now_ms};
 use crate::commands::dev::Loaded;
 
@@ -33,6 +37,9 @@ pub struct AlertLoopParts {
     pub journal: Arc<dyn RunJournal>,
     /// The engine served now: `dev` replaces it on each reload.
     pub loaded: watch::Receiver<Loaded>,
+    /// The app's processes, whose numbers the rules are over; `None` when this is the only one
+    /// there can be.
+    pub fleet: Option<Arc<Fleet>>,
     /// Names this process in the lease.
     pub owner: String,
 }
@@ -57,6 +64,9 @@ pub struct AlertLoop {
     text: Option<String>,
     rules: RuleSet,
     manager: Option<AlertManager>,
+    fleet: Option<Arc<Fleet>>,
+    /// Whether the app had other processes when last looked.
+    has_others: bool,
     /// The problems of the last pass, said when they change.
     said: Vec<String>,
 }
@@ -88,6 +98,8 @@ impl AlertLoop {
             text: Some(text),
             file,
             manager: None,
+            fleet: parts.fleet,
+            has_others: false,
             said: Vec::new(),
         })
     }
@@ -140,10 +152,11 @@ impl AlertLoop {
             self.manager =
                 Some(AlertManager::start(self.rules.clone(), self.alerts.as_ref()).await?);
         }
+        let numbers = self.numbers(at_ms).await?;
         let Some(manager) = &mut self.manager else {
             return Ok(TickReport::default());
         };
-        let engine = OffThread(self.metrics.as_ref());
+        let engine = OffThread(numbers);
         let mut report = manager
             .tick(at_ms, &engine, self.alerts.as_ref(), &self.notifier)
             .await?;
@@ -153,6 +166,42 @@ impl AlertLoop {
                 .push((RULES_FILE.to_owned(), err.message));
         }
         Ok(report)
+    }
+
+    /// What the rules due at `at_ms` are over: this process's numbers and, when the app has more
+    /// processes, theirs. While the database rests nobody is asked: the question goes through it.
+    async fn numbers(&mut self, at_ms: i64) -> Result<Numbers, BlokError> {
+        let mut numbers = Numbers {
+            own: Arc::clone(&self.metrics),
+            all: None,
+            missing: None,
+        };
+        let Some(fleet) = &self.fleet else {
+            return Ok(numbers);
+        };
+        if rest().is_resting() {
+            let away = "the app's other processes, which are not asked while its database rests";
+            numbers.missing = self.has_others.then(|| away.to_owned());
+            return Ok(numbers);
+        }
+        let due = self.manager.as_ref().map(AlertManager::evaluator);
+        let queries: Vec<String> = due
+            .map(|e| e.due_exprs(at_ms).into_iter().collect())
+            .unwrap_or_default();
+        if queries.is_empty() {
+            return Ok(numbers);
+        }
+        let own = Arc::clone(&self.metrics) as Arc<dyn MetricsBackend>;
+        let asked = rest().looking(fleet.instants(own, queries, at_ms));
+        let all = asked.await?;
+        self.has_others = all.is_some();
+        if let Some(all) = all.as_ref().filter(|all| !all.missing.is_empty()) {
+            let (gone, names) = (all.missing.len(), all.missing.join(", "));
+            let missing = format!("{gone} of the app's {} processes ({names})", all.of);
+            numbers.missing = Some(missing);
+        }
+        numbers.all = all;
+        Ok(numbers)
     }
 
     /// Takes an edited rule file; one that does not load leaves the rules as they were.
@@ -190,8 +239,13 @@ impl AlertLoop {
 fn problems(report: TickReport) -> Vec<String> {
     let rules = report.rule_errors.into_iter();
     let sent = report.failed.into_iter();
+    let asleep = rest().is_resting();
+    let missing = report.missing.into_iter().filter(|_| !asleep);
     rules
         .map(|(rule, why)| format!("{rule}: {why}"))
+        .chain(missing.map(|who| {
+            format!("did not answer: {who}; the rules count the others, and end no alert meanwhile")
+        }))
         .chain(sent.map(|(id, why)| format!("notification {id} not delivered: {why}")))
         .collect()
 }
@@ -266,9 +320,35 @@ impl AlertStore for RestfulAlerts {
 }
 
 /// A query reads files: on the server's runtime it runs where it holds no other task up.
-struct OffThread<'a>(&'a MetricStore);
+struct OffThread(Numbers);
 
-impl QueryEngine for OffThread<'_> {
+/// The numbers one pass is over.
+struct Numbers {
+    own: Arc<MetricStore>,
+    /// Worked out over every process, when there is more than this one.
+    all: Option<Together>,
+    missing: Option<String>,
+}
+
+impl QueryEngine for Numbers {
+    fn instant(&self, expr: &str, at_ms: i64) -> Result<Vec<Sample>, BlokError> {
+        match self.all.as_ref().and_then(|all| all.answers.get(expr)) {
+            Some(Ok(result)) => samples_of(result.clone()),
+            Some(Err(why)) => Err(failed(why)),
+            None => self.own.instant(expr, at_ms),
+        }
+    }
+
+    fn missing(&self) -> Option<&str> {
+        self.missing.as_deref()
+    }
+}
+
+impl QueryEngine for OffThread {
+    fn missing(&self) -> Option<&str> {
+        self.0.missing()
+    }
+
     fn instant(&self, expr: &str, at_ms: i64) -> Result<Vec<Sample>, BlokError> {
         use tokio::runtime::{Handle, RuntimeFlavor};
         let threads = Handle::try_current().map(|h| h.runtime_flavor());

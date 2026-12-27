@@ -27,6 +27,7 @@ pub(super) struct RunFilter {
     pub until_ms: Option<u64>,
     /// Took at least this long.
     pub min_ms: Option<u64>,
+    /// `!cron`: by anything but a schedule.
     pub started_by: Option<String>,
     pub subject: Option<String>,
     pub parent_run_id: Option<String>,
@@ -40,8 +41,8 @@ pub(super) struct RunFilter {
 const TAKES: &str = "workflow, status, sinceMs, untilMs, minMs, startedBy, subject, parentRunId, retryOf, errorCode, tag=<name>:<value> and q";
 
 /// How a run starts, as `startedBy` names it.
-const STARTERS: [&str; 9] = [
-    "http", "cron", "queue", "stream", "channel", "mcp", "run", "rerun", "cli",
+const STARTERS: [&str; 11] = [
+    "http", "cron", "queue", "stream", "channel", "mcp", "run", "runs", "release", "rerun", "cli",
 ];
 
 /// The filter and the page a list was asked for.
@@ -177,12 +178,14 @@ impl RunFilter {
             })
         });
         let states = states.collect::<Result<Vec<_>, _>>()?;
-        if let Some(by) = &self.started_by
-            && !STARTERS.contains(&by.as_str())
+        let by = self.started_by.as_deref();
+        let not_by = by.and_then(|by| by.strip_prefix('!'));
+        if let Some(by) = not_by.or(by)
+            && !STARTERS.contains(&by)
         {
             let all = STARTERS.join(", ");
             return Err(format!(
-                "Nothing starts a run by \"{by}\": startedBy is one of {all}."
+                "Nothing starts a run by \"{by}\": startedBy is one of {all}, or one with ! before it for all the others."
             ));
         }
         Ok(RunSearch {
@@ -191,7 +194,8 @@ impl RunFilter {
             since_ms: self.since_ms,
             until_ms: self.until_ms,
             min_ms: self.min_ms,
-            started_by: self.started_by,
+            not_started_by: not_by.map(str::to_owned),
+            started_by: self.started_by.filter(|by| !by.starts_with('!')),
             subject: self.subject,
             parent_run_id: self.parent_run_id,
             retry_of: self.retry_of,

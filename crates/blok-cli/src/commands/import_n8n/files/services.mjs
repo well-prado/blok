@@ -91,11 +91,29 @@ export const attachments = (names, binary) => {
 
 /** The messages of a model step: the system's text apart, the others in order. */
 export const conversation = (messages) => {
-  const all = messages.filter((m) => m && written(m.content ?? m.message) !== "").map((m) => ({ role: m.role ?? "user", content: written(m.content ?? m.message) }));
+  const said = (m) => (m.parts ? { role: "user", content: m.parts } : { role: m.role ?? "user", content: written(m.content ?? m.message) });
+  const all = messages.filter((m) => m && (m.parts ? m.parts.length > 0 : written(m.content ?? m.message) !== "")).map(said);
   const system = all.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
   const rest = all.filter((m) => m.role !== "system");
   return rest.length ? { ...(system ? { system } : {}), messages: rest } : { messages: [{ role: "user", content: system }] };
 };
+/** An image for a model to look at, as its provider writes it: a file of the item, or an address. */
+export const image = (provider, given, detail) => {
+  const at = typeof given === "string";
+  if (provider === "gemini") return at ? { fileData: { fileUri: given } } : { inlineData: { mimeType: given.mimeType, data: given.data } };
+  if (provider === "anthropic") return { type: "image", source: at ? { type: "url", url: given } : { type: "base64", media_type: given.mimeType, data: given.data } };
+  return { type: "image_url", image_url: present({ url: at ? given : `data:${given.mimeType};base64,${given.data}`, detail: detail === "auto" ? undefined : detail }) };
+};
+/** Every image the item carries. */
+export const images = (provider, files) => Object.values(files ?? {}).filter((f) => f.mimeType?.startsWith("image/")).map((f) => image(provider, f));
+/** The items of a list a model wrote as one text; fewer than were asked for is a wrong answer. */
+export const itemsOf = (said, separator, count) => {
+  const all = said.split(separator).map((one) => one.trim()).filter(Boolean);
+  if (count > 0 && all.length < count) throw Object.assign(new Error(`The model gave ${all.length} items in the place of ${count}.`), { code: "call_failed" });
+  return all.map((text) => ({ text }));
+};
+/** What asks a model for such a list. */
+export const asList = (separator, count) => `Answer only with a list${count > 0 ? ` of ${count} items` : ""}, with ${JSON.stringify(separator)} between one item and the next.`;
 /** A JSON Schema from an example of the answer. */
 export const shape = (example) => shapeOf(json(example, "The example"));
 const shapeOf = (v) => {
@@ -320,4 +338,272 @@ export const replied = ({ outcome, approved, at, answer }, { arrived, read }) =>
   const lists = (read ?? []).filter(([, , kind]) => kind === "list").map(([name, , , boxes]) => [name, boxes.filter(([box]) => answer?.[box]).map(([, option]) => option)]);
   const said = read ? filled({ ...answer, ...Object.fromEntries(lists) }, read).json : outcome === "answered" ? { text: answer } : { approved };
   return { data: { ...said, respondedAt: at } };
+};
+
+// Addresses.
+/** A value inside an address's path. */
+export const segment = (v) => {
+  const said = written(v).trim();
+  if (!said) throw Object.assign(new Error("A part of the address is empty."), { code: "expression_failed" });
+  return encodeURIComponent(said);
+};
+/** An address with its query: a list repeats its name, and an empty value is left out. */
+export const address = (base, query) => {
+  const given = Object.entries(present(query)).flatMap(([name, v]) => (Array.isArray(v) ? v : [v]).map((one) => [name, written(one)]));
+  return given.length ? `${base}?${new URLSearchParams(given)}` : base;
+};
+
+// Google.
+const daysAgo = { today: ["today", "today"], yesterday: ["yesterday", "yesterday"], last30days: ["30daysAgo", "today"] };
+/** A Google Analytics report, from the metrics and dimensions picked. */
+export const report = (p, zone) => {
+  const day = (v) => (/^\d{4}-\d\d-\d\d$/.test(v) ? v : new Intl.DateTimeFormat("en-CA", { timeZone: zone }).format(instant(v)));
+  const [startDate, endDate] = p.dateRange === "custom" ? [day(p.startDate), day(p.endDate)] : (daysAgo[p.dateRange] ?? ["7daysAgo", "today"]);
+  const names = (picked, usual) => (picked ?? [{}]).map((one) => ({ name: one.listName === "other" ? one.name : (one.listName ?? usual) }));
+  return present({
+    dateRanges: [{ startDate, endDate }], metrics: names(p.metricsGA4?.metricValues, "totalUsers"), dimensions: names(p.dimensionsGA4?.dimensionValues, "date"),
+    limit: p.returnAll ? 100000 : (p.limit ?? 50), ...p.additionalFields,
+  });
+};
+/** A report's rows, each an object by the names of its columns. */
+export const reported = ({ dimensionHeaders = [], metricHeaders = [], rows = [] }) =>
+  rows.map((r) => Object.fromEntries([...dimensionHeaders.map((h, at) => [h.name, r.dimensionValues[at].value]), ...metricHeaders.map((h, at) => [h.name, r.metricValues[at].value])]));
+/** A task of Google Tasks. */
+export const task = ({ dueDate, ...given } = {}) => present({ ...given, due: dueDate && instant(dueDate).toISOString() });
+/** A person of Google Contacts: as it comes, or the short form n8n made. */
+export const person = (one, raw) => {
+  const contactId = one.resourceName?.split("/")[1];
+  if (raw) return { contactId, ...one };
+  const { metadata: _, ...names } = one.names?.[0] ?? {};
+  const byType = (all) => all && all.reduce((made, { type = "other", value }) => ({ ...made, [type]: [...(made[type] ?? []), value] }), {});
+  return { contactId, ...one, ...(one.names ? { names } : {}), ...present({ emailAddresses: byType(one.emailAddresses), phoneNumbers: byType(one.phoneNumbers) }) };
+};
+const ABOUT = "addresses,biographies,birthdays,emailAddresses,events,names,nicknames,occupations,organizations,phoneNumbers,photos,relations,urls,userDefined";
+/** Which people, and what of each. */
+export const people = (p) => {
+  const asked = list(p.fields).join(",");
+  const mask = !asked || asked.includes("*") ? ABOUT : asked;
+  const pageSize = p.returnAll ? (p.useQuery ? 30 : 100) : (p.limit ?? 100);
+  return p.useQuery ? { query: written(p.query), readMask: mask, pageSize: Math.min(30, pageSize) } : { personFields: mask, pageSize };
+};
+/** The texts to change in a presentation. */
+export const slides = (p) => ({
+  requests: (p.textUi?.textValues ?? []).map((t) => ({ replaceAllText: { replaceText: written(t.replaceText), pageObjectIds: t.pageObjectIds ?? [], containsText: { text: t.text, matchCase: t.matchCase ?? false } } })),
+  ...(p.options?.revisionId ? { writeControl: { requiredRevisionId: p.options.revisionId } } : {}),
+});
+/** Whether a calendar is free, or the times it is not. */
+export const free = (out, as) => {
+  const busy = out.calendars[0]?.busy ?? [];
+  if (as === "bookedSlots") return busy;
+  if (as === "raw") return { kind: "calendar#freeBusy", timeMin: out.timeMin, timeMax: out.timeMax, calendars: Object.fromEntries(out.calendars.map((c) => [c.id, { busy: c.busy }])) };
+  return { available: busy.length === 0 };
+};
+/** A message of Gmail with its headers as fields. */
+export const mailed = ({ payload = {}, labelIds, ...message }) => {
+  const { headers = [], ...rest } = payload;
+  return { ...message, payload: rest, labels: (labelIds ?? []).map((id) => ({ id, name: id })), ...Object.fromEntries(headers.map((h) => [h.name, h.value])) };
+};
+/** What to look for in Gmail, in its own words. */
+export const mailsFrom = (f = {}) => {
+  const seconds = (v) => Math.floor(instant(v).getTime() / 1000);
+  return [f.q, f.sender && `from:${f.sender}`, ["read", "unread"].includes(f.readStatus) && `is:${f.readStatus}`, f.receivedAfter && `after:${seconds(f.receivedAfter)}`, f.receivedBefore && `before:${seconds(f.receivedBefore)}`]
+    .filter(Boolean).join(" ");
+};
+
+/** An event of a calendar, by Google's own names. */
+export const appointment = (e) => {
+  const at = (day) => (e.allDay ? { date: day } : { dateTime: day });
+  const { start, end, url, meetUrl, attendees, allDay, ...rest } = e ?? {};
+  const people = attendees?.map((a) => ({ email: a.email, responseStatus: a.response }));
+  return present({ ...rest, htmlLink: url, hangoutLink: meetUrl, start: start && at(start), end: end && at(end), attendees: people?.length ? people : undefined });
+};
+
+// What a service says when something happened.
+/** The answers of a Typeform by their questions, alone or inside the whole call. */
+export const formSaid = (body, simple, alone) => {
+  const said = body?.form_response ?? {};
+  if (!simple && !alone) return body ?? {};
+  const asked = Object.fromEntries((said.definition?.fields ?? []).map((f) => [f.id, f.title.replaceAll("{{", "[").replaceAll("}}", "]")]));
+  const plain = (a) => { const v = a[a.type]; return a.type === "choice" ? v?.label ?? v?.other : a.type === "choices" ? [...(v?.labels ?? []), ...(v?.other ? [v.other] : [])] : v; };
+  const answers = Object.fromEntries((said.answers ?? []).map((a) => (simple ? [asked[a.field.id] ?? a.field.ref, plain(a)] : [a.field.id, a])));
+  return alone ? answers : { ...body, form_response: { ...said, answers } };
+};
+/** HubSpot's list of what happened, of the kinds asked for: `[name, property?]`. */
+export const happened = (body, kinds) => (Array.isArray(body) ? body : [body ?? {}])
+  .filter((e) => !kinds.length || kinds.some(([name, property]) => name === e.subscriptionType && (!property || property === e.propertyName)))
+  .map(({ objectId, ...e }) => ({ ...e, [`${String(e.subscriptionType).split(".")[0]}Id`]: objectId }));
+/** The answers of a Jotform, by the texts of its questions when they came with it. */
+export const submitted = (body, alone, questions) => {
+  const { rawRequest, ...rest } = body ?? {};
+  const all = Object.entries(rawRequest ? JSON.parse(rawRequest) : {});
+  const text = (name) => questions[/^q(\d+)_/.exec(name)?.[1]]?.text;
+  const answers = Object.fromEntries(questions ? all.filter(([k]) => text(k)).map(([k, v]) => [text(k), v]) : all);
+  return alone ? answers : { ...rest, rawRequest: answers };
+};
+
+// LinkedIn.
+/** Who writes a post. */
+export const writer = (p) => (p.postAs === "organization" ? `urn:li:organization:${p.organization}` : `urn:li:person:${p.person}`);
+/** A post's text as LinkedIn reads it: the signs it gives a meaning to are escaped. */
+export const littleText = (text) => written(text).replace(/[\\|{}@[\]()<>*_~]/g, "\\$&");
+/** A post with an image, for LinkedIn's Posts API. */
+export const posted = ({ image, title, ...post }) => ({
+  ...post, distribution: { feedDistribution: "MAIN_FEED", targetEntities: [], thirdPartyDistributionChannels: [] },
+  content: { media: present({ id: image, title }) }, lifecycleState: "PUBLISHED", isReshareDisabledByAuthor: false,
+});
+
+// Microsoft.
+const SHORT = "id,conversationId,subject,bodyPreview,from,toRecipients,categories,hasAttachments";
+/** Which messages of Outlook, and what of each. */
+export const outlook = (p, one) => {
+  const output = p.output ?? "simple";
+  const $select = output === "simple" ? SHORT : output === "fields" ? list(p.fields).join(",") : undefined;
+  if (one) return present({ $select });
+  const { search, filterBy, filters: f = {} } = p.filtersUI?.values ?? {};
+  const said = (v) => `'${written(v).replaceAll("'", "''")}'`;
+  const folders = list(f.foldersToInclude).map((id) => `parentFolderId eq ${said(id)}`);
+  const all = [
+    folders.length && `(${folders.join(" or ")})`,
+    f.sender && `(from/emailAddress/address eq ${said(f.sender)} or from/emailAddress/name eq ${said(f.sender)})`,
+    typeof f.hasAttachments === "boolean" && `hasAttachments eq ${f.hasAttachments}`,
+    ["read", "unread"].includes(f.readStatus) && `isRead eq ${f.readStatus === "read"}`,
+    f.receivedAfter && `receivedDateTime ge ${instant(f.receivedAfter).toISOString()}`,
+    f.receivedBefore && `receivedDateTime le ${instant(f.receivedBefore).toISOString()}`,
+    f.custom,
+  ].filter(Boolean);
+  const looked = filterBy === "search" ? { $search: `"${written(search).replaceAll('"', "")}"` } : { $filter: all.join(" and ") };
+  return present({ $select, ...looked, $top: p.returnAll || (looked.$search && !p.limit) ? 100 : (p.limit ?? 50) });
+};
+/** A message of Outlook in n8n's short form. */
+export const shortMail = (m) => ({
+  id: m.id, conversationId: m.conversationId, subject: m.subject, bodyPreview: m.bodyPreview, from: m.from?.emailAddress?.address,
+  to: (m.toRecipients ?? []).map((to) => to.emailAddress.address), categories: m.categories, hasAttachments: m.hasAttachments,
+});
+/** A message for Outlook to send, or to keep as a draft. */
+export const outgoing = (p, binary) => {
+  const more = p.additionalFields ?? {};
+  const to = (v) => { const all = list(v).map((address) => ({ emailAddress: { address } })); return all.length ? all : undefined; };
+  const files = attachments((more.attachments?.attachments ?? []).map((a) => a.binaryPropertyName), binary);
+  return present({
+    subject: written(p.subject), body: { content: written(p.bodyContent), contentType: more.bodyContentType ?? "text" },
+    toRecipients: to(p.toRecipients ?? more.toRecipients), ccRecipients: to(more.ccRecipients), bccRecipients: to(more.bccRecipients), replyTo: to(more.replyTo),
+    importance: more.importance, categories: more.categories && list(more.categories),
+    attachments: files?.map((f) => ({ "@odata.type": "#microsoft.graph.fileAttachment", name: f.filename, contentBytes: f.contentBase64, contentType: f.contentType })),
+  });
+};
+/** An answer to a message of Outlook: only a comment above what was written before, or a whole text of its own. */
+export const answering = (p, binary) => {
+  const { subject, body, ...more } = outgoing({ bodyContent: p.message, subject: p.additionalFields?.subject, additionalFields: p.additionalFields }, binary);
+  if (!p.additionalFields?.bodyContentType && !subject) return present({ comment: written(p.message), message: Object.keys(more).length ? more : undefined });
+  return { message: present({ body, subject: subject || undefined, ...more }) };
+};
+/** The rows of a sheet as objects, by the names in its first one. */
+export const sheetRows = ([names = [], ...rows]) => rows.map((r) => Object.fromEntries(names.map((name, at) => [name, r[at]])));
+
+// Shops, customers, code.
+/** Shopify's number inside `gid://shopify/Order/123`. */
+export const shopId = (id) => Number(written(id).split("/").at(-1));
+/** HubSpot's conditions as the ones of one group. */
+export const sought = (ui) => {
+  const groups = (ui?.filterGroupsValues ?? []).map((g) => g.filtersUi?.filterValues ?? []).filter((g) => g.length);
+  if (groups.length > 1) throw Object.assign(new Error("HubSpot's search has several groups of conditions, any of which may hold: make one step for each group."), { code: "not_translated" });
+  return groups[0]?.map((f) => present({ property: written(f.propertyName).split("|")[0], operator: f.operator ?? "EQ", value: f.value === undefined ? undefined : written(f.value), highValue: f.highValue === undefined ? undefined : written(f.highValue) }));
+};
+const COMPANY = {
+  companyDomainName: "domain", countryRegion: "country", stateRegion: "state", streetAddress: "address", postalCode: "zip", phoneNumber: "phone", websiteUrl: "website",
+  numberOfEmployees: "numberofemployees", annualRevenue: "annualrevenue", twitterHandle: "twitterhandle", twitterBio: "twitterbio", yearFounded: "founded_year", aboutUs: "about_us",
+  linkedInCompanyPage: "linkedin_company_page", facebookCompanyPage: "facebook_company_page", isPublic: "is_public", lifecycleStatus: "lifecyclestage", leadStatus: "hs_lead_status", companyOwner: "hubspot_owner_id",
+};
+/** A company's fields as HubSpot names its properties. */
+export const company = ({ customPropertiesUi, ...given } = {}) => {
+  const own = (customPropertiesUi?.customPropertiesValues ?? []).map((c) => [written(c.property).split("|")[0], written(c.value)]);
+  return Object.fromEntries([...Object.entries(present(given)).map(([name, v]) => [COMPANY[name] ?? name, written(v)]), ...own]);
+};
+const ACTIVITY = {
+  meeting: ["meetings", { title: "hs_meeting_title", body: "hs_meeting_body" }], task: ["tasks", { subject: "hs_task_subject", body: "hs_task_body", status: "hs_task_status" }],
+  call: ["calls", { title: "hs_call_title", body: "hs_call_body", status: "hs_call_status" }], email: ["emails", { subject: "hs_email_subject", html: "hs_email_html", text: "hs_email_text" }],
+};
+/** Something done with a customer of HubSpot, and who it was with. */
+export const activity = (p) => {
+  const [objectType, names] = ACTIVITY[p.type];
+  const said = Object.entries(present(p.metadata ?? {})).filter(([name]) => names[name]).map(([name, v]) => [names[name], written(v)]);
+  const { contactIds, companyIds, dealIds } = p.additionalFields?.associations ?? {};
+  const linkTo = Object.entries({ contacts: contactIds, companies: companyIds, deals: dealIds }).flatMap(([type, ids]) => list(ids).map((id) => ({ objectType: type, objectId: written(id) })));
+  return present({ objectType, properties: { hs_timestamp: written(p.metadata?.startTime ?? new Date().toISOString()), ...Object.fromEntries(said) }, linkTo: linkTo.length ? linkTo : undefined });
+};
+/** An issue or pull request with GitHub's own names. */
+export const issue = ({ author, url, createdAt, updatedAt, closedAt, labels = [], assignees = [], ...given }) => ({
+  ...given, html_url: url, user: { login: author }, labels: labels.map((name) => ({ name })), assignees: assignees.map((login) => ({ login })), created_at: createdAt, updated_at: updatedAt, closed_at: closedAt,
+});
+
+// Models and data.
+/** Files for Gemini to look at: by address, or of the item. */
+export const inline = (p, urls, binary) =>
+  p.inputType === "binary"
+    ? list(p.binaryPropertyName || "data").map((name) => ({ inlineData: { mimeType: file(binary, name).mimeType, data: file(binary, name).data } }))
+    : list(urls).map((fileUri) => ({ fileData: { fileUri } }));
+/** The images a model of Google made, as `{ data, mimeType }`. */
+export const drawn = (body) => {
+  const made = body.predictions
+    ? body.predictions.map((one) => ({ data: one.bytesBase64Encoded, mimeType: one.mimeType ?? "image/png" }))
+    : (body.candidates?.[0]?.content?.parts ?? []).flatMap((part) => (part.inlineData ? [part.inlineData] : []));
+  if (!made.length) throw Object.assign(new Error("The model answered with no image."), { code: "call_failed" });
+  return made;
+};
+/** MongoDB's own ids, `{ $oid }`, as text. */
+export const plainIds = (v) => {
+  if (Array.isArray(v)) return v.map(plainIds);
+  if (v === null || typeof v !== "object") return v;
+  if (typeof v.$oid === "string") return v.$oid;
+  if ("$date" in v) return typeof v.$date === "string" ? v.$date : new Date(Number(v.$date?.$numberLong ?? v.$date)).toISOString();
+  return Object.fromEntries(Object.entries(v).map(([k, one]) => [k, plainIds(one)]));
+};
+/** The fields of the item that a MongoDB step names, with its dates as dates. */
+export const chosen = (p, item) => {
+  const days = list(p.options?.dateFields);
+  return Object.fromEntries(list(p.fields).map((name) => [name, days.includes(name) && item[name] ? { $date: instant(item[name]).toISOString() } : item[name] ?? null]));
+};
+/** What finds a document: its own id is not a text there. */
+export const byId = (name, item) => (name === "_id" && /^[0-9a-f]{24}$/i.test(written(item[name])) ? { $oid: item[name] } : item[name]);
+/** A text as one word of a shell's command. */
+export const quoted = (v) => `'${written(v).replaceAll("'", "'\\''")}'`;
+/** An Actor's run: when the step waits for its end, only one that ended goes on. */
+export const ran = (run, waits) => {
+  if (waits && ["READY", "RUNNING"].includes(run.status)) throw Object.assign(new Error(`The Actor's run ${run.id} is still working after a minute: wait for it with apify/get-run@1.`), { code: "call_failed" });
+  return run;
+};
+/** The width and height a PNG, JPEG, GIF or WebP says it has. */
+const measured = (base64) => {
+  const x = Buffer.from(base64, "base64");
+  if (x[0] === 0x89) return { width: x.readUInt32BE(16), height: x.readUInt32BE(20) };
+  if (x.toString("latin1", 0, 3) === "GIF") return { width: x.readUInt16LE(6), height: x.readUInt16LE(8) };
+  if (x.toString("latin1", 8, 12) === "WEBP") {
+    const kind = x.toString("latin1", 12, 16);
+    if (kind === "VP8X") return { width: x.readUIntLE(24, 3) + 1, height: x.readUIntLE(27, 3) + 1 };
+    if (kind === "VP8 ") return { width: x.readUInt16LE(26) & 0x3fff, height: x.readUInt16LE(28) & 0x3fff };
+    const bits = x.readUInt32LE(21);
+    return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+  }
+  // A JPEG says its size in its first frame header (SOF), after segments of any kind.
+  for (let at = 2; at + 9 < x.length && x[at] === 0xff; at += 2 + x.readUInt16BE(at + 2)) {
+    if (x[at + 1] >= 0xc0 && x[at + 1] <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(x[at + 1])) return { width: x.readUInt16BE(at + 7), height: x.readUInt16BE(at + 5) };
+  }
+  throw Object.assign(new Error("The size of this image could not be read."), { code: "call_failed" });
+};
+/** The size to give an image, by n8n's ways of keeping its shape: "maximumArea" is so many pixels in all. */
+export const resized = (p, image) => {
+  const width = Math.round(Number(p.width ?? 500));
+  const height = Math.round(Number(p.height ?? 500));
+  const way = p.resizeOption ?? "maximumArea";
+  const exact = (w, h) => ({ width: Math.max(1, Math.floor(w)), height: Math.max(1, Math.floor(h)), fit: "fill", withoutEnlargement: false });
+  if (way === "ignoreAspectRatio") return exact(width, height);
+  if (way === "onlyIfLarger") return { width, height, fit: "inside", withoutEnlargement: true };
+  const now = measured(image);
+  if (way === "percent") return exact((now.width * width) / 100, (now.height * height) / 100);
+  if (way === "maximumArea") {
+    const by = Math.sqrt((width * height) / (now.width * now.height));
+    return exact(now.width * by, now.height * by);
+  }
+  if (way === "onlyIfSmaller" && (now.width >= width || now.height >= height)) return exact(now.width, now.height);
+  return { width, height, fit: way === "minimumArea" ? "outside" : "inside", withoutEnlargement: false };
 };

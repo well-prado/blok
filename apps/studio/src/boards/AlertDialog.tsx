@@ -5,6 +5,7 @@ import { observe, rangeOf } from "@/api/observe";
 import { type Source, planQueries, useWrite } from "@/api/plans";
 import { pretty } from "@/blocks/write";
 import { Button, Dialog, Input, Lines, Select } from "@/ds";
+import { t } from "@/lib/lang";
 import { useTakeBack } from "@/plans/undo";
 import { useSay } from "@/shell/Toasts";
 import { useWorkflowOptions } from "./TileDialog";
@@ -66,13 +67,13 @@ export function AlertDialog({ source, file, line, onClose }: { source: Source; f
 			expr !== undefined && rule
 				? { ...rule, expr: expr.trim(), for: span, notify: notify() }
 				: makeRule({ ...ask, limit: number }, span, notify(), rule?.alert ?? alertName(about.title, ask.workflow, taken), rule);
-		send(withRule(file, line?.at, next), rule ? "Alerta salvo" : "Alerta criado");
+		send(withRule(file, line?.at, next), rule ? t("Alerta salvo") : t("Alerta criado"));
 	};
-	const wrong = write.error instanceof ApiError && write.error.code === "changed" ? "Alguém mudou os alertas. Abra de novo" : write.error?.message;
+	const wrong = write.error instanceof ApiError && write.error.code === "changed" ? t("Alguém mudou os alertas. Abra de novo") : write.error?.message;
 
 	return (
 		<Dialog
-			title={rule ? titleOf(rule.alert, rule.annotations) : "Novo alerta"}
+			title={rule ? titleOf(rule.alert, rule.annotations) : t("Novo alerta")}
 			width={520}
 			onClose={onClose}
 			onSubmit={save}
@@ -80,15 +81,15 @@ export function AlertDialog({ source, file, line, onClose }: { source: Source; f
 				<>
 					{line?.at && (
 						<>
-							<Button variant="danger" icon="trash" disabled={write.isPending} onClick={() => send(withRule(file, line.at, undefined), "Alerta apagado")}>
-								Apagar
+							<Button variant="danger" icon="trash" disabled={write.isPending} onClick={() => send(withRule(file, line.at, undefined), t("Alerta apagado"))}>
+								{t("Apagar")}
 							</Button>
 							<span style={{ flex: 1 }} />
 						</>
 					)}
-					<Button onClick={onClose}>Cancelar</Button>
+					<Button onClick={onClose}>{t("Cancelar")}</Button>
 					<Button variant="primary" submit disabled={!ready}>
-						{rule ? "Salvar" : "Criar"}
+						{rule ? t("Salvar") : t("Criar")}
 					</Button>
 				</>
 			}
@@ -98,7 +99,7 @@ export function AlertDialog({ source, file, line, onClose }: { source: Source; f
 					<>
 						<div className="pair">
 							<Select
-								label="Quando"
+								label={t("Quando")}
 								value={ask.watch}
 								options={Object.entries(WATCHES).map(([value, { text }]) => ({ value, text }))}
 								onChange={(value) => {
@@ -106,10 +107,10 @@ export function AlertDialog({ source, file, line, onClose }: { source: Source; f
 									setLimit(WATCHES[value as Watch].limit);
 								}}
 							/>
-							<Select label="De" value={ask.workflow} options={[{ value: "", text: "Qualquer workflow" }, ...workflows]} onChange={(workflow) => setAsk({ ...ask, workflow })} />
+							<Select label={t("De")} value={ask.workflow} options={[{ value: "", text: t("Qualquer workflow") }, ...workflows]} onChange={(workflow) => setAsk({ ...ask, workflow })} />
 						</div>
 						<div className="pair">
-							<Input label={`Passar de (${about.sign})`} value={limit} onChange={setLimit} />
+							<Input label={t("Passar de ({sign})", { sign: about.sign })} value={limit} onChange={setLimit} />
 							<Span value={span} onChange={setSpan} />
 						</div>
 						<Seen expr={watched(ask)} limit={Number.isFinite(number) ? number : 0} unit={about.unit} />
@@ -121,18 +122,18 @@ export function AlertDialog({ source, file, line, onClose }: { source: Source; f
 					</>
 				)}
 				<Select
-					label="Avisar"
+					label={t("Avisar")}
 					value={who}
 					options={[
-						...(asUsual?.length ? [{ value: "", text: `${asUsual.map(targetText).join(", ")} (como os outros)` }] : []),
+						...(asUsual?.length ? [{ value: "", text: t("{value} (como os outros)", { value: asUsual.map(targetText).join(", ") }) }] : []),
 						...known.map((one) => ({ value: JSON.stringify(one), text: targetText(one) })),
-						...(has("@blok/mail") ? [{ value: MAIL, text: "Outro e-mail" }] : []),
-						...(has("@blok/webhooks") ? [{ value: HOOK, text: "Outro endereço" }] : []),
-						{ value: "null", text: "Ninguém, só mostrar aqui" },
+						...(has("@blok/mail") ? [{ value: MAIL, text: t("Outro e-mail") }] : []),
+						...(has("@blok/webhooks") ? [{ value: HOOK, text: t("Outro endereço") }] : []),
+						{ value: "null", text: t("Ninguém, só mostrar aqui") },
 					]}
 					onChange={setWho}
 				/>
-				{fresh && <Input key={who} label={who === MAIL ? "E-mail" : "Endereço"} placeholder={who === MAIL ? "voce@exemplo.com" : "https://"} value={address} onChange={setAddress} />}
+				{fresh && <Input key={who} label={who === MAIL ? t("E-mail") : t("Endereço")} placeholder={who === MAIL ? t("voce@exemplo.com") : "https://"} value={address} onChange={setAddress} />}
 				{wrong && (
 					<p role="alert" className="plan-note" style={{ color: "var(--rtxt)" }}>
 						{wrong}
@@ -144,8 +145,8 @@ export function AlertDialog({ source, file, line, onClose }: { source: Source; f
 }
 
 function Span({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-	const options = [{ value: "0", text: "Na hora" }, ...SPANS.map((one) => ({ value: one, text: spanText(one) }))];
-	return <Select label="Por" value={value} options={options.some((one) => one.value === value) ? options : [{ value, text: spanText(value) }, ...options]} onChange={onChange} />;
+	const options = [{ value: "0", text: t("Na hora") }, ...SPANS.map((one) => ({ value: one, text: spanText(one) }))];
+	return <Select label={t("Por")} value={value} options={options.some((one) => one.value === value) ? options : [{ value, text: spanText(value) }, ...options]} onChange={onChange} />;
 }
 
 /** The last hours of what is watched, with the line it must not pass. */
@@ -155,8 +156,8 @@ function Seen({ expr, limit, unit }: { expr: string; limit: number; unit: string
 	const { start, end } = rangeOf(span);
 	const series = (read.data ?? []).map((one) => ({ ...one, name: nameOf({ workflow: one.labels.workflow ?? "" }) }));
 	return (
-		<section aria-label="Últimas 6 h">
-			<Lines label="Últimas 6 h" lines={paint(series)} start={start} end={end} step={span.step} height={130} limit={limit} format={(value) => unitText(value, unit)} />
+		<section aria-label={t("Últimas 6 h")}>
+			<Lines label={t("Últimas 6 h")} lines={paint(series)} start={start} end={end} step={span.step} height={130} limit={limit} format={(value) => unitText(value, unit)} />
 		</section>
 	);
 }

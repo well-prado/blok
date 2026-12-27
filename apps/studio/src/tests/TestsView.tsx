@@ -2,9 +2,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import type { ApiError } from "@/api/client";
-import type { RunDetail } from "@/api/types";
+import type { Definition, RunDetail } from "@/api/types";
 import { Button, Code, Empty, Mark, Mono, Panel, Table } from "@/ds";
 import { duration } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { Trouble } from "@/shell/Page";
 import { useSay } from "@/shell/Toasts";
 import { CaseDialog } from "./CaseDialog";
@@ -12,14 +13,14 @@ import { type CaseResult, isOf, startTests, stopTests, tests, useTestRun } from 
 import { FAULTS, faultLines, plainError, saidOf } from "./faults";
 
 const COLUMNS = [
-	{ name: "Caso", width: "minmax(0, 1fr)" },
-	{ name: "Resposta", width: "90px" },
-	{ name: "Tempo", width: "70px", align: "right" as const },
+	{ name: t("Caso"), width: "minmax(0, 1fr)" },
+	{ name: t("Resposta"), width: "90px" },
+	{ name: t("Tempo"), width: "70px", align: "right" as const },
 ];
-const GRID = [{ name: "Bloco", width: "minmax(120px, 1fr)" }, ...FAULTS.map((one) => ({ name: <span className="fault-cell">{one.name}</span>, width: "minmax(72px, 0.8fr)" }))];
+const GRID = [{ name: t("Bloco"), width: "minmax(120px, 1fr)" }, ...FAULTS.map((one) => ({ name: <span className="fault-cell">{one.name}</span>, width: "minmax(72px, 0.8fr)" }))];
 
 /** The tests of a workflow: what each case answers, and what happens when things go wrong half way. */
-export function TestsView({ id, last, hasRoute, signsIn }: { id: string; last: RunDetail | null; hasRoute: boolean; signsIn: boolean }) {
+export function TestsView({ id, definition, last, hasRoute, signsIn }: { id: string; definition?: Definition; last: RunDetail | null; hasRoute: boolean; signsIn: boolean }) {
 	const cache = useQueryClient();
 	const say = useSay();
 	const go = useNavigate();
@@ -39,7 +40,7 @@ export function TestsView({ id, last, hasRoute, signsIn }: { id: string; last: R
 		onSuccess: () => cache.invalidateQueries({ queryKey: ["tests"], exact: true }),
 		onError: (error: ApiError) => {
 			setNext(null);
-			say({ text: error.code === "tests_running" ? "Já tem testes rodando" : error.message, color: "red" });
+			say({ text: error.code === "tests_running" ? t("Já tem testes rodando") : error.message, color: "red" });
 		},
 	});
 	const kept = file?.last && !file.last.stale ? file.last : null;
@@ -63,7 +64,7 @@ export function TestsView({ id, last, hasRoute, signsIn }: { id: string; last: R
 	const outcomes = faults.events.flatMap((event) => (event.event === "fault" ? [event.outcome] : []));
 	const lines = faultLines(outcomes);
 	const end = faults.events.at(-1);
-	const clean = end?.event === "end" && !outcomes.length ? (end.report?.cleanError ?? end.message ?? (end.report?.steps === 0 ? "Nada aqui muda fora do pedido" : undefined)) : undefined;
+	const clean = end?.event === "end" && !outcomes.length ? (end.report?.cleanError ?? end.message ?? (end.report?.steps === 0 ? t("Nada aqui muda fora do pedido") : undefined)) : undefined;
 	const broken = lines.flatMap((line) => [...line.cells].filter(([, cell]) => cell.problems.length).map(([fault, cell]) => ({ key: `${line.key}/${fault}`, title: `${line.name}, ${FAULTS.find((one) => one.fault === fault)?.name ?? fault}`, said: cell.problems.join("\n") })));
 
 	const failing = names.find((name) => results.get(name)?.ok === false);
@@ -77,6 +78,7 @@ export function TestsView({ id, last, hasRoute, signsIn }: { id: string; last: R
 	const dialog = adding && (
 		<CaseDialog
 			workflow={id}
+			definition={definition}
 			last={last}
 			signsIn={signsIn}
 			taken={names}
@@ -94,16 +96,16 @@ export function TestsView({ id, last, hasRoute, signsIn }: { id: string; last: R
 			<div className="page-mid">
 				<Empty
 					shape="hbd"
-					title={file?.broken ? "O arquivo de testes não se lê" : hasRoute ? "Nenhum teste" : "Só um pedido HTTP tem casos"}
+					title={file?.broken ? t("O arquivo de testes não se lê") : hasRoute ? t("Nenhum teste") : t("Só um pedido HTTP tem casos")}
 					action={
 						<span style={{ display: "flex", gap: 8 }}>
 							{hasRoute && !file?.broken && (
 								<Button variant="primary" onClick={() => setAdding(true)}>
-									{last ? "Usar o último pedido" : "Escrever um"}
+									{last ? t("Usar o último pedido") : t("Escrever um")}
 								</Button>
 							)}
 							<Button variant="secondary" disabled={start.isPending} onClick={() => mutate({ kind: "faults", workflow: id })}>
-								Testar falhas
+								{t("Testar falhas")}
 							</Button>
 						</span>
 					}
@@ -117,7 +119,7 @@ export function TestsView({ id, last, hasRoute, signsIn }: { id: string; last: R
 			<div style={{ display: "flex", alignItems: "center", gap: 8 }}>
 				{running ? (
 					<Button variant="secondary" icon="x" onClick={() => stopTests(running.id).then(() => cache.invalidateQueries({ queryKey: ["tests"], exact: true }))}>
-						Parar
+						{t("Parar")}
 					</Button>
 				) : (
 					<Button
@@ -131,27 +133,27 @@ export function TestsView({ id, last, hasRoute, signsIn }: { id: string; last: R
 							mutate({ kind: "cases", only: [id] });
 						}}
 					>
-						Rodar todos
+						{t("Rodar todos")}
 					</Button>
 				)}
 				{hasRoute && (
 					<Button variant="secondary" icon="plus" onClick={() => setAdding(true)}>
-						Novo teste
+						{t("Novo teste")}
 					</Button>
 				)}
 				<span style={{ marginLeft: "auto" }}>
 					{running ? (
-						<Mono color="gtxt">{running.what.kind === "faults" ? `falhas ${outcomes.length}` : `casos ${results.size}`}</Mono>
+						<Mono color="gtxt">{running.what.kind === "faults" ? t("falhas {count}", { count: outcomes.length }) : t("casos {count}", { count: results.size })}</Mono>
 					) : (
-						results.size > 0 && <Mono color={passed < results.size ? "rtxt" : "t2"}>{`${passed} de ${results.size}`}</Mono>
+						results.size > 0 && <Mono color={passed < results.size ? "rtxt" : "t2"}>{t("{passed} de {size}", { passed, size: results.size })}</Mono>
 					)}
 				</span>
 			</div>
 			<div className="tests-two">
 				{names.length > 0 && (
-					<Panel title="Casos">
+					<Panel title={t("Casos")}>
 						<Table
-							label="Casos"
+							label={t("Casos")}
 							columns={COLUMNS}
 							rows={names.map((name) => {
 								const result = results.get(name);
@@ -184,11 +186,11 @@ export function TestsView({ id, last, hasRoute, signsIn }: { id: string; last: R
 				)}
 				<div style={{ display: "grid", gap: 16, minWidth: 0 }}>
 					{(lines.length > 0 || clean) && (
-						<Panel title="Quando tudo dá errado">
+						<Panel title={t("Quando tudo dá errado")}>
 							{clean && <p style={{ padding: "0 20px 20px", color: "var(--t2)", fontSize: 14 }}>{plainError(clean)}</p>}
 							{lines.length > 0 && (
 								<Table
-									label="Falhas"
+									label={t("Falhas")}
 									columns={GRID}
 									minWidth={720}
 									rows={lines.map((line) => ({
@@ -199,7 +201,7 @@ export function TestsView({ id, last, hasRoute, signsIn }: { id: string; last: R
 												const cell = line.cells.get(fault);
 												const bad = !!cell?.problems.length;
 												const mark = <Mark color={!cell ? "mb" : bad ? "red" : "green"} size={12} />;
-												const text = `${line.name}, ${name}: ${!cell ? "não se aplica" : bad ? "quebrou" : "certo"}`;
+												const text = `${line.name}, ${name}: ${!cell ? t("não se aplica") : bad ? t("quebrou") : t("certo")}`;
 												return bad ? (
 													<button key={fault} type="button" className="fault-cell" aria-label={text} title={text} onClick={() => setChosen(`${line.key}/${fault}`)}>
 														{mark}
@@ -222,7 +224,7 @@ export function TestsView({ id, last, hasRoute, signsIn }: { id: string; last: R
 							right={
 								failed && (
 									<Button compact variant="secondary" onClick={() => go({ to: "/w/$", params: { _splat: id }, search: { case: failed.name } })}>
-										Ver no canvas
+										{t("Ver no canvas")}
 									</Button>
 								)
 							}

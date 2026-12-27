@@ -80,7 +80,10 @@ pub(super) fn translate(wf: &Workflow, at: usize, index: &Index) -> Result<Made,
     let mut given = vec![
         format!("agent: {}", literal(&format!("{}/{}", wf.slug, node.slug))),
         format!("model: {}", model_name(model.of, &mut js, &mut review)),
-        format!("messages: {}", wrap("[", &messages(node, &mut js)?, "]")),
+        format!(
+            "messages: {}",
+            wrap("[", &messages(node, &mut js, "")?, "]")
+        ),
     ];
     if let Some(memory) = of("ai_memory").first() {
         given.extend(remembered(&wf.nodes[*memory], &mut js, &mut review)?);

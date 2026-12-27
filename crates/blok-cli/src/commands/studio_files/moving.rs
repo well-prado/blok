@@ -295,6 +295,7 @@ impl Files {
             base: None,
             text,
             saved_at_ms: chrono::Utc::now().timestamp_millis(),
+            queries: BTreeMap::new(),
         };
         let raw = serde_json::to_string(&draft)
             .map_err(|e| BlokError::unexpected(e.to_string(), NODE))?;

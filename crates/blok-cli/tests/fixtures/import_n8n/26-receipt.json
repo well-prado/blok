@@ -1,0 +1,82 @@
+{
+  "id": "26-receipt",
+  "name": "Receipt",
+  "nodes": [
+    {
+      "id": "webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "receipt",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "receipt"
+    },
+    {
+      "id": "write-it",
+      "name": "Write it",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        200,
+        0
+      ],
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "body.text",
+        "options": {
+          "fileName": "receipt.txt"
+        }
+      }
+    },
+    {
+      "id": "answer",
+      "name": "Answer",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        400,
+        0
+      ],
+      "parameters": {
+        "respondWith": "binary",
+        "options": {
+          "responseCode": 201
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Write it",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write it": {
+      "main": [
+        [
+          {
+            "node": "Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {}
+}
