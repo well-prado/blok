@@ -4,9 +4,9 @@
 //! `mcp pr`.
 //!
 //! `server.rs` speaks the protocol, `tools.rs` runs the tools (described in `tools.json`),
-//! `crate::draft` holds what may be written, `pull.rs` opens the pull request, `child.rs` runs `blokctl` in a draft with
-//! none of this process's environment, `answer.rs` is the request a tool sends to a workflow and
-//! `runs.rs` reads the runs of an app.
+//! `crate::draft` holds what may be written, `pull.rs` opens the pull request, `child.rs` runs
+//! `blokctl` in a draft with none of this process's environment, `answer.rs` is the request a tool
+//! sends to a workflow and `runs.rs` reads the runs of an app.
 
 use std::fmt::Write as _;
 use std::path::Path;
