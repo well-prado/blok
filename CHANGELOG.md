@@ -29,6 +29,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - Asking for a workflow in words opens from three more places in Studio: the **+** of the sidebar, the search (Ctrl K) and the choice of a block, which
   puts the place of the block in the words (BLOK-635).
+- **`ctx.kv` in every language (BLOK-681).** Ruby, PHP, Elixir, Go, Rust, Swift, Java, Kotlin, C# and Dart handlers use the host's key-value store as
+  JavaScript and Python do: `get`, `set`, `delete`, `incr` and `publish`, in the forms of the languages guide. `blokctl check` asks for the `kv` effect in all of
+  them. A time to live or a step that is not a whole number is now refused with `kv_invalid`; it ended the worker before.
 - **A Go, Java, Kotlin, Swift, C# or Python node may have more than one file (BLOK-656).** What is beside the handler is part of it, and so is a module
   its contract lists in `uses.modules`. Two nodes may each have a `helper` with the same names. The
   [languages guide](docs/guides/languages.md) also shows the database, a connection and long numbers in every language (BLOK-661).

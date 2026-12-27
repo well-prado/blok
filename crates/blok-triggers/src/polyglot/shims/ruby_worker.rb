@@ -183,14 +183,59 @@ rescue StandardError
   nil
 end
 
+# A call to the host: its frame out, one reply line in, while this request holds the worker. `failed`
+# is the code of an answer that never came.
+ask = lambda do |call, failed|
+  write_frame.call(call)
+  line = STDIN.gets or raise BlokError.new(failed, "the Blok host closed the worker during ctx[\"#{call["call"]}\"]")
+  reply = JSON.parse(line)
+  raise BlokError.new(reply["code"] || failed, reply["message"]) unless reply["ok"]
+  reply
+end
+
+# ctx["kv"] (ADR 0050): the host's key-value store, for effects ["kv"] (["kv.read"]: get only).
+# ctx["kv"].set("seen", { "n" => 1 }, ttl_ms: 60_000); ctx["kv"].incr("hits") -> 1
+class BlokKv
+  def initialize(ask)
+    @ask = ask
+  end
+
+  def get(key, fresh: false)
+    op("get", "key" => key.to_s, "fresh" => fresh ? true : false)
+  end
+
+  def set(key, value, ttl_ms: nil)
+    op("set", "key" => key.to_s, "value" => value, "ttlMs" => ttl_ms)
+  end
+
+  def delete(key)
+    op("del", "key" => key.to_s)
+  end
+  alias del delete
+
+  def incr(key, by = 1, ttl_ms: nil)
+    op("incr", "key" => key.to_s, "by" => by, "ttlMs" => ttl_ms)
+  end
+
+  def publish(channel, payload = nil)
+    op("publish", "channel" => channel.to_s, "payload" => payload)
+  end
+
+  private
+
+  def op(name, fields)
+    @ask.call({ "call" => "kv", "op" => name, **fields }, "kv_unavailable")["value"]
+  rescue JSON::GeneratorError => e
+    raise BlokError.new("kv_invalid", "the value is not JSON-encodable: #{e.message}")
+  end
+end
+
 # ctx["sql"] (ADR 0020): a call frame out, one reply line in, while this request holds the worker.
 # ctx["sql"].call(text, params) -> { "rows", "rowsAffected" }; an array of { "sql", "params" } is one transaction.
 sql = lambda do |query, params = []|
   batch = query.is_a?(Array)
-  write_frame.call({ "call" => "sql", "statements" => batch ? query : [{ "sql" => query, "params" => params || [] }] })
-  line = STDIN.gets or raise BlokError.new("sql_error", "the Blok host closed the worker during ctx[\"sql\"]")
-  reply = JSON.parse(line)
-  raise BlokError.new(reply["code"] || "sql_error", reply["message"]) unless reply["ok"]
+  statements = batch ? query : [{ "sql" => query, "params" => params || [] }]
+  reply = ask.call({ "call" => "sql", "statements" => statements }, "sql_error")
   batch ? reply["results"] : reply["results"][0]
 end
 
@@ -202,13 +247,15 @@ stopped = lambda do
   !reply["ok"] || reply["value"] == true
 end
 
+kv = BlokKv.new(ask)
+
 STDIN.each_line do |line|
   line = line.strip
   next if line.empty?
   begin
     req = JSON.parse(line)
     saying.request = req["id"]
-    ctx = (req["ctx"] || {}).merge("sql" => sql, "stopped" => stopped, **said)
+    ctx = (req["ctx"] || {}).merge("sql" => sql, "kv" => kv, "stopped" => stopped, **said)
     out = load_handler.call(req["module"]).execute(req["input"] || {}, ctx)
     printed.each(&:finish)
     write_frame.call({ "ok" => true, "output" => out.nil? ? {} : out })

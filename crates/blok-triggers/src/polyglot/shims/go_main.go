@@ -62,41 +62,42 @@ func writeFrame(id *uint64, payload map[string]any) error {
 	return err
 }
 
-func sqlError(message string) error { return blok.NewError("sql_error", message) }
+// answer is the host's reply to a call.
+type answer struct {
+	Ok      bool   `json:"ok"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Results []any  `json:"results"`
+	Value   any    `json:"value"`
+}
 
-// sqlFor is ctx["sql"] for one request (ADR 0020): a call frame with the request's id out, the
-// host's reply with that id in. sql("SELECT ... $1", v) returns {"rows", "rowsAffected"};
-// sql([]map[string]any{{"sql": ..., "params": []any{...}}, ...}) runs the statements in one
-// transaction and returns one result each. blok.Sql and blok.SqlBatch call it.
-func sqlFor(id *uint64) func(any, ...any) (any, error) {
+// askFor is how one request calls the host: a frame with its id out, the host's reply with that id
+// in. failed is the code of an answer that never came.
+func askFor(id *uint64) func(call map[string]any, failed string) (answer, error) {
 	var lock sync.Mutex
-	return func(query any, params ...any) (any, error) {
+	return func(call map[string]any, failed string) (answer, error) {
 		// One call at a time per request: its replies carry only the request's id.
 		lock.Lock()
 		defer lock.Unlock()
-		statements, batch := query.([]map[string]any)
-		if !batch {
-			if params == nil {
-				params = []any{}
-			}
-			statements = []map[string]any{{"sql": query, "params": params}}
-		}
-		call := map[string]any{"call": "sql", "statements": statements}
 		var key uint64
 		if id != nil {
 			key = *id
 			call["id"] = key
 		}
+		what := fmt.Sprintf("ctx[%q]", call["call"])
 		// Encoded here, not by writeFrame: a fallback failure frame would read as this request's answer.
 		data, err := json.Marshal(call)
 		if err != nil {
-			return nil, sqlError("ctx[\"sql\"] params are not JSON-encodable: " + err.Error())
+			if failed == "kv_unavailable" {
+				failed = "kv_invalid"
+			}
+			return answer{}, blok.NewError(failed, "what "+what+" was given is not JSON-encodable: "+err.Error())
 		}
 		reply := make(chan []byte, 1)
 		waitLock.Lock()
 		if closed {
 			waitLock.Unlock()
-			return nil, sqlError("the Blok host closed the worker during ctx[\"sql\"]")
+			return answer{}, blok.NewError(failed, "the Blok host closed the worker during "+what)
 		}
 		waiting[key] = reply
 		waitLock.Unlock()
@@ -104,31 +105,61 @@ func sqlFor(id *uint64) func(any, ...any) (any, error) {
 		_, err = proto.Write(append(append([]byte{0x1e}, data...), '\n'))
 		writeLock.Unlock()
 		if err != nil {
-			return nil, sqlError(err.Error())
+			return answer{}, blok.NewError(failed, err.Error())
 		}
 		raw, ok := <-reply
 		if !ok {
-			return nil, sqlError("the Blok host closed the worker during ctx[\"sql\"]")
+			return answer{}, blok.NewError(failed, "the Blok host closed the worker during "+what)
 		}
-		var answer struct {
-			Ok      bool   `json:"ok"`
-			Code    string `json:"code"`
-			Message string `json:"message"`
-			Results []any  `json:"results"`
-		}
-		if err := blok.Decode(raw, &answer); err != nil || !answer.Ok || len(answer.Results) == 0 {
-			if answer.Code == "" {
-				answer.Code = "sql_error"
+		var said answer
+		if err := blok.Decode(raw, &said); err != nil || !said.Ok {
+			if said.Code == "" {
+				said.Code = failed
 			}
-			return nil, blok.NewError(answer.Code, answer.Message)
+			return answer{}, blok.NewError(said.Code, said.Message)
 		}
-		for i := range answer.Results {
-			answer.Results[i] = blok.Exact(answer.Results[i])
+		for i := range said.Results {
+			said.Results[i] = blok.Exact(said.Results[i])
+		}
+		said.Value = blok.Exact(said.Value)
+		return said, nil
+	}
+}
+
+type asker = func(map[string]any, string) (answer, error)
+
+// kvFor is ctx["kv"] for one request (ADR 0050); blok.Kv calls it.
+func kvFor(ask asker) func(map[string]any) (any, error) {
+	return func(call map[string]any) (any, error) {
+		call["call"] = "kv"
+		said, err := ask(call, "kv_unavailable")
+		return said.Value, err
+	}
+}
+
+// sqlFor is ctx["sql"] for one request (ADR 0020). sql("SELECT ... $1", v) returns {"rows", "rowsAffected"};
+// sql([]map[string]any{{"sql": ..., "params": []any{...}}, ...}) runs the statements in one
+// transaction and returns one result each. blok.Sql and blok.SqlBatch call it.
+func sqlFor(ask asker) func(any, ...any) (any, error) {
+	return func(query any, params ...any) (any, error) {
+		statements, batch := query.([]map[string]any)
+		if !batch {
+			if params == nil {
+				params = []any{}
+			}
+			statements = []map[string]any{{"sql": query, "params": params}}
+		}
+		said, err := ask(map[string]any{"call": "sql", "statements": statements}, "sql_error")
+		if err != nil {
+			return nil, err
+		}
+		if len(said.Results) == 0 {
+			return nil, blok.NewError("sql_error", said.Message)
 		}
 		if batch {
-			return answer.Results, nil
+			return said.Results, nil
 		}
-		return answer.Results[0], nil
+		return said.Results[0], nil
 	}
 }
 
@@ -213,7 +244,9 @@ func handle(req line) map[string]any {
 	if req.Ctx == nil {
 		req.Ctx = map[string]any{}
 	}
-	req.Ctx["sql"] = sqlFor(req.ID)
+	ask := askFor(req.ID)
+	req.Ctx["sql"] = sqlFor(ask)
+	req.Ctx["kv"] = kvFor(ask)
 	req.Ctx["tell"] = tellFor(req.ID)
 	out, err := call(fn, req)
 	if err != nil {

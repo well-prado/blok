@@ -74,6 +74,42 @@ defmodule Blok.Metrics do
   end
 end
 
+defmodule Blok.Kv do
+  @moduledoc """
+  The host's key-value store (ADR 0050), for a node whose contract declares `effects: ["kv"]`
+  (`["kv.read"]`: `get` only): `Blok.Kv.set(ctx, "seen", %{"n" => 1}, ttl_ms: 60_000)`. A refused call
+  raises `Blok.Error` with the host's code.
+  """
+  def get(ctx, key, opts \\ []),
+    do: op(ctx, %{"op" => "get", "key" => to_string(key), "fresh" => opts[:fresh] == true})
+
+  def set(ctx, key, value, opts \\ []) do
+    op(ctx, %{"op" => "set", "key" => to_string(key), "value" => value, "ttlMs" => opts[:ttl_ms]})
+    :ok
+  end
+
+  def delete(ctx, key) do
+    op(ctx, %{"op" => "del", "key" => to_string(key)})
+    :ok
+  end
+
+  @doc "Adds `by` and returns the new value; the TTL starts with the counter."
+  def incr(ctx, key, by \\ 1, opts \\ []),
+    do: op(ctx, %{"op" => "incr", "key" => to_string(key), "by" => by, "ttlMs" => opts[:ttl_ms]})
+
+  def publish(ctx, channel, payload \\ nil),
+    do: op(ctx, %{"op" => "publish", "channel" => to_string(channel), "payload" => payload})
+
+  defp op(ctx, fields), do: ctx["kv"].(encodable(fields))
+
+  # The frame of a call JSON cannot hold would read as this request's answer.
+  defp encodable(fields) do
+    fields |> JSON.encode!() |> JSON.decode!()
+  rescue
+    e -> reraise Blok.Error, [code: "kv_invalid", message: "the value is not JSON-encodable: " <> Exception.message(e)], __STACKTRACE__
+  end
+end
+
 # Hex packages (ADR 0042): `dir` is .blok/build/elixir, holding deps.json ({"name": "requirement"})
 # and mix.lock. Packages install into dir/mix and Hex into dir/archives, so the build and the image
 # carry them and a worker loads them offline. Every mode builds the same deps list, so Mix.install
@@ -234,6 +270,7 @@ defmodule Blok.Worker do
     ctx =
       (req["ctx"] || %{})
       |> Map.put("sql", fn query, params -> sql(id, query, params) end)
+      |> Map.put("kv", fn fields -> ask(id, Map.put(fields, "call", "kv"), "kv_unavailable")["value"] end)
       |> Map.put("tell", fn line -> tell(id, line) end)
       |> Map.put("stopped", fn -> :ets.lookup(:blok_running, id) == [{id, true}] end)
 
@@ -284,19 +321,24 @@ defmodule Blok.Worker do
   # %{"sql" => ..., "params" => [...]} (params ignored) is one transaction. Blok.sql calls it.
   defp sql(id, query, params) do
     statements = if is_list(query), do: query, else: [%{"sql" => query, "params" => params || []}]
-    call = %{"call" => "sql", "statements" => statements}
+    results = ask(id, %{"call" => "sql", "statements" => statements}, "sql_error")["results"]
+    if is_list(query), do: results, else: hd(results)
+  end
+
+  # A call to the host and its reply; `failed` is the code of an answer that never came.
+  defp ask(id, call, failed) do
     :ets.insert(:blok_waiting, {id || 0, self()})
     frame(id, call)
 
     receive do
       {:blok_reply, line} when is_binary(line) ->
         case JSON.decode!(line) do
-          %{"ok" => true, "results" => results} -> if is_list(query), do: results, else: hd(results)
-          reply -> raise Blok.Error, code: reply["code"] || "sql_error", message: reply["message"] || ""
+          %{"ok" => true} = reply -> reply
+          reply -> raise Blok.Error, code: reply["code"] || failed, message: reply["message"] || ""
         end
 
       {:blok_reply, :eof} ->
-        raise Blok.Error, code: "sql_error", message: "the Blok host closed the worker during ctx[\"sql\"]"
+        raise Blok.Error, code: failed, message: "the Blok host closed the worker during ctx[\"#{call["call"]}\"]"
     end
   end
 

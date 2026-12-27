@@ -67,7 +67,7 @@ BLOK_POLYGLOT_E2E=1 cargo test $OFFLINE_FLAG -p blok-triggers --test polyglot_sa
 BLOK_POLYGLOT_E2E=1 cargo test $OFFLINE_FLAG -p blok-triggers --test polyglot_stop -- --nocapture --test-threads=2 2>&1 \
   | { grep -E "^(test |skip |test result|thread .* panicked)" || true; }
 # Types from the contract (BLOK-91): typed handlers build and run, a wrong field fails the build.
-BLOK_POLYGLOT_E2E=1 cargo test $OFFLINE_FLAG -p blok-triggers --test polyglot_files --test polyglot_types -- --nocapture --test-threads=2 2>&1 \
+BLOK_POLYGLOT_E2E=1 cargo test $OFFLINE_FLAG -p blok-triggers --test polyglot_files --test polyglot_types --test polyglot_kv -- --nocapture --test-threads=2 2>&1 \
   | { grep -E "^(test |skip |test result|thread .* panicked)" || true; }
 
 # Third-party packages (ADR 0042): each language's polyglot_deps_<lang> test.

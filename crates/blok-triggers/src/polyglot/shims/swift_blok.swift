@@ -92,6 +92,53 @@ public struct Metrics {
     }
 }
 
+/// The host's key-value store (ADR 0050), for a node whose contract declares `effects: ["kv"]`
+/// (`["kv.read"]`: `get` only): `try Kv(ctx).set("seen", ["n": 1], ttlMs: 60_000)`. A refused call
+/// throws a `BlokError` with the host's code.
+public struct Kv {
+    private let ctx: [String: Any]
+    public init(_ ctx: [String: Any]) { self.ctx = ctx }
+
+    /// The value of `key`, nil when it is absent or expired. `fresh` reads the table, never the cache.
+    public func get(_ key: String, fresh: Bool = false) throws -> Any? {
+        let value = try op("get", ["key": key, "fresh": fresh])
+        return value is NSNull ? nil : value
+    }
+
+    /// Stores `value`, any JSON; with `ttlMs` it expires that many milliseconds from now.
+    public func set(_ key: String, _ value: Any?, ttlMs: Int? = nil) throws {
+        _ = try op("set", ["key": key, "value": value ?? NSNull()], ttlMs)
+    }
+
+    /// Removes `key`, present or not.
+    public func delete(_ key: String) throws { _ = try op("del", ["key": key]) }
+
+    /// Adds `by` to the whole number at `key` (0 when absent) and returns the new one; `ttlMs` starts
+    /// with the counter.
+    public func incr(_ key: String, _ by: Int = 1, ttlMs: Int? = nil) throws -> Int {
+        (try op("incr", ["key": key, "by": by], ttlMs) as? NSNumber)?.intValue ?? 0
+    }
+
+    /// Sends `payload` to the realtime subscribers of `channel`; returns how many this replica has.
+    @discardableResult
+    public func publish(_ channel: String, _ payload: Any? = nil) throws -> Int {
+        (try op("publish", ["channel": channel, "payload": payload ?? NSNull()]) as? NSNumber)?.intValue ?? 0
+    }
+
+    private func op(_ name: String, _ fields: [String: Any], _ ttlMs: Int? = nil) throws -> Any {
+        guard let call = ctx["kv"] as? ([String: Any]) throws -> Any else {
+            throw BlokError("kv_unavailable", "ctx has no kv: pass the ctx the handler received")
+        }
+        var frame = fields
+        frame["op"] = name
+        if let ttlMs = ttlMs {
+            if ttlMs < 1 { throw BlokError("kv_invalid", "a time to live is at least 1 ms; leave it out for no expiry") }
+            frame["ttlMs"] = ttlMs
+        }
+        return try call(frame)
+    }
+}
+
 /// Whether the run was asked to stop, or nobody waits for the answer (BLOK-463): a handler that works
 /// long asks between two parts of its work, and may end early.
 public func stopped(_ ctx: [String: Any]) -> Bool {

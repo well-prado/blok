@@ -29,6 +29,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Each request runs on its own thread (a virtual thread on Java 21+) and writes its id in every
@@ -150,20 +151,22 @@ public final class BlokWorker {
         };
     }
 
-    /**
-     * ctx.get("sql") for one request (ADR 0020), a {@code BiFunction<Object, Object, Object>}: a call frame
-     * with the request's id out, the host's reply with that id in. {@code apply("SELECT ... $1", List.of(v))}
-     * returns {rows, rowsAffected}; a List of {sql, params} maps (second argument ignored) runs in one
-     * transaction. {@code blok.Blok.sql} and {@code sqlBatch} call it.
-     */
-    private static BiFunction<Object, Object, Object> sqlFor(Long id) {
+    /** One request's calls to the host. */
+    @FunctionalInterface
+    private interface Host {
+        /** Sends {@code call} and returns the reply; {@code failed} is the code of an answer that never came. */
+        Map<String, Object> ask(Map<String, Object> call, String failed);
+    }
+
+    /** The host as one request calls it: a frame with its id out, the reply with that id in. */
+    private static Host hostFor(Long id) {
         // A lock, not `synchronized`: a virtual thread waiting inside `synchronized` pins its carrier
         // thread, and eight such waits would hold every carrier.
         ReentrantLock gate = new ReentrantLock();
-        return (query, params) -> {
+        return (call, failed) -> {
             gate.lock();
             try {
-                return sql(id, query, params);
+                return ask(id, call, failed);
             } finally {
                 gate.unlock();
             }
@@ -171,14 +174,7 @@ public final class BlokWorker {
     }
 
     @SuppressWarnings("unchecked")
-    private static Object sql(Long id, Object query, Object params) {
-        boolean batch = query instanceof List;
-        Map<String, Object> one = new LinkedHashMap<>();
-        one.put("sql", query);
-        one.put("params", params == null ? List.of() : params);
-        Map<String, Object> call = new LinkedHashMap<>();
-        call.put("call", "sql");
-        call.put("statements", batch ? query : List.of(one));
+    private static Map<String, Object> ask(Long id, Map<String, Object> call, String failed) {
         CompletableFuture<String> reply = new CompletableFuture<>();
         WAITING.put(id == null ? 0L : id, reply);
         if (closed) reply.complete(null);
@@ -192,13 +188,45 @@ public final class BlokWorker {
         } catch (ExecutionException e) {
             line = null;
         }
-        if (line == null) throw new BlokError("sql_error", "the Blok host closed the worker during ctx.sql");
+        if (line == null) throw new BlokError(failed, "the Blok host closed the worker during ctx." + call.get("call"));
         Map<String, Object> answer = (Map<String, Object>) Json.parse(line);
-        if (!Boolean.TRUE.equals(answer.get("ok")) || !(answer.get("results") instanceof List<?> results) || results.isEmpty()) {
+        if (!Boolean.TRUE.equals(answer.get("ok"))) {
             Object code = answer.get("code");
-            throw new BlokError(code == null ? "sql_error" : code.toString(), String.valueOf(answer.get("message")));
+            throw new BlokError(code == null ? failed : code.toString(), String.valueOf(answer.get("message")));
         }
-        return batch ? results : results.get(0);
+        return answer;
+    }
+
+    /**
+     * ctx.get("sql") for one request (ADR 0020), a {@code BiFunction<Object, Object, Object>}:
+     * {@code apply("SELECT ... $1", List.of(v))} returns {rows, rowsAffected}; a List of {sql, params}
+     * maps (second argument ignored) runs in one transaction. {@code blok.Blok.sql} and {@code sqlBatch}
+     * call it.
+     */
+    private static BiFunction<Object, Object, Object> sqlFor(Host host) {
+        return (query, params) -> {
+            boolean batch = query instanceof List;
+            Map<String, Object> one = new LinkedHashMap<>();
+            one.put("sql", query);
+            one.put("params", params == null ? List.of() : params);
+            Map<String, Object> call = new LinkedHashMap<>();
+            call.put("call", "sql");
+            call.put("statements", batch ? query : List.of(one));
+            if (!(host.ask(call, "sql_error").get("results") instanceof List<?> results) || results.isEmpty()) {
+                throw new BlokError("sql_error", "the Blok host sent no result");
+            }
+            return batch ? results : results.get(0);
+        };
+    }
+
+    /** ctx.get("kv") for one request (ADR 0050): one call of the key-value store and its value. {@code Blok.kv} calls it. */
+    private static Function<Map<String, Object>, Object> kvFor(Host host) {
+        return fields -> {
+            Map<String, Object> call = new LinkedHashMap<>();
+            call.put("call", "kv");
+            call.putAll(fields);
+            return host.ask(call, "kv_unavailable").get("value");
+        };
     }
 
     /** Registry lines are `absolute handler path TAB fully qualified class name`. */
@@ -231,7 +259,9 @@ public final class BlokWorker {
         }
         Object input = req.get("input") instanceof Map ? req.get("input") : new LinkedHashMap<String, Object>();
         Map<String, Object> ctx = req.get("ctx") instanceof Map ? (Map<String, Object>) req.get("ctx") : new LinkedHashMap<>();
-        ctx.put("sql", sqlFor(id));
+        Host host = hostFor(id);
+        ctx.put("sql", sqlFor(host));
+        ctx.put("kv", kvFor(host));
         ctx.put("tell", tellFor(id));
         AtomicBoolean stopped = id == null ? new AtomicBoolean() : RUNNING.getOrDefault(id, new AtomicBoolean());
         ctx.put("stopped", (BooleanSupplier) stopped::get);
