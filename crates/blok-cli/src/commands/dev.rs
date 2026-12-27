@@ -315,6 +315,7 @@ pub(crate) struct Alerting {
     metrics: Arc<MetricStore>,
     store: Arc<dyn blok_alerting::AlertStore>,
     journal: Arc<dyn RunJournal>,
+    fleet: Option<Arc<Fleet>>,
 }
 
 fn evaluates_alerts(project_dir: &Path, project: &BlokProjectConfig) -> bool {
@@ -445,6 +446,10 @@ impl ServerParts {
             metrics: self.obs.stores().metrics?,
             store: self.alert_store()?,
             journal: Arc::clone(&self.stores.journal),
+            fleet: self.surface.takes_asks().then(|| {
+                let me = Some(super::studio_asks::me());
+                Arc::new(self.fleet(me).for_alerts())
+            }),
         })
     }
 
@@ -1567,6 +1572,7 @@ fn alert_loop(alerting: Alerting, app: &ServeApp) -> Result<AlertLoop, BlokError
         leases: Arc::clone(&app.leases),
         journal: alerting.journal,
         loaded: app.loaded.clone(),
+        fleet: alerting.fleet,
         owner: worker_id("blok-alerts"),
     })
 }

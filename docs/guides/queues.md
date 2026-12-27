@@ -13,7 +13,7 @@ them and no broker is needed.
 |---|---|
 | `queue/enqueue@1` (built in) | Queues a job from any workflow step: `{ "queue", "payload", "id"?, "delay"?, "runAt"? }`. A job id already queued is not queued again. |
 | `"trigger": { "queue": { "name": "..", "concurrency": 2 } }` | Runs one job per run; the payload is `${request.body}`. |
-| `"trigger": { "cron": { "schedule": "0 3 * * *", "timezone": ".." } }` | Runs on a schedule (five-field cron, in that time zone). |
+| `"trigger": { "cron": { "schedule": "0 3 * * *", "timezone": ".." } }` | Runs on a schedule (five-field cron, or six with seconds, in that time zone). Keep one that runs every few seconds to one commit: it then stores no run for each tick (ADR 0059). |
 | `@blok/queue` (block) | `POST /queues/:queue/jobs`, an admin route that queues a job from outside the app. |
 | `blokctl dev --workers`, `blokctl serve --workers` | Runs queued jobs, crons and durable retries. Without `--workers`, jobs wait. |
 

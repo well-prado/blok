@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use blok_engine::Clock;
+use blok_domain::BlokError;
 use blok_engine::studio_access::random_hex;
-use blok_engine::studio_asks::{AskState, StudioAnswer, StudioAsk, StudioAsks};
+use blok_engine::studio_asks::{AskState, BY_ALERTS, StudioAnswer, StudioAsk, StudioAsks};
+use blok_engine::{Clock, rest};
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -48,6 +49,7 @@ pub struct Fleet {
     /// The one this Studio runs in, which it asks directly.
     me: Option<String>,
     keeps: Keeps,
+    who: &'static str,
     /// Which did not take a question, and until when they are left alone.
     quiet: Mutex<BTreeMap<String, u64>>,
 }
@@ -91,7 +93,17 @@ impl Fleet {
             clock,
             me,
             keeps,
+            who: "studio",
             quiet: Mutex::default(),
+        }
+    }
+
+    /// The same processes, asked by the alert rules.
+    #[must_use]
+    pub fn for_alerts(self) -> Self {
+        Self {
+            who: BY_ALERTS,
+            ..self
         }
     }
 
@@ -106,20 +118,21 @@ impl Fleet {
 
     /// The app's processes but this one.
     pub(crate) async fn others(&self) -> Vec<String> {
-        match self.asks.apps(self.clock.now_ms()).await {
-            Ok(apps) => apps
-                .into_iter()
-                .map(|app| app.instance)
-                .filter(|name| Some(name) != self.me.as_ref())
-                .collect(),
-            Err(err) => {
-                eprintln!(
-                    "[blok-studio] the app's processes are not known: {}",
-                    err.message
-                );
-                Vec::new()
-            }
-        }
+        self.known_others().await.unwrap_or_else(|err| {
+            eprintln!(
+                "[blok-studio] the app's processes are not known: {}",
+                err.message
+            );
+            Vec::new()
+        })
+    }
+
+    pub(crate) async fn known_others(&self) -> Result<Vec<String>, BlokError> {
+        let apps = self.asks.apps(self.clock.now_ms()).await?;
+        let names = apps.into_iter().map(|app| app.instance);
+        Ok(names
+            .filter(|name| Some(name) != self.me.as_ref())
+            .collect())
     }
 
     /// Asks `uri` of each of `others`, all at the same time.
@@ -128,7 +141,12 @@ impl Fleet {
         for replica in others {
             let (fleet, uri) = (Arc::clone(self), uri.to_owned());
             asked.spawn(async move {
-                let answer = fleet.ask(&replica, uri).await;
+                let asking = fleet.ask(&replica, uri);
+                let answer = if fleet.who == BY_ALERTS {
+                    rest().looking(asking).await
+                } else {
+                    asking.await
+                };
                 (replica, answer)
             });
         }
@@ -152,7 +170,7 @@ impl Fleet {
             id: id.clone(),
             at_ms: now,
             until_ms: now + good_for,
-            who: "studio".to_owned(),
+            who: self.who.to_owned(),
             method: "GET".to_owned(),
             uri,
             idempotency_key: None,

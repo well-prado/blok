@@ -6,7 +6,8 @@
 //! that stops showing is dropped while pending, and `inactive` (resolved) once firing, unless
 //! `keepFiringFor` holds it firing a while longer. A firing alert is notified when it starts
 //! firing and again every `repeatInterval`, unless a silence holds it; a notified alert's end is
-//! notified once. Resolved alerts are kept 15 minutes, then forgotten.
+//! notified once. While the answers lack somebody's numbers ([`QueryEngine::missing`]) an alert may
+//! start and none stops. Resolved alerts are kept 15 minutes, then forgotten.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,12 +17,15 @@ use serde::{Deserialize, Serialize};
 use crate::alert::{Alert, AlertState, AlertView, RuleHealth};
 use crate::labels::{ALERTNAME, Labels, METRIC_NAME, fingerprint};
 use crate::notify::{Notification, NotificationStatus};
-use crate::rules::{CompiledRule, RuleSet};
+use crate::rules::{CompiledGroup, CompiledRule, RuleSet};
 use crate::silence::{ActiveSilences, Silence};
 use crate::template::TemplateData;
 
 /// How long a resolved alert is kept (shown as resolved) before it is forgotten.
 pub const RESOLVED_RETENTION_MS: i64 = 15 * 60_000;
+
+/// The annotation of an alert decided without the numbers of every process of the app.
+pub const MISSING: &str = "missing";
 
 /// One element of an instant vector.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -35,6 +39,12 @@ pub struct Sample {
 pub trait QueryEngine: Send + Sync {
     /// The instant vector `expr` gives at `at_ms` (unix ms).
     fn instant(&self, expr: &str, at_ms: i64) -> Result<Vec<Sample>, BlokError>;
+
+    /// Whose numbers the answers lack, in words, when some are not there (BLOK-555). What they
+    /// would have said is not known, so no alert ends for want of them.
+    fn missing(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// What one pass changed: notifications to deliver, alerts to store and to delete.
@@ -127,6 +137,20 @@ impl Evaluator {
             .min()
     }
 
+    fn is_due(&self, group: &CompiledGroup, at_ms: i64) -> bool {
+        self.last_group_eval
+            .get(&group.name)
+            .is_none_or(|last| at_ms >= last.saturating_add(group.interval_ms))
+    }
+
+    /// What [`Self::evaluate_due`] will ask at `at_ms`, each once.
+    pub fn due_exprs(&self, at_ms: i64) -> BTreeSet<String> {
+        let groups = self.rules.groups.iter();
+        let due = groups.filter(|group| self.is_due(group, at_ms));
+        due.flat_map(|group| group.rules.iter().map(|rule| rule.expr.clone()))
+            .collect()
+    }
+
     /// Evaluates every group due at `at_ms`.
     pub fn evaluate_due(
         &mut self,
@@ -137,12 +161,7 @@ impl Evaluator {
         let silences = ActiveSilences::at(silences, at_ms);
         let mut out = Evaluation::default();
         for gi in 0..self.rules.groups.len() {
-            let group = &self.rules.groups[gi];
-            let due = self
-                .last_group_eval
-                .get(&group.name)
-                .is_none_or(|last| at_ms >= last.saturating_add(group.interval_ms));
-            if due {
+            if self.is_due(&self.rules.groups[gi], at_ms) {
                 self.evaluate_group(gi, engine, at_ms, &silences, &mut out);
             }
         }
@@ -188,6 +207,7 @@ impl Evaluator {
                 external: &rules.external_labels,
                 at_ms,
                 silences,
+                missing: engine.missing(),
             };
             let result = engine
                 .instant(&rule.expr, at_ms)
@@ -320,6 +340,8 @@ struct RuleCtx<'a> {
     external: &'a Labels,
     at_ms: i64,
     silences: &'a ActiveSilences,
+    /// [`QueryEngine::missing`].
+    missing: Option<&'a str>,
 }
 
 impl RuleCtx<'_> {
@@ -345,12 +367,15 @@ impl RuleCtx<'_> {
             for (name, value) in self.external {
                 labels.entry(name.clone()).or_insert_with(|| value.clone());
             }
-            let annotations = self
+            let mut annotations: Labels = self
                 .rule
                 .annotations
                 .iter()
                 .map(|(name, t)| (name.clone(), t.render(&data)))
                 .collect();
+            if let Some(missing) = self.missing {
+                annotations.insert(MISSING.to_owned(), missing.to_owned());
+            }
             let fp = fingerprint(&labels);
             if !seen.insert(fp.clone()) {
                 return Err(BlokError::invalid_input(
@@ -376,7 +401,12 @@ impl RuleCtx<'_> {
         }
         let mut removed = Vec::new();
         for (fp, alert) in alerts.iter_mut() {
-            if !returned.contains(fp) && self.missing(alert) {
+            let is_returned = returned.contains(fp);
+            if !is_returned && self.missing.is_some() && alert.state == AlertState::Pending {
+                continue;
+            }
+            let is_held = self.missing.is_some() && alert.state == AlertState::Firing;
+            if !is_returned && !is_held && self.not_returned(alert) {
                 removed.push(fp.clone());
                 continue;
             }
@@ -430,7 +460,7 @@ impl RuleCtx<'_> {
     }
 
     /// An alert the expression no longer returned; `true` when it is to be forgotten.
-    fn missing(&self, alert: &mut Alert) -> bool {
+    fn not_returned(&self, alert: &mut Alert) -> bool {
         match alert.state {
             AlertState::Pending => true,
             AlertState::Inactive => alert
@@ -443,6 +473,7 @@ impl RuleCtx<'_> {
                 }
                 alert.state = AlertState::Inactive;
                 alert.resolved_at = Some(self.at_ms);
+                alert.annotations.remove(MISSING);
                 alert.keep_firing_since = None;
                 false
             }

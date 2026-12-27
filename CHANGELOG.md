@@ -23,6 +23,10 @@ Studio edits a published app through Git, shows and queries its tables, and draf
 - A Studio key without `seeValues` now gets 403 from `GET /__blok/api/logs/count` for `q`, `sum` or a `by` other than `level`, `app`, `replica`,
   `source` and `environment` (BLOK-567).
 - The label `instance` of the app's own series is now `host:port`: change a panel or an alert that names one (BLOK-456).
+- Rules of `alerts/rules.json` now count every replica of `serve` (BLOK-555): raise a limit that was set for one replica, and write `sum(..)` or `max(..)` where one
+  alert for the app is wanted, not one for each `instance`.
+- A cron or a `channel` workflow whose only change is one commit no longer has a row in `blok_runs` for each run (BLOK-557), and a run of one that changed
+  nothing is in the history once a minute. Count its runs with `/metrics`, or set `BLOK_TRACE_RUNS_PER_SECOND=all` to keep them all.
 
 ### Added
 
@@ -98,6 +102,12 @@ Studio edits a published app through Git, shows and queries its tables, and draf
 
 - In the list of runs, what a schedule ran is one row, with how many times it ran and failed (BLOK-589). `GET /runs/schedules` answers them, and
   `startedBy=!cron` leaves them out of `GET /runs`.
+- **Alert rules count every replica (BLOK-555).** The replica that evaluates `alerts/rules.json` asks the others for their numbers, so a rule on a sum
+  fires when the whole app passes the limit. When one does not answer, the alert and its notification say which, and no alert ends meanwhile.
+- **A cron or a channel that makes one commit keeps no run for each tick (BLOK-557).** One of every second stored 86,400 runs a day, with steps,
+  spans and leases. Its mark now moves in the same commit as its work, so a crash neither loses a tick nor writes one twice. A tick that changes nothing is
+  in the history once a minute, a tick's lease lasts a minute instead of a day, and `blokctl check` warns (`busy-cron`) about a cron under a
+  minute that still stores every run. ADR 0059 has the rules.
 
 ### Fixed
 
@@ -139,6 +149,7 @@ Studio edits a published app through Git, shows and queries its tables, and draf
   passes on is shown on one line.
 - **`POST /__blok/api/v1/connections/<name>/test` takes only the inputs its connector asks for (BLOK-615).** Others could turn the connector's harmless
   read into another call.
+- Waking a database that slept no longer writes "LISTEN lost its connection (attempted to acquire a connection on a closed pool)" (BLOK-604).
 
 ## [3.0.0-beta.43] — 2026-12-27
 

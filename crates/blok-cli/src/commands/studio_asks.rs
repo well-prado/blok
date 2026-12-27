@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use blok_engine::studio_asks::{
-    APP_BELIEVED_MS, APP_SAYS_EVERY_MS, ASK_LEASE_MS, AppHere, StudioAsk,
+    APP_BELIEVED_MS, APP_SAYS_EVERY_MS, ASK_LEASE_MS, AppHere, BY_ALERTS, StudioAsk,
 };
 use blok_engine::{freeze, rest, wakeups};
 use blok_server::studio_api::apart::AskDesk;
@@ -108,7 +108,13 @@ impl Desk {
             match self.asked.take(&here).await {
                 Ok(Some(ask)) => {
                     let work = freeze().work();
-                    self.doing.spawn(answer(Arc::clone(&self.asked), ask, work));
+                    let is_quiet = ask.who == BY_ALERTS;
+                    let answering = answer(Arc::clone(&self.asked), ask, work);
+                    if is_quiet {
+                        self.doing.spawn(rest().looking(answering));
+                    } else {
+                        self.doing.spawn(answering);
+                    }
                 }
                 Ok(None) => break,
                 Err(err) => {

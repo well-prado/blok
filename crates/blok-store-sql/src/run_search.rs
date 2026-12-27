@@ -686,7 +686,7 @@ fn listed(row: &AnyRow) -> Result<RunRecord, BlokError> {
         facts: RunFacts {
             started_by: text("started_by")?,
             subject: text("subject")?,
-            tags: BTreeMap::new(),
+            ..RunFacts::default()
         },
         lease: RunLease {
             attempt: int("attempt")?.unwrap_or_default(),

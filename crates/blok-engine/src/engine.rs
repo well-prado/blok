@@ -957,6 +957,19 @@ impl Engine {
         plans
     }
 
+    /// Whether a run of workflow `id` may do something that must not be lost or repeated, so that
+    /// it is journaled unless that is one commit (ADR 0059).
+    pub fn changes_state(&self, id: &str) -> bool {
+        self.plans.get(id).is_none_or(|plan| plan.durable())
+    }
+
+    /// Whether all that a run of workflow `id` changes is one commit on the project database,
+    /// where a [`crate::MadeUp`] claim can land with it.
+    pub fn commits_with_claim(&self, id: &str) -> bool {
+        let one = self.plans.get(id).is_some_and(|plan| plan.one_commit());
+        one && self.sql.is_some() && self.journal_in_tx
+    }
+
     /// Calls a registered node or workflow by id with default call options.
     pub async fn call(&self, id: &str, input: Value) -> Result<Value, BlokError> {
         self.call_with_options(id, input, CallOptions::default())
@@ -1072,11 +1085,14 @@ impl Engine {
         mut options: CallOptions,
     ) -> Result<Value, BlokError> {
         let started_at_ms = self.clock.now_ms();
-        let journaled = options.run_id.is_some()
+        let made_up = options.made_up.clone();
+        let alone = options.caller_waits || made_up.is_some();
+        // A cron's run has an id of its own, and is still executed once.
+        let journaled = (options.run_id.is_some() && made_up.is_none())
             || self
                 .plans
                 .get(id)
-                .is_none_or(|plan| plan.durable() && !(options.caller_waits && plan.one_commit()));
+                .is_none_or(|plan| plan.durable() && !(alone && plan.one_commit()));
         let run_id = options
             .run_id
             .clone()
@@ -1101,6 +1117,7 @@ impl Engine {
         if let Some(late) = late {
             facts.tags.extend(late.all());
         }
+        facts.idle = made_up.is_some_and(|run| !run.has_changed());
         let run = TraceRun {
             run_id,
             workflow_id: id.to_owned(),
@@ -1715,6 +1732,9 @@ impl Engine {
             if let Some(outcome) = ran {
                 return outcome;
             }
+            if let (Some(run), Some(db)) = (&options.made_up, &self.sql) {
+                run.claim_on(db.as_ref()).await?;
+            }
         }
         let scope = self.workflow_scope(wf, given, options)?;
         if let Some(output) = self.record_run_start(wf, given, options).await? {
@@ -1735,10 +1755,10 @@ impl Engine {
 
     /// Whether the run needs no journal because its one change is one commit on the project
     /// database, and its caller waits for the answer: a crash before the commit left nothing, and
-    /// the caller sees that its request failed (ADR 0059). A run held by a key, retried by its
-    /// caller or resumed is journaled as ever.
+    /// the caller sees that its request failed (ADR 0059) or makes up for it (`made_up`). A run
+    /// held by a key, retried by its caller or resumed is journaled as ever.
     fn commits_once(&self, options: &CallOptions) -> bool {
-        options.caller_waits
+        (options.caller_waits || options.made_up.is_some())
             && options.trial.is_none()
             && options.parent.is_none()
             && options.fence.is_none()
@@ -1765,7 +1785,7 @@ impl Engine {
             Ok(scope) => scope,
             Err(err) => return Some(Err(err)),
         };
-        let once = OneCommit::default();
+        let once = OneCommit::of(options.made_up.clone());
         options.one_commit = Some(once.clone());
         let outcome = self.execute_workflow_body(wf, scope, options).await;
         options.one_commit = None;
