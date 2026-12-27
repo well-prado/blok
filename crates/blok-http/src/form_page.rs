@@ -31,6 +31,7 @@ pub(crate) struct Texts {
     pub(crate) done_text: &'static str,
     pub(crate) working: &'static str,
     pub(crate) reload: &'static str,
+    pub(crate) soon: &'static str,
     /// Missing: a text, a choice, a tick, a file.
     missing: [&'static str; 4],
     email: &'static str,
@@ -60,6 +61,7 @@ const EN: Texts = Texts {
     done_text: "Thank you. Your answers were sent.",
     working: "Still working on it",
     reload: "Your answers arrived and are being processed. Reload this page in a moment to see the result: they count only once.",
+    soon: "This page goes on by itself in a moment.",
     missing: [
         "Fill this in.",
         "Choose an option.",
@@ -105,6 +107,7 @@ const PT: Texts = Texts {
     done_text: "Obrigado. Suas respostas foram enviadas.",
     working: "Ainda estamos processando",
     reload: "Suas respostas chegaram e estão sendo processadas. Recarregue esta página daqui a pouco para ver o resultado: elas contam uma vez só.",
+    soon: "Esta página continua sozinha daqui a pouco.",
     missing: [
         "Preencha este campo.",
         "Escolha uma opção.",

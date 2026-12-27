@@ -78,6 +78,7 @@ pub(crate) fn http_trigger_props() -> Value {
 fn form_props() -> Value {
     let mut props = json!({
         "title": string("The page's title."),
+        "from": string("A node that says what to ask each time the page opens or is sent, in place of the trigger's body (forms/page@1). It gets { params, query } and only reads. It returns { form: { title?, intro?, submit?, fields?, done? }, body: the schema }, or { wait: true } while the next form is not known (the page looks again by itself), { goTo: \"/path\" }, or { said: { title?, text? } } when there is nothing to ask."),
         "intro": string("A paragraph under the title."),
         "submit": string("The button's text (\"Send\" when absent, in the page's language)."),
         "done": {

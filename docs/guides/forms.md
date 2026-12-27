@@ -165,6 +165,27 @@ Each step is a form of its own, and the run waits between them:
 
 Who has the address of a step can fill it. Ask for a sign-in, or do not show there what an earlier step was told.
 
+## Questions only known when the page opens
+
+`"from"` names a node that says what to ask each time, in place of the `body`: questions kept in a table, or that a run chose for this person.
+
+```json
+{ "path": "/survey/:run", "form": { "title": "Survey", "from": "survey/page@1" } }
+```
+
+The node gets `{ params, query }`, only reads (`effects` of `db.read` or `kv.read`) and returns one of:
+
+| It returns | The page |
+|---|---|
+| `{ "form": { "title", "fields", "done", .. }, "body": {..} }` | Asks these questions. `form` has the keys of a trigger's `form` and wins over them; `body` is the schema |
+| `{ "wait": true }` | Says it goes on by itself, and looks again for some ten minutes: the run is still preparing the next form |
+| `{ "goTo": "/survey/next" }` | Goes to that path of the app |
+| `{ "said": { "title", "text" } }` | Says this and asks nothing |
+
+An error the node declares shows its message, with status 404. The node is asked again when the form is sent, so the answers are checked against the same
+questions, and when it asks nothing by then the workflow does not run: a browser sees the page, a program gets 409 `no_form`. OpenAPI cannot know the
+fields of such a route.
+
 ## How it looks
 
 `lang` (`en` or `pt-BR`) is the language of the page's own texts, `color` the button's (`#rrggbb`; the page picks a readable text for it) and `logo` a

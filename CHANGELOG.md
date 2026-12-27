@@ -91,6 +91,9 @@ Studio edits a published app through Git, shows and queries its tables, and draf
   keeps who pressed. It needs the recipes `approvals-slack` or `approvals-telegram` 1.1.0.
 - **Guides for what had none (BLOK-649)**: writing a workflow, testing, ready parts and upgrades, connections and secrets, and BLOK Cloud. The
   documentation site has a search, a menu by subject, a dark mode, a layout for phones and links to each section.
+
+- **A form whose questions are only known when it opens (BLOK-664).** `"form": { "title", "from": "survey/page@1" }` names a node that says the fields and
+  their schema each time, or that the page waits, goes elsewhere or says a text (docs/guides/forms.md, ADR 0080).
 - **`http/request@1` takes a connected account as its `auth` (BLOK-611).** The account's token goes as `Authorization: Bearer`, renewed by BLOK, and its
   other fields stay out of the request.
 - **163 more operations of services of n8n come over (BLOK-605)**: Outlook, Teams, Excel, Google Analytics, Contacts, Slides and Tasks, Shopify, WooCommerce,

@@ -30,3 +30,15 @@ says: which fields, which are required, which values they take.
 - The host's own words exist in two languages. Another one is a table in `form_page.rs`.
 - A route with a form always writes an idempotency record, so its runs are kept in the journal.
 - The run id in a second step's address is not a secret. The guide says so.
+
+## Addendum (2026-12-27): a node may say the questions (BLOK-664)
+
+A survey whose questions sit in a table, or a page whose fields an earlier step of a run decided, had no way to be a form: the schema is in the
+workflow's file. `form.from` names a node that is called with `{ params, query }` when the page opens and again when it is sent, and gives the `form`
+and the `body` schema, or says to wait, to go elsewhere, or a text.
+
+- **A node, not a template in `fields`**: the fields and their schema must agree, and one answer gives both.
+- **It only reads**, like the node of `auth.verify`, because it runs before the workflow and outside any run.
+- **It is asked again on the way back**, so what is sent is checked by what is asked now, not by what the page says it was asked.
+- **The waiting page reloads itself with a `Refresh` header**, more slowly the longer it waits, and stops after 150 looks: no script, and no page that
+  asks for ever.
