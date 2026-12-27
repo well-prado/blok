@@ -381,6 +381,48 @@ A connection says:
   `.blok/connections.secret.json`, and the next step uses it with no restart. What the environment sets (`BLOK_CONN_*`) is changed there (`conflict`).
 - Under `dev`, what changes something needs the key of [writing a workflow](#writing-a-workflow).
 
+## Finding anything
+
+`GET /__blok/api/v1/search?q=checkout` looks in one go through what the app has. Each kind answers its best `hits` and how many there are (`total`):
+
+| Kind | Found by |
+|---|---|
+| `workflows` | Name, what starts it (`/checkout`, a queue), description. |
+| `blocks` | The name or the node of a step, with the `workflow` and `at`, its place there. |
+| `nodes` | What the app has and what comes with BLOK. The catalog is in [`GET /nodes`](#the-nodes-a-workflow-can-use). |
+| `runs` | Id, number (`#4821`) or the value of a tag. |
+| `connections` | Name or provider. |
+| `actions` | What can be done from anywhere, as `workflow.new` or `runs.stuck`. Only what this server lets you do; with no `q`, all of it. |
+
+Every word must be found. `?in=workflows,runs` looks only there, and `limit` (8, at most 50) is for each kind. One that could not be read is named in
+`failed`, and the others still answer.
+
+## What needs a look
+
+`GET /__blok/api/v1/notices` lists what is wrong or new at this moment, the worst first, with `unread` for a badge:
+
+```json
+{ "id": "run_stuck:run_81", "kind": "run_stuck", "level": "problem", "count": 2, "read": false,
+  "title": "A run of workflows/orders/pay@1 is stuck: an undo failed.",
+  "to": { "run": "run_81", "workflow": "workflows/orders/pay@1" } }
+```
+
+| `kind` | When | `to` |
+|---|---|---|
+| `run_stuck` | An undo failed. One notice a workflow. | `run`, `workflow` |
+| `connection` | One that a workflow uses is missing, refused, expired or about to. | `connection` |
+| `queue_dead` | A queue has dead letters. | `queue` |
+| `stream_failing` | A record keeps failing, and the ones after it wait. | `stream`, `group`, `partition` |
+| `schedule_late` | A time passed and no worker started it. | `schedule`, `workflow` |
+| `alert` | An alert fires, unless it is silenced. | `alert`, `fingerprint` |
+| `certificate` | One of the edge expires soon. | `edge` |
+| `release` | Another version of the project was published, for a week. | `release` |
+| `blok` | Under `blokctl dev`: a newer BLOK is out. | `blok` |
+
+- **Nobody closes a notice.** It is gone when its problem is, and the same trouble coming back later is a new one, unread.
+- **Reading is per person.** `POST /notices/read` marks all of them, or `{ "ids": [..] }`; with `"read": false` they are unread again.
+- **`failed` names what could not be looked at.** With something there, an empty list does not mean that all is well.
+
 ## Pausing a workflow
 
 `GET /__blok/api/v1/pauses`, and `PUT` and `DELETE` of `/pauses/<workflow>`: see [Pausing a workflow](pausing.md). A paused one says so in

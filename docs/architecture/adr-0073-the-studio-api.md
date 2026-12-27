@@ -201,3 +201,13 @@ together has to know the engine's step keys, and shows a waiting run as a failed
 - **A diff speaks of blocks.** Steps are matched by name, others by what they say, and the fewest blocks that explain a new order are `moved`.
 - **Restoring makes a draft.** The old version goes over the file as it is, for a person to check and save. A server restores nothing (`read_only`).
 - **An author is a name**, never an e-mail address.
+
+## Addendum: search and notices (BLOK-440)
+
+- **A notice is worked out, not stored.** It comes from the tables that already know (runs, dead letters, refusals, streams), so nothing has to close
+  it and it cannot outlive its problem. Only the read marks are kept, one record a person and notice, and a mark goes 30 days after its notice.
+- **The id is the occurrence**, such as the newest stuck run or the newest dead letter. One more is unread again; the same one never is.
+- **It is not alerting.** Telling somebody who is not looking is what a `runs` trigger and `alerts/rules.json` do. A firing alert shows here too.
+- **Only `blokctl dev` asks GitHub for the newest BLOK**, twice a day at most and only while Studio is open. A published app calls nobody.
+- **The search reads what is loaded.** Workflows, blocks and nodes are in memory; runs go through the index of tags and ids, never through what they did.
+- **An action is an id.** Studio knows what each one opens and says it in the person's language; the server says which ones are allowed.

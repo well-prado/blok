@@ -32,23 +32,28 @@ pub(super) async fn list(
     Query(q): Query<ScheduleQuery>,
 ) -> Reply {
     let count = q.next.unwrap_or(NEXT).clamp(1, NEXT_MAX);
+    let rows = match rows(&state, count).await {
+        Ok(rows) => rows,
+        Err(err) => {
+            let body = json!({ "error": err.code, "message": err.message });
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(body));
+        }
+    };
+    let mut body = json!({ "schedules": rows, "now": state.clock.now_ms() });
+    state.engine.redactor().redact(&mut body);
+    (StatusCode::OK, Json(body))
+}
+
+/// Each workflow with a cron, with its `count` next times.
+pub(super) async fn rows(state: &StudioState, count: usize) -> Result<Vec<Value>, BlokError> {
     let now = state.clock.now_ms();
     let mut rows = Vec::new();
     for (id, workflow) in state.workflows.iter() {
-        let Some(cron) = workflow.trigger.as_ref().and_then(|t| t.cron.as_ref()) else {
-            continue;
-        };
-        match row(&state, (id, cron), count, now).await {
-            Ok(row) => rows.push(row),
-            Err(err) => {
-                let body = json!({ "error": err.code, "message": err.message });
-                return (StatusCode::INTERNAL_SERVER_ERROR, Json(body));
-            }
+        if let Some(cron) = workflow.trigger.as_ref().and_then(|t| t.cron.as_ref()) {
+            rows.push(row(state, (id, cron), count, now).await?);
         }
     }
-    let mut body = json!({ "schedules": rows, "now": now });
-    state.engine.redactor().redact(&mut body);
-    (StatusCode::OK, Json(body))
+    Ok(rows)
 }
 
 async fn row(

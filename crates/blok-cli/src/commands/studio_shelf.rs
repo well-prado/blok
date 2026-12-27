@@ -20,7 +20,9 @@ use crate::commands::catalog::{Catalog, text};
 use crate::commands::engine_loader::load_secret_store;
 use crate::commands::node_test::{read_test_file, test_path_for};
 use crate::commands::prove::node_digest;
+use crate::commands::release_notes::{CURRENT, Version};
 use crate::commands::reuse::handler_files;
+use crate::commands::self_update;
 use crate::commands::test_record;
 use crate::project::{
     BlokProjectConfig, ConnectionSecretsFile, IsolationMode, WorkflowReader,
@@ -29,6 +31,8 @@ use crate::project::{
 
 /// How long an unreachable catalog is left alone.
 const TRY_AGAIN: Duration = Duration::from_secs(60);
+/// How long the newest BLOK release known is good for.
+const ASK_AGAIN: Duration = Duration::from_hours(12);
 
 static BLOCKS: LazyLock<Arc<Vec<Offer>>> = LazyLock::new(|| {
     let blocks = builtin_block_catalog();
@@ -52,6 +56,14 @@ pub(crate) struct ProjectShelf {
     adds: bool,
     jwt_secret: Option<String>,
     fetched: Arc<Mutex<Fetched>>,
+    newest: Arc<Mutex<Newest>>,
+}
+
+/// The newest BLOK release, as it was when somebody last asked GitHub.
+#[derive(Default)]
+struct Newest {
+    asked: Option<Instant>,
+    version: Option<Version>,
 }
 
 impl ProjectShelf {
@@ -61,6 +73,7 @@ impl ProjectShelf {
             adds,
             jwt_secret,
             fetched: Arc::default(),
+            newest: Arc::default(),
         }
     }
 
@@ -127,6 +140,30 @@ impl Shelf for ProjectShelf {
         let file = ConnectionSecretsFile::load_or_default(&self.dir).unwrap_or_default();
         let providers = file.connections.into_values().map(|c| c.provider);
         store.names().map(str::to_owned).chain(providers).collect()
+    }
+
+    /// Asks in the background: the first look says nothing, and an unreachable GitHub says
+    /// nothing either.
+    fn newer_blok(&self) -> Option<String> {
+        if !self.adds {
+            return None;
+        }
+        let mut newest = locked(&self.newest);
+        if newest.asked.is_none_or(|at| at.elapsed() > ASK_AGAIN)
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            newest.asked = Some(Instant::now());
+            let slot = Arc::clone(&self.newest);
+            runtime.spawn(async move {
+                let client = self_update::http_client().ok()?;
+                let release = self_update::resolve(&client, None).await.ok()?;
+                locked(&slot).version = Some(release.version);
+                Some(())
+            });
+        }
+        let current = Version::parse(CURRENT)?;
+        let newer = newest.version.as_ref().filter(|v| **v > current);
+        newer.map(ToString::to_string)
     }
 
     fn offers(&self) -> Offers {
@@ -210,7 +247,7 @@ impl Shelf for ProjectShelf {
     }
 }
 
-fn locked(slot: &Mutex<Fetched>) -> MutexGuard<'_, Fetched> {
+fn locked<T>(slot: &Mutex<T>) -> MutexGuard<'_, T> {
     slot.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

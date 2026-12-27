@@ -98,7 +98,7 @@ fn about(
 }
 
 /// What starts the workflow, in a few words: `POST /orders`, `0 9 * * *`, `emails`.
-fn starts(kind: &str, trigger: &Value) -> Value {
+pub(super) fn starts(kind: &str, trigger: &Value) -> Value {
     let text = |key: &str| trigger[key].as_str().unwrap_or_default().to_owned();
     match kind {
         "http" => json!(format!("{} {}", text("method"), text("path"))),

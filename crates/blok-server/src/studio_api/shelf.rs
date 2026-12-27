@@ -22,6 +22,12 @@ pub trait Shelf: Send + Sync {
     /// What is known of a node the app has.
     fn facts(&self, id: &str) -> Facts;
 
+    /// A BLOK release newer than this one, where the project can be upgraded; `None` too while
+    /// nobody knows.
+    fn newer_blok(&self) -> Option<String> {
+        None
+    }
+
     /// The workflow `text` would be as the project's `file`, which is not written. `nodes` are the
     /// ids a Rust or TypeScript workflow may name.
     fn draft(&self, file: &str, text: &str, nodes: &[String]) -> Result<Draft, BlokError>;

@@ -24,6 +24,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   same on every replica (host migration 35). `POST .../<name>/test` proves a key with the read its connector declares, `PUT` also writes the project's
   file under `blokctl dev`, where the next step uses it with no restart, and `DELETE` names who uses a connection before taking it away. No answer
   holds a value.
+- **Studio's API searches everything and says what needs a look (BLOK-440).** `GET /__blok/api/v1/search` finds workflows, blocks, nodes, runs,
+  connections and actions at once. `GET /notices` lists stuck runs, refused connections, dead letters, late schedules, certificates near their end, new
+  releases and a newer BLOK, each gone with its problem and read by each person apart.
 - **Studio's API has the versions of the project (BLOK-449).** `GET /__blok/api/v1/history` lists the versions of a workflow with who made each, says
   block by block what changed between two, and brings one back as a draft. They come from Git under `blokctl dev`. `serve` writes each published
   project as a release in its database (host migration 36), with nothing secret in it, and `/releases` compares the whole project.
