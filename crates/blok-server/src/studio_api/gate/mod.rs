@@ -247,6 +247,7 @@ impl Gate {
 
     async fn sign_in(&self, project: &str, req: Request) -> Response {
         let (from, now) = (came_from(&req), self.clock.now_ms());
+        let seen = self.sessions.taken_out();
         if let Some(wait_ms) = self.sessions.waits(&from, now) {
             let message = "Too many tickets that open nothing came from this address.";
             let mut answer = refuse(StatusCode::TOO_MANY_REQUESTS, "rate_limited", message);
@@ -275,14 +276,14 @@ impl Gate {
                 return no_grant(why, project);
             }
         };
-        self.enter(grant, was, (now, plain)).await
+        self.enter(grant, was, (seen, plain)).await
     }
 
     async fn enter(
         &self,
         grant: Grant,
         was: Option<(String, Arc<Session>)>,
-        (asked_ms, plain): (u64, bool),
+        (seen, plain): (u64, bool),
     ) -> Response {
         let project = match self.sessions.project(&grant).await {
             Ok(project) => project,
@@ -324,7 +325,7 @@ impl Gate {
             ends_at_ms: grant.ends_at_ms,
         };
         let kept = hash_of([grant.project.as_str(), &id]);
-        if let Err(why) = self.sessions.add(kept, session, (asked_ms, now)) {
+        if let Err(why) = self.sessions.add(kept, session, (seen, now)) {
             return not_opened(why, &grant.project);
         }
         if let Some((was, _)) = was {
