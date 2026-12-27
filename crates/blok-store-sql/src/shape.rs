@@ -532,6 +532,7 @@ fn statement_after_with(sql: &str) -> Option<usize> {
 mod tests {
     use super::{Described, Shapes, cast_params, statement_after_with};
     use sqlx::Row as _;
+    use sqlx::postgres::PgRow;
 
     /// Behind a pooler (Neon) the connection is somebody else's next: whatever Postgres says of a
     /// statement, no setting of the description stays on it (BLOK-503).
@@ -551,10 +552,12 @@ mod tests {
             assert!(!matches!(described, Described::Lost), "{sql}");
             let mut slot = shapes.conn.lock().await;
             let (_, conn) = slot.as_mut().unwrap();
-            let read = "SELECT current_setting('lock_timeout'), now() = statement_timestamp()";
-            let row = sqlx::query(read).fetch_one(conn).await.unwrap();
-            assert_eq!(row.get::<String, _>(0), "0", "{sql}");
-            assert!(row.get::<bool, _>(1), "no transaction left open: {sql}");
+            let read = "SELECT current_setting('lock_timeout'), now()::text";
+            let first = sqlx::query(read).fetch_one(&mut *conn).await.unwrap();
+            assert_eq!(first.get::<String, _>(0), "0", "{sql}");
+            let next = sqlx::query(read).fetch_one(conn).await.unwrap();
+            let at = |row: &PgRow| row.get::<String, _>(1);
+            assert_ne!(at(&first), at(&next), "a transaction was left open: {sql}");
         }
     }
 
