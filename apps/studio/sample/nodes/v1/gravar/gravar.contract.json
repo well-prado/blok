@@ -1,0 +1,44 @@
+{
+  "id": "planilhas/gravar@1",
+  "description": "Writes rows in a sheet.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "linhas": {
+        "type": "array"
+      }
+    },
+    "required": [
+      "linhas"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "linhas": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "linhas"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "unauthorized"
+  ],
+  "effects": [
+    "sheets.write"
+  ],
+  "connections": {
+    "google": {
+      "provider": "google"
+    }
+  },
+  "reuse": {
+    "checked": [
+      "http/request@1"
+    ],
+    "why": "Plays an outside service for the Studio's sample app, with no network."
+  }
+}

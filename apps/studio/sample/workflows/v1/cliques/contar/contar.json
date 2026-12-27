@@ -1,0 +1,26 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "cliques/contar",
+  "description": "Counts the clicks.",
+  "trigger": {
+    "stream": {
+      "name": "cliques",
+      "group": "contar",
+      "partitions": 2,
+      "from": "earliest",
+      "maxAttempts": 3
+    }
+  },
+  "steps": [
+    {
+      "name": "contar",
+      "node": "data/pick@1",
+      "inputs": {
+        "value": "${request.body}",
+        "fields": [
+          "produto"
+        ]
+      }
+    }
+  ]
+}

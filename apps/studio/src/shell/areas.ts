@@ -4,4 +4,6 @@ import type { IconName } from "@/ds";
 export const AREAS = [
 	{ name: "Mapa", icon: "map", to: "/map" },
 	{ name: "Execuções", icon: "play", to: "/runs" },
-] as const satisfies { name: string; icon: IconName; to: string }[];
+	{ name: "Filas", icon: "stream", to: "/queues", also: ["/streams", "/schedules"] },
+	{ name: "Conexões", icon: "plug", to: "/connections" },
+] as const satisfies { name: string; icon: IconName; to: string; also?: string[] }[];

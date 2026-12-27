@@ -4,9 +4,11 @@ import { type ReactNode, useMemo, useState, useSyncExternalStore } from "react";
 import { queries, useAbout } from "@/api/hooks";
 import type { WorkflowInfo } from "@/api/types";
 import { Button, Divider, Empty, Icon, Logo, Mark, MenuItem, Mono, type Place, Popover, Search, Skeleton, below, cx } from "@/ds";
+import { useBroken } from "@/connections/api";
 import { title } from "@/lib/format";
 import { type Folder, split, tree } from "@/lib/names";
 import { type Theme, useStored } from "@/lib/stored";
+import { useDead } from "@/queues/api";
 import { type StartShape, lookOf } from "@/lib/triggers";
 import { type News, newsOf } from "./news";
 import { AREAS } from "./areas";
@@ -64,6 +66,8 @@ export function Sidebar() {
 	const [theme, setTheme] = useStored<Theme>("theme", "dark");
 	const [account, setAccount] = useState<Place | null>(null);
 	const stuck = useQuery(queries.count({ status: "stuck" })).data?.total ?? 0;
+	const dead = useDead();
+	const broken = useBroken();
 	const signOut = useSignOut();
 	const name = about?.app ?? "Studio";
 	const turn = () => {
@@ -90,8 +94,8 @@ export function Sidebar() {
 			</div>
 			<nav aria-label="App" className="sd-nav">
 				{AREAS.map((area) => {
-					const on = path === area.to || path.startsWith(`${area.to}/`);
-					const problems = area.to === "/runs" ? stuck : 0;
+					const on = [area.to, ...("also" in area ? area.also : [])].some((place) => path === place || path.startsWith(`${place}/`));
+					const problems = { "/runs": stuck, "/queues": dead, "/connections": broken }[area.to as string] ?? 0;
 					return (
 						<Link key={area.to} to={area.to} className={cx("sn", on && "on")} aria-label={area.name} title={min ? area.name : undefined} aria-current={on ? "page" : undefined}>
 							<Icon name={area.icon} size={17} />

@@ -1,5 +1,10 @@
 import { createRootRoute, createRoute, createRouter, redirect } from "@tanstack/react-router";
+import { ConnectionsPage } from "./connections/ConnectionsPage";
 import { MapPage } from "./map/MapPage";
+import { QueuePage } from "./queues/QueuePage";
+import { QueuesPage } from "./queues/QueuesPage";
+import { SchedulesPage } from "./queues/SchedulesPage";
+import { StreamsPage } from "./queues/StreamsPage";
 import { ComparePage } from "./runs/ComparePage";
 import { RunsPage } from "./runs/RunsPage";
 import { RunDoor, TracePage } from "./runs/TracePage";
@@ -39,6 +44,26 @@ const compare = createRoute({
 const run = createRoute({ getParentRoute: () => root, path: "/runs/$id", component: () => <RunDoor id={run.useParams().id} /> });
 const trace = createRoute({ getParentRoute: () => root, path: "/runs/$id/trace", component: () => <TracePage id={trace.useParams().id} /> });
 
+const connections = createRoute({
+	getParentRoute: () => root,
+	path: "/connections",
+	validateSearch: (raw: Record<string, unknown>) => ({ open: text(raw.open) }),
+	component: () => <ConnectionsPage search={connections.useSearch()} />,
+});
+
+const queues = createRoute({ getParentRoute: () => root, path: "/queues", component: QueuesPage });
+const streams = createRoute({ getParentRoute: () => root, path: "/streams", component: StreamsPage });
+const schedules = createRoute({ getParentRoute: () => root, path: "/schedules", component: SchedulesPage });
+const queue = createRoute({
+	getParentRoute: () => root,
+	path: "/queues/$name",
+	validateSearch: (raw: Record<string, unknown>) => ({ letter: text(raw.letter) }),
+	component: () => {
+		const { name } = queue.useParams();
+		return <QueuePage key={name} name={name} letter={queue.useSearch().letter} />;
+	},
+});
+
 const workflow = createRoute({
 	getParentRoute: () => root,
 	path: "/w/$",
@@ -55,7 +80,7 @@ const workflow = createRoute({
 });
 
 export const router = createRouter({
-	routeTree: root.addChildren([home, map, runs, compare, run, trace, workflow]),
+	routeTree: root.addChildren([home, map, runs, compare, run, trace, connections, queues, queue, streams, schedules, workflow]),
 	basepath: "/__blok/studio",
 	defaultErrorComponent: Broken,
 	defaultNotFoundComponent: Nowhere,

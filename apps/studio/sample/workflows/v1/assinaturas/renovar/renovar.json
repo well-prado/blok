@@ -1,0 +1,21 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "assinaturas/renovar",
+  "description": "Renews what ends today.",
+  "trigger": {
+    "cron": {
+      "schedule": "0 5 * * *",
+      "timezone": "America/Sao_Paulo"
+    }
+  },
+  "steps": [
+    {
+      "name": "abertos",
+      "node": "db/query@1",
+      "inputs": {
+        "query": "pedidos/abertos",
+        "params": {}
+      }
+    }
+  ]
+}

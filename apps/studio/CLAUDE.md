@@ -5,7 +5,7 @@ The screens of BLOK 3: React 19, TanStack Router and Query, Vite. The approved d
 
 ```bash
 bun install
-(cd sample && blokctl dev --port 3000 --workers) &   # an app to look at; sh sample/traffic.sh gives it runs
+(cd sample && blokctl dev --port 3000 --workers) &   # an app to look at; sh sample/traffic.sh gives it runs, connections and queues (BLOKCTL for another blokctl)
 bun run dev      # http://localhost:5555/__blok/studio/  (BLOK_URL for another app)
 bun run check    # types
 bun run test     # logic: canvas, film of a run, filters, map
@@ -23,6 +23,8 @@ To act (stop, run again), open `/__blok/studio/#key=<key>` with the key of `samp
 | `src/canvas` | A workflow drawn: `graph` (definition to blocks), `layout` (places and wires), `play` (a run as a film), `preview` (a value as a drawing), `silhouette` (a workflow in one line), `Canvas` and `BlockView`. |
 | `src/shell` | Sidebar, page header, errors, sign-in, toasts, "the app stopped". |
 | `src/workflow`, `src/runs`, `src/map` | One folder for each area. `src/routes.tsx` lists the addresses. |
+| `src/connections` | What the app signs in to other services with: `api` (routes), `words` (states, labels and icons of a service), the page and its dialogs. A field's value never comes back, so a form only says which ones stay. |
+| `src/queues` | Queues and their dead letters, streams and the day of the clocks (`day`). One place of the sidebar, three addresses. |
 | `src/lib` | Words for times, names and triggers. `dashboard/` and `grafanaImport.ts` wait for the dashboard screens (BLOK-515); the chart helpers of the old Studio are in this folder's Git history. |
 
 A new area: its folder, its routes in `src/routes.tsx`, and its line in `src/shell/areas.ts`. It is in the sidebar only when it works.
