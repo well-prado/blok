@@ -442,6 +442,144 @@
       }
     },
     {
+      "name": "a button pressed in the channel that was asked, by whoever is in it",
+      "setup": [
+        {
+          "sql": "INSERT INTO blok_approvals (id, run_id, title, details, kind, form_json, requested_by, status, round, on_expire, expires_in_ms, expires_at_ms, created_at) VALUES ($1, 'run_1', 'Refund R$ 900?', 'Order 42', 'decision', '[]', 'rui', 'open', 1, 'expire', 86400000, 1772452800000, '2026-03-01T00:00:00.000Z')",
+          "params": [
+            "c1"
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, slack, telegram, token_hash) VALUES ($1, 1, 'refunds', '#refunds', $2, $3, $4)",
+          "params": [
+            "c1",
+            "C7",
+            null,
+            "hash-c1"
+          ]
+        }
+      ],
+      "input": {
+        "id": "c1",
+        "via": "slack",
+        "address": "U9",
+        "place": "C7",
+        "decision": "approve"
+      },
+      "expect": {
+        "output": {
+          "outcome": "approved",
+          "by": {
+            "id": "refunds",
+            "name": "#refunds"
+          }
+        },
+        "sql": [
+          {
+            "sql": "SELECT detail FROM blok_approval_events WHERE approval_id = 'c1' AND kind = 'approved'",
+            "rows": [
+              {
+                "detail": "pressed by U9"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "another channel does not count",
+      "input": {
+        "id": "c2",
+        "via": "slack",
+        "address": "U9",
+        "place": "C8",
+        "decision": "approve"
+      },
+      "expect": {
+        "error": "not_approver"
+      },
+      "setup": [
+        {
+          "sql": "INSERT INTO blok_approvals (id, run_id, title, details, kind, form_json, requested_by, status, round, on_expire, expires_in_ms, expires_at_ms, created_at) VALUES ($1, 'run_1', 'Refund R$ 900?', 'Order 42', 'decision', '[]', 'rui', 'open', 1, 'expire', 86400000, 1772452800000, '2026-03-01T00:00:00.000Z')",
+          "params": [
+            "c2"
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, slack, telegram, token_hash) VALUES ($1, 1, 'refunds', '#refunds', $2, $3, $4)",
+          "params": [
+            "c2",
+            "C7",
+            null,
+            "hash-c2"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a person's own Telegram chat is not a group",
+      "setup": [
+        {
+          "sql": "INSERT INTO blok_approvals (id, run_id, title, details, kind, form_json, requested_by, status, round, on_expire, expires_in_ms, expires_at_ms, created_at) VALUES ($1, 'run_1', 'Refund R$ 900?', 'Order 42', 'decision', '[]', 'rui', 'open', 1, 'expire', 86400000, 1772452800000, '2026-03-01T00:00:00.000Z')",
+          "params": [
+            "c3"
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, slack, telegram, token_hash) VALUES ($1, 1, 'refunds', '#refunds', $2, $3, $4)",
+          "params": [
+            "c3",
+            null,
+            "10",
+            "hash-c3"
+          ]
+        }
+      ],
+      "input": {
+        "id": "c3",
+        "via": "telegram",
+        "address": "55",
+        "place": "10",
+        "decision": "approve"
+      },
+      "expect": {
+        "error": "not_approver"
+      }
+    },
+    {
+      "name": "a Telegram group",
+      "setup": [
+        {
+          "sql": "INSERT INTO blok_approvals (id, run_id, title, details, kind, form_json, requested_by, status, round, on_expire, expires_in_ms, expires_at_ms, created_at) VALUES ($1, 'run_1', 'Refund R$ 900?', 'Order 42', 'decision', '[]', 'rui', 'open', 1, 'expire', 86400000, 1772452800000, '2026-03-01T00:00:00.000Z')",
+          "params": [
+            "c4"
+          ]
+        },
+        {
+          "sql": "INSERT INTO blok_approval_approvers (approval_id, round, approver_id, name, slack, telegram, token_hash) VALUES ($1, 1, 'refunds', '#refunds', $2, $3, $4)",
+          "params": [
+            "c4",
+            null,
+            "-100",
+            "hash-c4"
+          ]
+        }
+      ],
+      "input": {
+        "id": "c4",
+        "via": "telegram",
+        "address": "55",
+        "place": "-100",
+        "decision": "refuse"
+      },
+      "expect": {
+        "output": {
+          "outcome": "refused"
+        }
+      }
+    },
+    {
       "name": "a WhatsApp button, from a mobile WhatsApp still knows without its 9",
       "input": {
         "id": "w1",

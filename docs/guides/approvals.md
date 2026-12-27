@@ -185,13 +185,16 @@ blokctl add recipe approvals-slack       # or approvals-telegram, approvals-what
 Then give the approvers their address there: `{ "id": "ana", "slack": "U0123ABCD" }`. The person presses Approve or Refuse in the chat; the message has a link too,
 which is where a text or a form is filled. The recipe checks the service's signature, and only the person asked can press. Its steps print what to set up.
 
+To ask a whole Slack channel or Telegram group, give its id as the address: `{ "id": "refunds", "name": "#refunds", "slack": "C0123ABCD" }`. Anybody in it answers for it, and the
+trail keeps who pressed. Whoever sees the message can also use its link, so do this only where every member may decide.
+
 For another service, each channel is a queue: `approvals-email`, `approvals-slack`, `approvals-telegram`, `approvals-whatsapp`. The job has `id`, `kind` (`sent` or
 `reminded`), `approverId`, `name`, `to`, `token`, `title`, `details`, `question`, `requestedBy` and `until`. When a button calls back, check the service's signature,
-then run `workflows/approvals/press@1` with `id`, `via`, `address` (who pressed it) and `decision`. It wakes the run and answers the text to show.
+then run `workflows/approvals/press@1` with `id`, `via`, `address` (who pressed it), `place` (the channel or group, when there is one) and `decision`. It wakes the run and answers the text to show.
 
 ## Pitfalls
 
-- **Whoever has the link answers as that person.** Send it to them alone, never to a group. For more certainty, leave the addresses out and let them answer signed in.
+- **Whoever has the link answers as that person.** Send it to them alone, never to a group, unless the group is who you ask. For more certainty, leave the addresses out and let them answer signed in.
 - **An address on a channel the app does not have waits in its queue.** `blokctl queue ls` shows it.
 - **The first answer decides.** Two people who press at once are one answer and one "already answered". Ask twice in a row when two must agree.
 - **A run that fails or is stopped withdraws its question.** The link then says it is no longer needed.

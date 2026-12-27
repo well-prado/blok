@@ -1,0 +1,449 @@
+{
+  "name": "Library",
+  "nodes": [
+    {
+      "id": "00000000-0000-4000-8000-000000000000",
+      "name": "New pages",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "library/keep",
+        "responseMode": "lastNode",
+        "responseData": "allEntries",
+        "options": {}
+      },
+      "webhookId": "library/keep"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "Each page",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        200,
+        0
+      ],
+      "parameters": {
+        "fieldToSplitOut": "body.pages",
+        "options": {}
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "name": "Keep the texts",
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreInMemory",
+      "typeVersion": 1.1,
+      "position": [
+        400,
+        0
+      ],
+      "parameters": {
+        "mode": "insert",
+        "memoryKey": "library"
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "name": "Vectors",
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        400,
+        400
+      ],
+      "parameters": {
+        "options": {}
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "openaicred000001",
+          "name": "OpenAI"
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "name": "Page",
+      "type": "@n8n/n8n-nodes-langchain.documentDefaultDataLoader",
+      "typeVersion": 1,
+      "position": [
+        500,
+        200
+      ],
+      "parameters": {
+        "jsonMode": "expressionData",
+        "jsonData": "={{ $json.text }}",
+        "options": {
+          "metadata": {
+            "metadataValues": [
+              {
+                "name": "title",
+                "value": "={{ $json.title }}"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000005",
+      "name": "Pieces",
+      "type": "@n8n/n8n-nodes-langchain.textSplitterRecursiveCharacterTextSplitter",
+      "typeVersion": 1,
+      "position": [
+        500,
+        400
+      ],
+      "parameters": {
+        "chunkSize": 60,
+        "chunkOverlap": 20,
+        "options": {}
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000006",
+      "name": "What was kept",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        700,
+        0
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "1",
+              "name": "title",
+              "type": "string",
+              "value": "={{ $json.metadata.title }}"
+            },
+            {
+              "id": "2",
+              "name": "lines",
+              "type": "object",
+              "value": "={{ $json.metadata.loc.lines }}"
+            },
+            {
+              "id": "3",
+              "name": "text",
+              "type": "string",
+              "value": "={{ $json.pageContent }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000007",
+      "name": "A search",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        600
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "library/find",
+        "responseMode": "lastNode",
+        "responseData": "allEntries",
+        "options": {}
+      },
+      "webhookId": "library/find"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000008",
+      "name": "Find the texts",
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreInMemory",
+      "typeVersion": 1.1,
+      "position": [
+        400,
+        600
+      ],
+      "parameters": {
+        "mode": "load",
+        "memoryKey": "library",
+        "prompt": "={{ $json.body.about }}",
+        "topK": 2,
+        "options": {}
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000009",
+      "name": "What was found",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        700,
+        600
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "1",
+              "name": "title",
+              "type": "string",
+              "value": "={{ $json.document.metadata.title }}"
+            },
+            {
+              "id": "2",
+              "name": "text",
+              "type": "string",
+              "value": "={{ $json.document.pageContent }}"
+            },
+            {
+              "id": "3",
+              "name": "score",
+              "type": "number",
+              "value": "={{ $json.score.round(4) }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000010",
+      "name": "A question",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        900
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "library/ask",
+        "responseMode": "lastNode",
+        "responseData": "allEntries",
+        "options": {}
+      },
+      "webhookId": "library/ask"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000011",
+      "name": "Answer from them",
+      "type": "@n8n/n8n-nodes-langchain.chainRetrievalQa",
+      "typeVersion": 1.6,
+      "position": [
+        400,
+        900
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.body.question }}",
+        "options": {
+          "systemPromptTemplate": "Answer from these pages only:\n{context}"
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000012",
+      "name": "Librarian",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        300,
+        1100
+      ],
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4o-mini"
+        },
+        "options": {
+          "temperature": 0
+        }
+      },
+      "credentials": {
+        "openAiApi": {
+          "id": "openaicred000001",
+          "name": "OpenAI"
+        }
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000013",
+      "name": "Shelf",
+      "type": "@n8n/n8n-nodes-langchain.retrieverVectorStore",
+      "typeVersion": 1,
+      "position": [
+        500,
+        1100
+      ],
+      "parameters": {
+        "topK": 1
+      }
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000014",
+      "name": "All texts",
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreInMemory",
+      "typeVersion": 1.1,
+      "position": [
+        500,
+        1300
+      ],
+      "parameters": {
+        "mode": "retrieve",
+        "memoryKey": "library"
+      }
+    }
+  ],
+  "connections": {
+    "New pages": {
+      "main": [
+        [
+          {
+            "node": "Each page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Each page": {
+      "main": [
+        [
+          {
+            "node": "Keep the texts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep the texts": {
+      "main": [
+        [
+          {
+            "node": "What was kept",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A search": {
+      "main": [
+        [
+          {
+            "node": "Find the texts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find the texts": {
+      "main": [
+        [
+          {
+            "node": "What was found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A question": {
+      "main": [
+        [
+          {
+            "node": "Answer from them",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vectors": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Keep the texts",
+            "type": "ai_embedding",
+            "index": 0
+          },
+          {
+            "node": "Find the texts",
+            "type": "ai_embedding",
+            "index": 0
+          },
+          {
+            "node": "All texts",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Page": {
+      "ai_document": [
+        [
+          {
+            "node": "Keep the texts",
+            "type": "ai_document",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pieces": {
+      "ai_textSplitter": [
+        [
+          {
+            "node": "Page",
+            "type": "ai_textSplitter",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Librarian": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Answer from them",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shelf": {
+      "ai_retriever": [
+        [
+          {
+            "node": "Answer from them",
+            "type": "ai_retriever",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "All texts": {
+      "ai_vectorStore": [
+        [
+          {
+            "node": "Shelf",
+            "type": "ai_vectorStore",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

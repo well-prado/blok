@@ -37,6 +37,18 @@ pub(super) const ITEMS: &[&str] = &[
     "filled",
     "plainText",
     "sentFile",
+    "calculate",
+    "sheet",
+    "sheetItems",
+];
+/// The ones of files/texts.mjs.
+const TEXTS: &[&str] = &[
+    "markdownOf",
+    "htmlTable",
+    "fromXml",
+    "toXml",
+    "oldDate",
+    "newDate",
 ];
 /// And the ones files/services.mjs gives.
 pub(super) const SERVICES: &[&str] = &[
@@ -56,6 +68,46 @@ pub(super) const SERVICES: &[&str] = &[
     "question",
     "replied",
     "without",
+    "asking",
+    "spoken",
+    "place",
+    "stored",
+    "bytes",
+    "present",
+    "instant",
+    "sound",
+    "soundName",
+    "pictures",
+    "graph",
+    "perplexed",
+    "templated",
+    "blocks",
+    "naming",
+    "needed",
+    "sorting",
+    "sorted",
+    "sortedInto",
+    "feeling",
+    "felt",
+    "telling",
+    "allTexts",
+    "textOf",
+];
+
+/// The functions of files/vectors.mjs.
+const VECTORS: &[&str] = &[
+    "documents",
+    "chunks",
+    "rows",
+    "stored",
+    "questions",
+    "searches",
+    "found",
+    "ranking",
+    "contexts",
+    "replies",
+    "remember",
+    "recall",
 ];
 
 /// An argument of the shared function that makes a handler.
@@ -104,6 +156,17 @@ pub(super) struct Call {
     pub catches: bool,
 }
 
+/// One call of a chain: every item of the step before it, and the handler that reads the answers.
+#[derive(Debug, Clone)]
+pub(super) struct Link {
+    /// What its step is called, after the node's own name.
+    pub name: &'static str,
+    pub call: Call,
+    /// The part whose credential the call uses.
+    pub part: Option<usize>,
+    pub then: Code,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) enum Shape {
     /// Nothing to do: what arrives goes on.
@@ -114,6 +177,11 @@ pub(super) enum Shape {
         prepare: Box<Code>,
         call: Call,
         results: Box<Code>,
+    },
+    /// Several calls, one after the other: each handler makes the items of the next call.
+    Chain {
+        prepare: Box<Code>,
+        links: Vec<Link>,
     },
     /// Loop Over Items.
     Loop {
@@ -135,6 +203,14 @@ pub(super) struct Made {
     pub query: Option<String>,
     /// How it asks a person: the channel of workflows/approvals/ask@1.
     pub asks_on: Option<&'static str>,
+    /// The provider of the agent it is.
+    pub agent: Option<super::agents::Provider>,
+    /// The tool of an agent it is.
+    pub tool: Option<super::tools::Tool>,
+    /// The parts that hang from it, at any depth, whose work it does.
+    pub parts: BTreeSet<usize>,
+    /// It keeps vectors in the project's database.
+    pub remembers: bool,
     /// The data table it works on.
     pub table: Option<super::tables::Table>,
     /// How the report names what it became.
@@ -161,7 +237,30 @@ impl Made {
             Shape::Service {
                 prepare, results, ..
             } => vec![prepare, results],
+            Shape::Chain { prepare, links } => {
+                let first: &Code = prepare;
+                std::iter::once(first)
+                    .chain(links.iter().map(|link| &link.then))
+                    .collect()
+            }
             Shape::Skip | Shape::Loop { .. } => Vec::new(),
+        }
+    }
+
+    /// The calls it makes, each with the part whose credential it uses.
+    pub(super) fn calls(&self) -> Vec<(&Call, Option<usize>)> {
+        match &self.shape {
+            Shape::Service { call, .. } => vec![(call, None)],
+            Shape::Chain { links, .. } => links.iter().map(|l| (&l.call, l.part)).collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn calls_mut(&mut self) -> Vec<(&mut Call, Option<usize>)> {
+        match &mut self.shape {
+            Shape::Service { call, .. } => vec![(call, None)],
+            Shape::Chain { links, .. } => links.iter_mut().map(|l| (&mut l.call, l.part)).collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -171,6 +270,12 @@ impl Made {
             Shape::Service {
                 prepare, results, ..
             } => vec![prepare, results],
+            Shape::Chain { prepare, links } => {
+                let first: &mut Code = prepare;
+                std::iter::once(first)
+                    .chain(links.iter_mut().map(|link| &mut link.then))
+                    .collect()
+            }
             Shape::Skip | Shape::Loop { .. } => Vec::new(),
         }
     }
@@ -189,6 +294,20 @@ impl Code {
     pub(super) fn uses_services(&self) -> bool {
         let of = |h: &String| SERVICES.contains(&h.as_str());
         self.js.helpers.iter().any(of)
+    }
+
+    pub(super) fn uses_texts(&self) -> bool {
+        let of = |h: &String| TEXTS.contains(&h.as_str());
+        self.js.helpers.iter().any(of)
+    }
+
+    pub(super) fn uses_vectors(&self) -> bool {
+        VECTORS.contains(&self.make)
+    }
+
+    /// Whether another handler of the same node comes after it.
+    pub(super) fn goes_on(&self) -> bool {
+        self.make == "prepare" || self.others.iter().any(|(name, _)| *name == "held")
     }
 
     pub(super) fn option(&mut self, name: &'static str, value: impl Into<String>) {
@@ -240,7 +359,7 @@ impl Code {
             out.push_str("import { createRequire } from \"node:module\";\n");
         }
         let mut names = picked(ITEMS);
-        if self.database.is_none() {
+        if self.database.is_none() && !self.uses_vectors() {
             names.push(self.make.to_owned());
         }
         names.sort_unstable();
@@ -252,7 +371,13 @@ impl Code {
                 names.join(", ")
             );
         }
-        if self.database.is_some() {
+        if self.uses_vectors() {
+            let _ = writeln!(
+                out,
+                "import {{ {} }} from \"../../n8n/vectors/vectors.mjs\";",
+                self.make
+            );
+        } else if self.database.is_some() {
             let _ = writeln!(
                 out,
                 "import {{ {} }} from \"../../n8n/tables/tables.mjs\";",
@@ -265,6 +390,14 @@ impl Code {
                 out,
                 "import {{ {} }} from \"../../n8n/services/services.mjs\";",
                 services.join(", ")
+            );
+        }
+        let texts = picked(TEXTS);
+        if !texts.is_empty() {
+            let _ = writeln!(
+                out,
+                "import {{ {} }} from \"../../n8n/texts/texts.mjs\";",
+                texts.join(", ")
             );
         }
         if self.js.uses_dates {
@@ -288,10 +421,15 @@ impl Code {
         if self.uses_services() {
             modules.push("n8n/services@1");
         }
+        if self.uses_texts() {
+            modules.push("n8n/texts@1");
+        }
         if self.js.uses_dates {
             modules.push("n8n/dates@1");
         }
-        if self.database.is_some() {
+        if self.uses_vectors() {
+            modules.push("n8n/vectors@1");
+        } else if self.database.is_some() {
             modules.push("n8n/tables@1");
         }
         let mut effects: Vec<&str> = self.database.into_iter().collect();
@@ -326,6 +464,9 @@ impl Code {
 
     fn why(&self) -> &'static str {
         match self.database {
+            _ if self.uses_vectors() => {
+                "It keeps what this step of the n8n workflow did with its texts and their vectors, between the ready Nodes that make and keep them."
+            }
             Some(_) => {
                 "It keeps what this step of the n8n workflow did with a data table: which columns and conditions there are comes with each item."
             }
@@ -337,14 +478,24 @@ impl Code {
         let mut errors = self.errors.clone();
         if !matches!(
             self.make,
-            "results" | "start" | "answer" | "collected" | "turns" | "taken" | "turn" | "ended"
+            "results"
+                | "stored"
+                | "replies"
+                | "start"
+                | "answer"
+                | "collected"
+                | "turns"
+                | "taken"
+                | "turn"
+                | "ended"
         ) {
             errors.push("expression_failed");
         }
         if self.options.iter().any(|(k, _)| *k == "pending") {
             errors.push("not_translated");
         }
-        if self.options.iter().any(|(k, _)| *k == "never") {
+        // An answer that says something else than what the step reads stops the run by name.
+        if self.make == "results" || self.options.iter().any(|(k, _)| *k == "never") {
             errors.push("call_failed");
         }
         errors.sort_unstable();
@@ -365,6 +516,9 @@ impl Code {
         }
         if !self.js.env.is_empty() {
             all["env"] = json!({ "type": "object" });
+        }
+        if self.js.scope.contains("$fromAI") || self.make == "tool" {
+            all["ai"] = json!({ "type": "object" });
         }
         if self.js.scope.contains("$runIndex") {
             all["run"] = json!({ "type": "integer" });
@@ -399,6 +553,11 @@ fn typed(kind: &str) -> Value {
 
 /// `const p = {..}; return {..}` as a handler's body.
 pub(super) fn with_params(params: &str, given: &str) -> String {
-    let body = format!("const p = {params};\nreturn {given};");
+    after(&format!("const p = {params};"), given)
+}
+
+/// What `prepare` gives for an item, after some statements.
+pub(super) fn after(first: &str, given: &str) -> String {
+    let body = format!("{first}\nreturn {given};");
     format!("  {}", indent(&body))
 }

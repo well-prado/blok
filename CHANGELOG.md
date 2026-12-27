@@ -18,6 +18,27 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   API, one on your machine included), set in the settings; without a key the button is not there. The model is told names and contracts of nodes, never
   runs, secrets or the values written in the workflow. `blokctl dev` only.
   See [Asking for a workflow in words](docs/guides/studio-api.md#asking-for-a-workflow-in-words).
+- **Agents of n8n with tools and a memory come over (BLOK-541).** `blokctl import n8n` makes them a step of `@blok/agent`, and each tool a workflow whose
+  `input` says what the model fills (`$fromAI`): services, HTTP Request, workflows, code, the calculator, another agent and MCP servers.
+- **Vector stores of n8n come over (BLOK-551)**: Supabase, Qdrant, Pinecone, Postgres and the Simple Vector Store, as a step, as an agent's tool and
+  behind a chain that answers from documents, with their loaders, splitters, models of vectors and Cohere's reranker. Qdrant needs the catalog's
+  connector 0.2.0.
+- **An MCP server of n8n comes over (BLOK-561)**, at the same path and with the same token, with a workflow for each of its tools.
+- **More steps of n8n come over**: Text Classifier, Sentiment Analysis and Summarization Chain (BLOK-562), OpenAI's images and sound (BLOK-559), and ClickUp,
+  Jira, monday.com, YouTube, Reddit, OpenWeatherMap, Facebook Graph API, Perplexity, Apify, Discord by webhook, WhatsApp templates and more of Notion (BLOK-560).
+- **Texts, spreadsheets and dates of n8n come over (BLOK-563)**: HTML to Markdown, XML both ways, HTML tables, Excel files written and read, the old
+  Spreadsheet File, and Date & Time in both of its versions.
+- **A Code step of n8n keeps `this.helpers` (BLOK-564)** for the files it makes and reads and for `httpRequest`.
+- **A workflow of n8n that starts with a message on WhatsApp or in Slack comes over (BLOK-565)**: a route that checks who called and answers at once, and the
+  work as a run of its own.
+- **Files that n8n kept on its disk, and its S3 steps, go to a bucket (BLOK-542)**, with the catalog's `s3/*` Nodes.
+- **A question to a whole Slack channel or Telegram group (BLOK-540).** An approver's address may be the channel's id: anybody in it answers, and the trail
+  keeps who pressed. It needs the recipes `approvals-slack` or `approvals-telegram` 1.1.0.
+
+### Fixed
+
+- **Two MCP servers of one app may each have a tool with the same name (BLOK-597).** `blokctl check` refused it, though each server lists only its own.
+- **What n8n's Extract from File gives (BLOK-542):** the file's content alone, unless the step keeps the item it came with.
 
 ## [3.0.0-beta.43] — 2026-12-27
 
