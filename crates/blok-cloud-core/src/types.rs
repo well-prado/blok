@@ -30,6 +30,16 @@ pub struct HostConfig {
     /// `instances`, `jobs` and `builds` name, the host may delete the others. Absent: delete none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_images: Option<Vec<String>>,
+    /// The host reboots, once: only while it is in the boot this names. Absent: nothing to do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reboot: Option<RebootSpec>,
+}
+
+/// The boot to end (`/proc/sys/kernel/random/boot_id`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RebootSpec {
+    pub boot_id: String,
 }
 
 impl HostConfig {
@@ -208,8 +218,20 @@ pub struct Inventory {
     /// The log lines kept here; absent: this host keeps none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logs: Option<LogStoreStatus>,
+    /// The boot the host is in; absent: this host does not reboot when asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boot: Option<BootStatus>,
     #[serde(default)]
     pub error: Option<String>,
+}
+
+/// The boot a host is in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BootStatus {
+    pub id: String,
+    /// An update waits for a reboot, such as a new kernel.
+    pub reboot_required: bool,
 }
 
 /// One app's requests through one host's edge in one minute.

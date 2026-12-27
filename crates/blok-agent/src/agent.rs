@@ -17,6 +17,7 @@ use crate::control::Control;
 use crate::history::History;
 use crate::jobs::Jobs;
 use crate::ledger::{Ledger, Stored};
+use crate::reboot::Machine;
 use crate::reconcile::Reconciler;
 use crate::runtime::now_rfc3339;
 use crate::sandbox::Sandboxes;
@@ -36,6 +37,7 @@ pub struct Agent {
     jobs: Option<Arc<Jobs>>,
     sandboxes: Option<Arc<Sandboxes>>,
     history: Option<Arc<History>>,
+    machine: Option<Machine>,
     traffic: StdMutex<Traffic>,
     control: Arc<dyn Control>,
     config: watch::Sender<Option<HostConfig>>,
@@ -70,6 +72,7 @@ impl Agent {
             jobs: None,
             sandboxes: None,
             history: None,
+            machine: None,
             traffic: StdMutex::default(),
             control,
             config,
@@ -95,6 +98,13 @@ impl Agent {
     #[must_use]
     pub fn with_history(mut self, history: Arc<History>) -> Self {
         self.history = Some(history);
+        self
+    }
+
+    /// Reports `machine`'s boot, and reboots it when the config asks.
+    #[must_use]
+    pub fn with_machine(mut self, machine: Machine) -> Self {
+        self.machine = Some(machine);
         self
     }
 
@@ -167,6 +177,7 @@ impl Agent {
             jobs: self.jobs.as_ref().map(|j| j.statuses()).unwrap_or_default(),
             traffic: self.traffic().await,
             logs: self.history.as_ref().map(|h| h.status()),
+            boot: self.machine.as_ref().and_then(Machine::status),
             error,
         }
     }
@@ -178,17 +189,28 @@ impl Agent {
         let next = next_interval(&reply);
         if let Some(cfg) = reply.config {
             let outcome = self.accept(cfg);
-            *self
-                .last_error
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = outcome.err().map(|e| e.to_string());
+            self.set_error(outcome.err());
         }
         for request in reply.log_requests {
             if let Err(e) = self.answer_logs(&request).await {
                 note(&format!("log request {}: {e}", request.id));
             }
         }
+        // Last: the answers above are sent before the host goes.
+        if let (Some(machine), Some(cfg)) = (&self.machine, self.ledger.current())
+            && let Err(e) = machine.follow(&cfg).await
+        {
+            self.set_error(Some(e));
+        }
         Ok(next)
+    }
+
+    /// What the next heartbeats say went wrong here; `None` clears it.
+    fn set_error(&self, error: Option<AgentError>) {
+        *self
+            .last_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = error.map(|e| e.to_string());
     }
 
     /// Stores a config in the ledger and hands it on when it is newer. A lower generation is

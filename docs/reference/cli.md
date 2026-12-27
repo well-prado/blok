@@ -132,6 +132,7 @@ Options every command takes:
     - [`blokctl cloud hosts add`](#blokctl-cloud-hosts-add): Add a host: the control plane pins its SSH host key and installs it
     - [`blokctl cloud hosts ls`](#blokctl-cloud-hosts-ls): List the hosts and their state
     - [`blokctl cloud hosts drain`](#blokctl-cloud-hosts-drain): Stop placing instances on the host and move its instances away
+    - [`blokctl cloud hosts reboot`](#blokctl-cloud-hosts-reboot): Reboot a host whose update waits for it, such as a new kernel: its instances move away first, and a team's hosts go one at a time
     - [`blokctl cloud hosts rm`](#blokctl-cloud-hosts-rm): Remove the host (revokes its agent)
   - [`blokctl cloud scale`](#blokctl-cloud-scale): Instance bounds of an app on hosts: the control plane adds an instance when the mean requests in flight per instance passes the target by 20 %, removes one below half of it
   - [`blokctl cloud bootstrap`](#blokctl-cloud-bootstrap): BLOK Cloud hosting itself (CLOUD-56): runs the control-plane folder locally on `--db`, installs the first host through it, deploys the control plane there from `--image`, waits until it is healthy, then stops the local one (the host resumes its runs)
@@ -1735,6 +1736,22 @@ blokctl cloud hosts drain [OPTIONS] <ID>
 | Argument | Description |
 | --- | --- |
 | `<ID>` |  |
+| `--json` |  |
+
+## blokctl cloud hosts reboot
+
+Reboot a host whose update waits for it, such as a new kernel: its instances move away first, and a team's hosts go one at a time
+
+```text
+blokctl cloud hosts reboot [OPTIONS] [ID]
+```
+
+| Argument | Description |
+| --- | --- |
+| `[ID]` | The host's id. |
+| `--waiting` | Every ready host that waits for a reboot. |
+| `--allow-downtime` | Reboot even if no other host can take its apps: they stop until it is back. |
+| `--cancel` | Call off a reboot that has not begun. |
 | `--json` |  |
 
 ## blokctl cloud hosts rm

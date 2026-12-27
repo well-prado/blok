@@ -104,6 +104,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Go keeps a whole number past 2^53 (BLOK-659)** as an `int64`, and `blok.Int` reads either kind; Swift keeps it in an open field (BLOK-670).
 - **Smaller ones:** Kotlin's `count("orders", 1)` compiles (BLOK-660), a compiler's error in Java, Kotlin or C# names the right line (BLOK-669),
   `blokctl runtime list` shows Elixir's version, not Erlang's (BLOK-662), and `blokctl test` shows a long error once (BLOK-663).
+- **Own hosts of BLOK Cloud reboot when an update asks for it (CLOUD-602).** The agent says when a new kernel waits for a reboot, and does it when the
+  control plane asks. `blokctl cloud hosts ls` shows which hosts wait, and `blokctl cloud hosts reboot <id>` (or `--waiting`, for all of them) reboots
+  a team's hosts one at a time, each with its instances moved away first. It needs this version on the host and in the panel.
 
 ## [3.0.0-beta.44] — 2026-12-27
 
