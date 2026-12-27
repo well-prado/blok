@@ -119,8 +119,14 @@ pub(crate) fn write(dir: &Path, set: &BTreeMap<String, Value>) -> Result<(), Blo
     let text = crate::json_merge::merge(&old, &config.to_string())
         .map_err(|e| refuse("invalid_settings", e.to_string()))?;
     std::fs::write(&path, text).map_err(|e| cli_io("write blok.json", &e))?;
-    let read = BlokProjectConfig::load(dir).and_then(|_| super::retention::written(dir));
-    read.map_err(|e| refuse("invalid_settings", e.message))
+    let read = BlokProjectConfig::load(dir);
+    let config = read.map_err(|e| refuse("invalid_settings", e.message))?;
+    if let Some(timeout) = config.defaults.timeout {
+        timeout
+            .limits()
+            .map_err(|e| refuse("invalid_settings", e))?;
+    }
+    super::retention::written(dir).map_err(|e| refuse("invalid_settings", e.message))
 }
 
 /// Sets `a.b` in `config`; null takes it away, with the part it leaves empty.

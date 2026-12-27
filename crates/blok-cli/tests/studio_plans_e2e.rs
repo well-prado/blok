@@ -559,6 +559,7 @@ async fn settings_say_where_they_come_from_and_when_they_count() {
     }
     for (set, code) in [
         (json!({ "retention.age": "soon" }), "invalid_settings"),
+        (json!({ "defaults.timeout": "soon" }), "invalid_settings"),
         (json!({ "name": "other" }), "unknown_setting"),
     ] {
         let ask = json!({ "do": "settings", "set": set });
