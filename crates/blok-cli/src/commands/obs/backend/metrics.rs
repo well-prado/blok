@@ -9,7 +9,9 @@ use std::time::Duration;
 
 use blok_alerting::{QueryEngine, Sample};
 use blok_domain::{BlokError, ErrorCategory};
-use blok_promql::{QueryResult, SeriesSource, error_json, instant_query, range_query};
+use blok_promql::{
+    Engine, QueryResult, SeriesSource, When, error_json, instant_query, range_query,
+};
 use blok_server::PrometheusMetricsRegistry;
 use blok_server::otlp_ingest::Taken;
 use blok_server::studio_api::observability::{Answer, MetricsBackend};
@@ -48,12 +50,17 @@ impl std::fmt::Debug for MetricStore {
 
 impl MetricStore {
     /// The store in `root`, for the series of `service`.
-    pub fn new(root: PathBuf, service: &str) -> Self {
+    pub fn new(root: PathBuf, service: &str, port: Option<u16>) -> Self {
+        // As Prometheus names what it scrapes: two processes of one machine are two instances.
+        let instance = match port {
+            Some(port) => format!("{}:{port}", instance()),
+            None => instance(),
+        };
         let target = [
             ("team", TEAM.to_owned()),
             ("app", service.to_owned()),
             ("job", service.to_owned()),
-            ("instance", instance()),
+            ("instance", instance),
         ];
         Self {
             root,
@@ -167,17 +174,14 @@ impl MetricStore {
 
     fn answer(
         &self,
-        run: impl FnOnce(&dyn SeriesSource) -> Result<QueryResult, blok_promql::Error>,
+        run: impl FnOnce(&dyn SeriesSource) -> Result<String, blok_promql::Error>,
     ) -> Answer {
         let open = self.read();
         let Some(Open { db, .. }) = open.as_ref() else {
             return not_open("metrics");
         };
         match run(&Source(db)) {
-            Ok(result) => Answer {
-                status: 200,
-                body: result.to_json(),
-            },
+            Ok(body) => Answer { status: 200, body },
             Err(err) => Answer {
                 status: err.http_status(),
                 body: error_json(&err),
@@ -187,12 +191,25 @@ impl MetricStore {
 }
 
 impl MetricsBackend for MetricStore {
-    fn query(&self, query: &str, at_ms: i64) -> Answer {
-        self.answer(|source| instant_query(source, query, at_ms))
+    fn query(&self, query: &str, when: When) -> Answer {
+        self.answer(|source| {
+            let result = match when {
+                When::At(at) => instant_query(source, query, at),
+                When::Range {
+                    start_ms,
+                    end_ms,
+                    step_ms,
+                } => range_query(source, query, start_ms, end_ms, step_ms),
+            };
+            Ok(result?.to_json())
+        })
     }
 
-    fn query_range(&self, query: &str, start_ms: i64, end_ms: i64, step_ms: i64) -> Answer {
-        self.answer(|source| range_query(source, query, start_ms, end_ms, step_ms))
+    fn part(&self, query: &str, when: When) -> Answer {
+        self.answer(|source| {
+            let part = Engine::default().part(source, query, when)?;
+            Ok(part.to_json(when))
+        })
     }
 
     fn ingest_otlp(&self, request: &Value) -> Result<Taken, String> {
@@ -323,8 +340,8 @@ mod tests {
     #[test]
     fn a_scrape_is_queried_and_outlives_a_restart() {
         let root = tempfile::tempdir().unwrap();
-        let store = MetricStore::new(root.path().to_owned(), "shop");
-        assert_eq!(store.query("up", T0).status, 503, "not open yet");
+        let store = MetricStore::new(root.path().to_owned(), "shop", None);
+        assert_eq!(store.query("up", When::At(T0)).status, 503, "not open yet");
         for i in 0..5 {
             let scrape = format!(
                 "# TYPE blok_workflow_runs_total counter\nblok_workflow_runs_total{{workflow=\"pay\"}} {}\n",
@@ -333,21 +350,28 @@ mod tests {
             store.record(&scrape, T0 + i * 15_000, false).unwrap();
         }
         let at = T0 + 60_000;
-        let rate = store.query("sum(rate(blok_workflow_runs_total[1m]))", at);
+        let rate = store.query("sum(rate(blok_workflow_runs_total[1m]))", When::At(at));
         assert_eq!(rate.status, 200, "{}", rate.body);
         let value = body(&rate)["data"]["result"][0]["value"][1].clone();
         let per_second: f64 = value.as_str().unwrap().parse().unwrap();
         assert!((per_second - 2.0).abs() < 1e-9, "{per_second}");
-        assert_eq!(store.query("topk(1, up)", at).status, 422);
-        assert_eq!(store.query("sum(", at).status, 400);
+        assert_eq!(store.query("topk(1, up)", When::At(at)).status, 422);
+        assert_eq!(store.query("sum(", When::At(at)).status, 400);
         let up = store.instant("up{job=\"shop\"}", at).unwrap();
         assert_eq!(up.len(), 1);
         store.close();
-        assert_eq!(store.query("up", at).status, 503, "closed");
+        assert_eq!(store.query("up", When::At(at)).status, 503, "closed");
 
-        let again = MetricStore::new(root.path().to_owned(), "shop");
+        let again = MetricStore::new(root.path().to_owned(), "shop", None);
         again.record("", T0 + 75_000, false).unwrap();
-        let range = again.query_range("up", T0, at, 15_000);
+        let range = again.query(
+            "up",
+            When::Range {
+                start_ms: T0,
+                end_ms: at,
+                step_ms: 15_000,
+            },
+        );
         let values = body(&range)["data"]["result"][0]["values"].clone();
         assert_eq!(values.as_array().unwrap().len(), 5, "{}", range.body);
     }
@@ -355,7 +379,7 @@ mod tests {
     #[test]
     fn metrics_sent_over_otlp_are_queried_beside_the_apps_own() {
         let root = tempfile::tempdir().unwrap();
-        let store = MetricStore::new(root.path().to_owned(), "shop");
+        let store = MetricStore::new(root.path().to_owned(), "shop", None);
         let request = json!({ "resourceMetrics": [{
             "resource": { "attributes": [{ "key": "service.name", "value": { "stringValue": "worker" } }] },
             "scopeMetrics": [{ "metrics": [{ "name": "jobs", "sum": {
@@ -372,7 +396,7 @@ mod tests {
         assert_eq!(store.ingest_otlp(&request), Ok(Taken::default()));
         let found = store.query(
             "jobs_total{job=\"worker\",app=\"shop\",exported_app=\"other\"}",
-            T0,
+            When::At(T0),
         );
         assert_eq!(
             body(&found)["data"]["result"][0]["value"][1],
@@ -387,9 +411,9 @@ mod tests {
     #[test]
     fn a_second_process_waits_for_the_folder() {
         let root = tempfile::tempdir().unwrap();
-        let first = MetricStore::new(root.path().to_owned(), "shop");
+        let first = MetricStore::new(root.path().to_owned(), "shop", None);
         first.record("", T0, false).unwrap();
-        let second = MetricStore::new(root.path().to_owned(), "shop");
+        let second = MetricStore::new(root.path().to_owned(), "shop", None);
         second.record("", T0, false).unwrap();
         assert!(!second.is_open());
         first.close();

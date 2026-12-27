@@ -13,6 +13,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Upgrade
 
+- A Studio key without `seeValues` now gets 403 from `GET /__blok/api/logs/count` for `q`, `sum` or a `by` other than `level`, `app`, `replica`,
+  `source` and `environment` (BLOK-567).
+- The label `instance` of the app's own series is now `host:port`: change a panel or an alert that names one (BLOK-456).
 - `blokctl check` warns when two PHP files declare the same function or class, or two Elixir files the same module: the nodes of each language share one
   worker, where the second file never loaded, or replaced the first one's code. Give each PHP file its own `namespace` (and write `\BlokError` in it), and name
   each Elixir module after its node.
@@ -24,10 +27,37 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **The app's tables in Studio (BLOK-452).** The new Tables area lists the tables of the app with how many rows each has and the workflows that write
+  and read it, then its rows: filters, order, a row open in place with its links to other tables, and on a phone. It only reads. The rows ask for a new
+  permission, `seeTables`, that no existing key has: `blokctl studio keys add --name Ana --can see,seeTables`. Columns that hold a password or a token
+  are hidden from everybody, a search stops after 2 seconds, and each reading is recorded with the columns it was filtered by. See
+  [Studio](docs/guides/studio.md) and [the Studio API](docs/guides/studio-api.md).
+- **Workflows of a published app are edited in Studio, through Git (BLOK-458, CLOUD-513).** With `"studio": { "git": { "repository": "owner/name" } }` in
+  blok.json and a token in the connection `studio-git`, `blokctl studio serve` saves each change as a commit on `blok-studio/<branch>`, and the button
+  Publicar shows what waits, with its problems and the repository's tests, and opens a pull request or joins it. A protected branch takes only a pull
+  request, and nothing is ever forced. New routes `/__blok/api/v1/publish`. A panel gives the repository and a short token with its ticket (`git`), and
+  then may give `edit`.
+- **The Studio inside a panel holds up better against its own guests.** A security review of `studio serve --tickets` found no way from one project
+  into another, and smaller holes, all closed: a new ticket ends the browser's session of somebody else or of an older role, and signing out
+  ends the live views (BLOK-568); one person has at most 20 sessions and a project 200 (BLOK-569); a statement stops after 15 s
+  (BLOK-570); a giant value or answer is never held in memory (BLOK-598), and what is open and read shares what the container has, 1 GB
+  advised (BLOK-599); waking an app follows no redirect (BLOK-571); a database error no longer repeats the driver's words (BLOK-572).
+  The copy of a project's repository stays on disk and what is read of it has a limit (BLOK-612), and a draft in code is not read there, since one
+  nested deeply enough ended the service (BLOK-621). The panel ends what somebody has open the moment they leave a team, with `POST /revoke` (BLOK-596).
+- **Studio, any server: `GET /__blok/api/logs/count` no longer tells what log lines say to a key without `seeValues` (BLOK-567).** `by=email`
+  answered the e-mails. Without that permission it counts by `level`, `app`, `replica`, `source` and `environment` alone, and refuses `q` and `sum`.
+- **The Studio inside a panel also shows the app's connections, panels and log lines (BLOK-558).** Panels are counted from the runs in the
+  project's database, so they work with the app asleep and with no metrics turned on. A release now keeps the text of `blok.json`, `blok.lock` and
+  `dashboards/*.json`, so publish the app once more to see its own panels and connections. No value of a connection is opened, and the names in
+  `redact` are hidden there too. The panel's part of it is in [Studio](docs/guides/studio.md).
+- **Wrong keys and tickets of one visitor no longer lock out others behind the same network (BLOK-556).** Behind Cloudflare the last address of
+  `X-Forwarded-For` is shared; Studio now counts by the visitor in front of it, with a wider limit for all who come through one address.
+- **Panels and Logs show every replica (BLOK-456).** With `--backend blok` each process of `serve` keeps its own numbers and lines; Studio now asks
+  all of them and shows one answer, also from `blokctl studio serve`. A replica that does not answer is named (`missing`), never left out in silence.
+  The label `instance` of the app's own series is now `host:port`.
 - **A Go, Java, Kotlin, Swift, C# or Python node may have more than one file (BLOK-656).** What is beside the handler is part of it, and so is a module
   its contract lists in `uses.modules`. Two nodes may each have a `helper` with the same names. The
   [languages guide](docs/guides/languages.md) also shows the database, a connection and long numbers in every language (BLOK-661).
-
 - **Agents of n8n with tools and a memory come over (BLOK-541).** `blokctl import n8n` makes them a step of `@blok/agent`, and each tool a workflow whose
   `input` says what the model fills (`$fromAI`): services, HTTP Request, workflows, code, the calculator, another agent and MCP servers.
 - **Vector stores of n8n come over (BLOK-551)**: Supabase, Qdrant, Pinecone, Postgres and the Simple Vector Store, as a step, as an agent's tool and
@@ -47,7 +77,17 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
-- **An accent or an emoji no longer breaks an Elixir node (BLOK-653)**, nor a Ruby one on a machine with no locale, as most containers are; and Java and
+- In Studio, choosing from a list inside the filters of the runs no longer closes the filters.
+- **A first walk through the Studio with two real apps.** Building: blocks are found by their name in Portuguese, the most used come first, and
+  "e-mail" finds "email"; the start of a route asks for the app's access rule, without which it could not be saved; the body typed in "Rodar com"
+  feeds the next blocks and tries; trying a draft with a mistake shows the mistake; a swapped block takes its new name; a common error gets its own
+  status (`invalid_input` 400, `rate_limited` 429) instead of 502. Running: a new workflow shows its runs at once, and a run refused before its first
+  step says why. Big apps: Tables opens in half a second instead of three, the map uses the width of the screen, the search says the folder of each
+  workflow, and queues with dead jobs come first, with a word when no worker runs here.
+- `blokctl studio` takes `--db` and `--workers`, as `blokctl dev` does.
+- Starting on SQLite no longer lists `.postgres.sql` migrations as applied: it says how many did nothing there. `blokctl runtime list` no longer takes
+  an address in `JAVA_TOOL_OPTIONS` for the version of Java.
+- **An accent or an emoji no longer breaks an Elixir node (BLOK-653)**, nor a Ruby one on a machine with no locale (a service, a CI job, a bare container); and Java and
   Kotlin build in a folder with an accent there (BLOK-654).
 - **C# and Swift: a field the output requires and may be null is sent as null (BLOK-655).** It was left out, and the step failed with `invalid_output`.
 - **Two nodes of one language no longer mix their code (BLOK-658):** two Ruby helpers with the same method, or two Elixir modules with the same name, such as the
@@ -60,6 +100,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   `blokctl runtime list` shows Elixir's version, not Erlang's (BLOK-662), and `blokctl test` shows a long error once (BLOK-663).
 - **Two MCP servers of one app may each have a tool with the same name (BLOK-597).** `blokctl check` refused it, though each server lists only its own.
 - **What n8n's Extract from File gives (BLOK-542):** the file's content alone, unless the step keeps the item it came with.
+- **A cron that only reads no longer loses its turn when a deploy stops its worker (BLOK-603).** A platform may stop every process of a container at
+  once. The tick then ended as `worker_lost`, was logged as a failure and nothing ran it again. It now runs once more, on a fresh worker. A cron
+  with effects is a durable run, which was already handed to the next replica.
+- **A Python program that hosts the kernel (`blok_pyo3`) no longer aborts as it ends (BLOK-613).** A step past its `timeoutMs` still runs after its
+  call answered, and one that came back while Python closed took the process down with exit code 134. The exit now waits for it, as Python does
+  for its own threads; Ctrl-C ends the wait.
 
 ## [3.0.0-beta.43] — 2026-12-27
 
@@ -100,11 +146,6 @@ The new Studio, which opens with one command and writes, tries and tests workflo
   panel says and ends when it says, with its live views. Workflows come from the project's last release, no table of the project is
   migrated, and database addresses and journal keys stay in memory and out of the log. `GET /__blok/api/v1` says `ticketsFrom` and
   `who.expiresInMs` there. The app needs this release or a newer one.
-- **Workflows of a published app are edited in Studio, through Git (BLOK-458, CLOUD-513).** With `"studio": { "git": { "repository": "owner/name" } }` in
-  blok.json and a token in the connection `studio-git`, `blokctl studio serve` saves each change as a commit on `blok-studio/<branch>`, and the button
-  Publicar shows what waits, with its problems and the repository's tests, and opens a pull request or joins it. A protected branch takes only a pull
-  request, and nothing is ever forced. New routes `/__blok/api/v1/publish`. A panel gives the repository and a short token with its ticket (`git`), and
-  then may give `edit`.
 - **`blokctl deploy init --studio` writes a Studio that is off or asleep until you want it (BLOK-455).** On KEDA, Cloud Run, Fly and Azure it is a
   second service from the app's image that goes to zero, on `compose` a profile, on `systemd` a unit. The app's own files do not change. Two new
   targets: `compose` (the app and its Postgres on one machine) and `systemd` (a machine of your own, with BLOK's edge for `studio.<domain>`).

@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { type ApiError, v1 } from "@/api/client";
-import { useAbout } from "@/api/hooks";
+import { useAbout, useCan } from "@/api/hooks";
 import { Button, Dialog, Empty, Input, Mono, Panel, Select, Skeleton, Status, Table, Tick } from "@/ds";
 import { useNow } from "@/lib/clock";
 import { ago, left } from "@/lib/format";
@@ -102,6 +102,8 @@ function NewKey({ onClose }: { onClose: () => void }) {
 	const cache = useQueryClient();
 	const say = useSay();
 	const [name, setName] = useState("");
+	// Who makes keys has every other permission, and gives this one only if they have it.
+	const own = useCan();
 	const [can, setCan] = useState<Permission[]>(["see"]);
 	const [expires, setExpires] = useState("90d");
 	const make = useMutation<{ secret: string }, ApiError>({
@@ -155,7 +157,7 @@ function NewKey({ onClose }: { onClose: () => void }) {
 				<Input label="Nome de quem vai usar" value={name} onChange={setName} />
 				<fieldset className="st-can">
 					<legend>Pode</legend>
-					{PERMISSIONS.map(({ value, text }) => (
+					{PERMISSIONS.filter((one) => one.value !== "seeTables" || own.seeTables).map(({ value, text }) => (
 						<label key={value}>
 							{value === "see" ? (
 								<Tick checked label={text} onChange={() => {}} />

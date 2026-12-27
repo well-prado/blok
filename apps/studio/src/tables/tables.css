@@ -1,0 +1,51 @@
+.tb-name { display: flex; align-items: center; gap: 12px; }
+.tb-users { display: flex; align-items: center; gap: 14px; overflow: hidden; }
+.tb-users > span { display: flex; flex: none; }
+.tb-phone .tr { column-gap: 12px; padding: 0 16px; }
+.tb-phone .tr.th { display: none; }
+.tb-ways { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.tb-reading { grid-template-columns: 100px 180px 130px 110px minmax(0, 1fr); overflow: hidden; }
+
+/* The rows. The table may be wider than the window; an open row is not. */
+.tb-grid > .scr { container-type: inline-size; }
+.tb-grid .tr.th { min-height: 56px; }
+.tb-grid [role="columnheader"] { overflow: visible; }
+.tb-col { display: inline-flex; flex-direction: column; font-size: 11.5px; line-height: 17px; text-align: inherit; padding: 9px 0; }
+button.tb-col:hover .tb-head { color: var(--gtxt); }
+.tb-head { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--t1); }
+[style*="right"] > .tb-col { align-items: flex-end; }
+.tb-to { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; color: var(--t3); vertical-align: top; }
+.tb-to:hover > .m { text-decoration: underline; text-underline-offset: 3px; }
+.tb-kept { display: inline-flex; align-items: center; gap: 8px; color: var(--t3); vertical-align: middle; }
+.tb-kept > span { width: 64px; height: 8px; border-radius: 4px; background: var(--mb); flex: none; }
+.tb-foot { display: flex; align-items: center; justify-content: space-between; min-height: 52px; padding: 0 12px 0 20px; border-top: 1px solid var(--line); font-size: 13px; color: var(--t3); }
+.tb-foot > :last-child:not(:first-child) { display: flex; gap: 4px; }
+
+/* A row, open under itself. */
+.tb-open { box-sizing: border-box; padding: 6px 20px 20px; background: var(--card2); }
+.tb-grid .tb-open { position: sticky; left: 0; width: 100cqw; }
+.tb-open > .gp { --card2: var(--card); display: flex; flex-direction: column; gap: 16px; padding: 16px; border-radius: 14px; }
+.tb-open dl { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap: 14px; margin: 0; }
+.tb-open dl > div { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tb-open dl > .wide { grid-column: 1 / -1; }
+.tb-open dt { font-size: 12.5px; line-height: 16px; color: var(--t3); }
+.tb-open dd { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-height: 32px; box-sizing: border-box; margin: 0; padding: 6px 10px; border-radius: 8px; background: var(--card2); font-size: 13px; line-height: 20px; min-width: 0; }
+.tb-open dd > .m { overflow-wrap: anywhere; min-width: 0; }
+.tb-open .wide dd { max-height: 320px; overflow: auto; align-items: flex-start; }
+.tb-open .wide dd > .m { white-space: pre-wrap; }
+.tb-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tb-links .so, .tb-chip { height: 32px; }
+
+.tb-two { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.tb-use { grid-template-columns: 52px minmax(0, 1fr) auto; }
+.tb-none { padding: 0 20px 20px; font-size: 14px; color: var(--t3); }
+@media (max-width: 1180px) { .tb-two { grid-template-columns: minmax(0, 1fr); } }
+
+/* On a phone each row is a card. */
+.tb-card { border-radius: 16px; overflow: hidden; display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; font-size: 14px; line-height: 20px; }
+.tb-card > button, .tb-card > div:not(.tb-open):not(.cut) { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
+.tb-card > button { position: relative; min-height: 24px; text-align: left; }
+.tb-card > button::after { content: ""; position: absolute; inset: -14px -16px -64px; }
+.tb-card a { position: relative; z-index: 1; }
+.tb-card > .tb-open { position: relative; z-index: 1; margin: 6px -16px -14px; padding: 12px; }
+.tb-card .tb-open > .gp { padding: 12px; }

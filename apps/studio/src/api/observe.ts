@@ -1,5 +1,6 @@
 import { keepPreviousData, queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import type { BlokDashboard, DashboardSummary } from "@/lib/dashboard/types";
+import { type Absent, isAway, noted } from "./absent";
 import { ApiError, type Query, app } from "./client";
 
 /** Points of a line: `[unix seconds, value]`. */
@@ -8,9 +9,13 @@ export type Point = [at: number, value: number];
 export interface Series {
 	labels: Record<string, string>;
 	points: Point[];
+	/** The range began before this moment, and the app only has numbers from it on. */
+	since?: number;
 }
 
 interface Answer {
+	missing?: Absent[];
+	sinceMs?: number;
 	data: {
 		resultType: "matrix" | "vector" | "scalar";
 		result: { metric: Record<string, string>; value?: [number, string]; values?: [number, string][] }[] | [number, string];
@@ -20,16 +25,17 @@ interface Answer {
 const point = ([at, value]: [number, string]): Point => [at, Number(value)];
 
 /** The answer of a metrics query as lines; a single value is a line of one point. */
-export function toSeries({ data }: Answer): Series[] {
-	if (data.resultType === "scalar") return [{ labels: {}, points: [point(data.result as [number, string])] }];
+export function toSeries({ data, sinceMs }: Answer): Series[] {
+	if (data.resultType === "scalar") return [{ labels: {}, points: [point(data.result as [number, string])], since: sinceMs }];
 	return (data.result as Exclude<Answer["data"]["result"], [number, string]>).map((one) => ({
 		labels: one.metric,
 		points: (one.values ?? (one.value ? [one.value] : [])).map(point).filter(([, value]) => !Number.isNaN(value)),
+		since: sinceMs,
 	}));
 }
 
 /** The app keeps no such thing: nobody turned it on, or its store is not open yet. */
-export const isOff = (error: unknown) => error instanceof ApiError && (error.status === 404 || error.status === 503);
+export const isOff = (error: unknown) => error instanceof ApiError && !isAway(error) && (error.status === 404 || error.status === 503);
 
 // A refusal stays one: only an app that failed is asked again.
 const noRetry = (tries: number, error: Error) => !isOff(error) && !(error instanceof ApiError && error.status < 500) && tries < 2;
@@ -56,6 +62,11 @@ export interface LogLine {
 	run_id?: string;
 	trace_id?: string;
 	labels: Record<string, string>;
+}
+
+interface Lines {
+	lines: LogLine[];
+	missing?: Absent[];
 }
 
 export interface LogFilter {
@@ -91,7 +102,7 @@ export const observe = {
 	value: (expr: string, every: number | false = 15_000) =>
 		queryOptions({
 			queryKey: ["metrics", expr],
-			queryFn: async () => toSeries(await app<Answer>("/metrics/query", { query: { query: expr } })),
+			queryFn: async () => toSeries(noted(await app<Answer>("/metrics/query", { query: { query: expr } }))),
 			refetchInterval: every,
 			placeholderData: keepPreviousData,
 			retry: noRetry,
@@ -99,7 +110,7 @@ export const observe = {
 	line: (expr: string, span: Span, every: number | false = 15_000) =>
 		queryOptions({
 			queryKey: ["metrics", expr, span],
-			queryFn: async () => toSeries(await app<Answer>("/metrics/query_range", { query: { query: expr, ...rangeOf(span) } })),
+			queryFn: async () => toSeries(noted(await app<Answer>("/metrics/query_range", { query: { query: expr, ...rangeOf(span) } }))),
 			refetchInterval: every,
 			placeholderData: keepPreviousData,
 			retry: noRetry,
@@ -107,7 +118,7 @@ export const observe = {
 	logs: (filter: LogFilter, seconds: number, limit: number, every: number | false) =>
 		queryOptions({
 			queryKey: ["logs", filter, seconds, limit],
-			queryFn: async () => (await app<{ lines: LogLine[] }>("/logs/search", { query: { ...filter, limit, start: now() - seconds } })).lines,
+			queryFn: async () => noted(await app<Lines>("/logs/search", { query: { ...filter, limit, start: now() - seconds } })).lines,
 			refetchInterval: every,
 			placeholderData: keepPreviousData,
 			retry: noRetry,
@@ -118,7 +129,7 @@ export const observe = {
 			queryFn: async () => {
 				const { step, ...range } = rangeOf(span);
 				const query: Query = { ...filter, ...range, step: whole ? undefined : step };
-				return toSeries(await app<Answer>("/logs/count", { query }));
+				return toSeries(noted(await app<Answer>("/logs/count", { query })));
 			},
 			refetchInterval: every,
 			placeholderData: keepPreviousData,

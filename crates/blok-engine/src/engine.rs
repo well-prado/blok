@@ -1659,7 +1659,14 @@ impl Engine {
             options.failed_step = Some(FailedStep::default());
         }
         // Boxed: what a run holds stays off the stack of the route that waits for it.
-        let outcome = Box::pin(self.run_taken(wf, given, &mut options)).await;
+        let mut outcome = Box::pin(self.run_taken(wf, given, &mut options)).await;
+        if let Err(err) = &outcome
+            && cron_tick_cut(&options, err)
+        {
+            options.failed_step = Some(FailedStep::default());
+            options.attempt = options.attempt.max(1).saturating_add(1);
+            outcome = Box::pin(self.run_taken(wf, given, &mut options)).await;
+        }
         if let Err(err) = &outcome
             && options.fence.is_none()
         {
@@ -3623,6 +3630,17 @@ fn error_as_scope_value(err: &BlokError) -> Value {
     let details = err.extra.as_ref().and_then(|extra| extra.details.clone());
     map.insert("details".to_owned(), details.unwrap_or_default());
     Value::Object(map)
+}
+
+/// Whether a cron's tick that keeps nothing lost its worker, as when a platform stops every process
+/// of a container at once (BLOK-603). Its mark has moved and no caller tries again, so it runs once
+/// more, on a fresh worker; it changed nothing. A run that is journaled is retried by its claim.
+fn cron_tick_cut(options: &CallOptions, err: &BlokError) -> bool {
+    err.code == blok_domain::error::CODE_WORKER_LOST
+        && options.started_by == Some("cron")
+        && options.parent.is_none()
+        && options.fence.is_none()
+        && options.plan.as_ref().is_some_and(|plan| !plan.durable())
 }
 
 fn lock_plans<T>(plans: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {

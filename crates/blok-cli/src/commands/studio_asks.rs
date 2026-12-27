@@ -1,5 +1,6 @@
 //! The app's side of a Studio in a process of its own (BLOK-453): `serve` says in the database that
-//! it is there, and with `--workers` does what Studio asks.
+//! it is there, answers for the numbers and lines it keeps, and with `--workers` does what Studio
+//! asks.
 
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -9,11 +10,10 @@ use blok_engine::studio_asks::{
 };
 use blok_engine::{freeze, rest, wakeups};
 use blok_server::studio_api::apart::AskDesk;
-use blok_store_sql::SqlStore;
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
 
-use super::dev::{ServeOptions, worker_id};
+use super::dev::{ServeOptions, ServerParts, worker_id};
 use super::queue::now_ms;
 
 /// How many asks one process does at once: people click them.
@@ -23,6 +23,10 @@ const LOOKS_TOLD: Duration = Duration::from_secs(10);
 const LOOKS_UNTOLD: Duration = Duration::from_millis(250);
 
 static ME: LazyLock<String> = LazyLock::new(|| worker_id("blok-app"));
+
+pub(crate) fn me() -> String {
+    ME.clone()
+}
 
 /// This process, believed to be there until `until_ms`.
 pub(crate) fn here_until(workers: bool, until_ms: u64) -> AppHere {
@@ -38,10 +42,11 @@ pub(crate) fn here_until(workers: bool, until_ms: u64) -> AppHere {
 pub(crate) fn start(
     desk: Option<Arc<AskDesk>>,
     opts: &ServeOptions,
-    sql: &SqlStore,
+    parts: &ServerParts,
     stop: watch::Receiver<bool>,
 ) -> Option<JoinHandle<()>> {
-    let every = match (opts.enable_workers, sql.is_postgres()) {
+    let is_asked = opts.enable_workers || parts.obs.stores().any();
+    let every = match (is_asked, parts.stores.sql.is_postgres()) {
         (false, _) => Duration::from_millis(APP_SAYS_EVERY_MS),
         (true, true) => LOOKS_TOLD,
         (true, false) => LOOKS_UNTOLD,
@@ -99,7 +104,7 @@ impl Desk {
                 Err(err) => eprintln!("[blok-studio] Studio cannot find this app: {}", err.message),
             }
         }
-        while self.workers && self.doing.len() < AT_ONCE {
+        while self.doing.len() < AT_ONCE {
             match self.asked.take(&here).await {
                 Ok(Some(ask)) => {
                     let work = freeze().work();

@@ -186,7 +186,7 @@ serde types (ADR 0024).
   that declares a name answers `invalid_handler`, never the other node's code,
   and `blokctl check` reports it.
 - A worker and its compiler get a UTF-8 locale when the machine names none
-  (BLOK-654): a container has none, and Ruby, `javac` and `kotlinc` then fail at
+  (BLOK-654): a service or a bare container has none, and Ruby, `javac` and `kotlinc` then fail at
   the first accent.
 - Third-party packages: ADR 0042.
 

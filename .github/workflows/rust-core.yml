@@ -168,8 +168,10 @@ jobs:
         env:
           BLOK_PROVE_REQUIRE: "1"
         run: |
-          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-            | sh -s -- -y --default-toolchain leanprover/lean4:v4.37.1
+          # GitHub's file server answers 503 now and then.
+          curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/elan-init.sh" \
+            https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh
+          sh "$RUNNER_TEMP/elan-init.sh" -y --default-toolchain leanprover/lean4:v4.37.1
           export PATH="$HOME/.elan/bin:$PATH"
           lean --version
           cargo test -p blok-cli --test node_prove_e2e -- --nocapture
