@@ -381,6 +381,88 @@ async fn an_error_trigger_hears_of_the_runs_that_fail() {
     );
 }
 
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\xff";
+
+/// A gallery that wants its key in the address, and an album that keeps the forms it gets.
+async fn gallery() -> (String, Arc<Mutex<Vec<Vec<u8>>>>) {
+    let forms = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+    let kept = forms.clone();
+    let photo = |uri: Uri| async move {
+        let status = match uri.query() {
+            Some("key=k3y") => StatusCode::OK,
+            _ => StatusCode::FORBIDDEN,
+        };
+        (status, [("content-type", "image/png")], PNG)
+    };
+    let album = move |body: Bytes| async move {
+        kept.lock().unwrap().push(body.to_vec());
+        axum::Json(json!({ "saved": true }))
+    };
+    let router = Router::new()
+        .route("/photo.png", axum::routing::get(photo))
+        .route("/album", axum::routing::post(album));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    (base, forms)
+}
+
+/// The photo it downloads goes on, with the item that asked for it, and is sent in a form.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_is_downloaded_and_sent_with_its_key_in_the_address() {
+    let (base, forms) = gallery().await;
+    let given = fresh_dir("files-photo");
+    let node = |name: &str, kind: &str, version: f64, params: Value| {
+        json!({ "id": name, "name": name, "type": kind, "typeVersion": version, "position": [0, 0],
+            "parameters": params, "credentials": { "httpQueryAuth": { "id": "1", "name": "Gallery" } } })
+    };
+    let next = |to: &str| json!({ "main": [[{ "node": to, "type": "main", "index": 0 }]] });
+    let get = json!({ "url": format!("{base}/photo.png"), "authentication": "genericCredentialType",
+        "genericAuthType": "httpQueryAuth",
+        "options": { "response": { "response": { "responseFormat": "file" } } } });
+    let send = json!({ "method": "POST", "url": format!("{base}/album"), "sendBody": true,
+        "contentType": "multipart-form-data", "bodyParameters": { "parameters": [
+            { "name": "tag", "value": "one" }, { "name": "tag", "value": "={{ $json.body.tag }}" },
+            { "parameterType": "formBinaryData", "name": "image", "inputDataFieldName": "data" }
+        ] } });
+    let hook = json!({ "httpMethod": "POST", "path": "photo", "responseMode": "lastNode" });
+    let export = json!({
+        "name": "Photo", "settings": {},
+        "nodes": [node("Webhook", "n8n-nodes-base.webhook", 2.0, hook),
+            node("Get", "n8n-nodes-base.httpRequest", 4.2, get),
+            node("Send", "n8n-nodes-base.httpRequest", 4.2, send)],
+        "connections": { "Webhook": next("Get"), "Get": next("Send") }
+    });
+    std::fs::write(given.join("photo.json"), export.to_string()).unwrap();
+    let app = fresh_dir("photo");
+    ok(&app, &["init", "."]);
+    let report = ok(&app, &["import", "n8n", given.to_str().unwrap()]);
+    assert!(report.contains("--name gallery --field key="), "{report}");
+    let connection = ["connection", "add", "http", "--name", "gallery"];
+    ok(&app, &[&connection[..], &["--field", "key=k3y"]].concat());
+    ok(&app, &["check"]);
+    let dev = Dev::start(&app, &[]).await;
+    let (status, answer) = dev.post("photo", &json!({ "tag": "two" })).await;
+    assert_eq!(
+        (status, &answer),
+        (200, &json!({ "saved": true })),
+        "{}",
+        dev.said()
+    );
+    let received = forms.lock().unwrap().clone();
+    assert_eq!(received.len(), 1);
+    let text = String::from_utf8_lossy(&received[0]);
+    for part in [
+        "name=\"tag\"\r\n\r\none",
+        "name=\"tag\"\r\n\r\ntwo",
+        "filename=\"photo.png\"",
+        "image/png",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(received[0].windows(PNG.len()).any(|w| w == PNG));
+}
+
 /// What has no translation stays in the app as a step that stops the run, named in the report.
 #[test]
 fn what_is_not_translated_stops_the_run_and_is_in_the_report() {
