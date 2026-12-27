@@ -19,6 +19,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **The app's tables in Studio (BLOK-452).** The new Tables area lists the tables of the app with how many rows each has and the workflows that write
+  and read it, then its rows: filters, order, a row open in place with its links to other tables, and on a phone. It only reads. The rows ask for a new
+  permission, `seeTables`, that no existing key has: `blokctl studio keys add --name Ana --can see,seeTables`. Columns that hold a password or a token
+  are hidden from everybody, a search stops after 2 seconds, and each reading is recorded with the columns it was filtered by. See
+  [Studio](docs/guides/studio.md) and [the Studio API](docs/guides/studio-api.md).
 - **Workflows of a published app are edited in Studio, through Git (BLOK-458, CLOUD-513).** With `"studio": { "git": { "repository": "owner/name" } }` in
   blok.json and a token in the connection `studio-git`, `blokctl studio serve` saves each change as a commit on `blok-studio/<branch>`, and the button
   Publicar shows what waits, with its problems and the repository's tests, and opens a pull request or joins it. A protected branch takes only a pull
@@ -60,6 +65,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- In Studio, choosing from a list inside the filters of the runs no longer closes the filters.
+- **A first walk through the Studio with two real apps.** Building: blocks are found by their name in Portuguese, the most used come first, and
+  "e-mail" finds "email"; the start of a route asks for the app's access rule, without which it could not be saved; the body typed in "Rodar com"
+  feeds the next blocks and tries; trying a draft with a mistake shows the mistake; a swapped block takes its new name; a common error gets its own
+  status (`invalid_input` 400, `rate_limited` 429) instead of 502. Running: a new workflow shows its runs at once, and a run refused before its first
+  step says why. Big apps: Tables opens in half a second instead of three, the map uses the width of the screen, the search says the folder of each
+  workflow, and queues with dead jobs come first, with a word when no worker runs here.
+- `blokctl studio` takes `--db` and `--workers`, as `blokctl dev` does.
+- Starting on SQLite no longer lists `.postgres.sql` migrations as applied: it says how many did nothing there. `blokctl runtime list` no longer takes
+  an address in `JAVA_TOOL_OPTIONS` for the version of Java.
 - **Two MCP servers of one app may each have a tool with the same name (BLOK-597).** `blokctl check` refused it, though each server lists only its own.
 - **What n8n's Extract from File gives (BLOK-542):** the file's content alone, unless the step keeps the item it came with.
 

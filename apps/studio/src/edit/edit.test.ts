@@ -3,8 +3,8 @@ import type { Definition, RunDetail, WorkflowInfo } from "@/api/types";
 import { entriesOf, infoOf } from "@/canvas/entries";
 import { buildGraph } from "@/canvas/graph";
 import { tree } from "@/lib/names";
-import { fileOf, idOf } from "./api";
-import { before, beside, copyAfter, differences, insert, move, remove, rename, unwrap, wrap } from "./change";
+import { fileOf, idOf, rulesOf } from "./api";
+import { before, beside, copyAfter, differences, insert, move, nameAfter, remove, rename, unwrap, wrap } from "./change";
 import { diff, linesOf } from "./lines";
 import { blank, drafted, freeId, idFor, slug } from "./names";
 import { runOn } from "./runOn";
@@ -146,4 +146,29 @@ it("puts a run on blocks that moved since", () => {
 	const own = [...graph.blocks.values()].find((block) => block.name === "pix")?.path;
 	const run = { run: {}, steps: [{ path: "pix", kind: "step" }, { path: "saiu", kind: "step" }] } as unknown as RunDetail;
 	expect(runOn(run, graph).steps.map((one) => one.path)).toEqual([own]);
+});
+
+describe("what the first walk through the Studio found", () => {
+	const http = (definition: Definition) => (definition.trigger as { http: { errors?: Record<string, number> } }).http;
+	const problem = (code: string) => ({ code: "missing-status", severity: "warning", message: `step "a" can end with "${code}" and the trigger gives it no status` }) as never;
+
+	it("answers each common error with the status that says whose fault it is", () => {
+		expect(http(fixOf(problem("invalid_input"), flow(step("a")))!.definition).errors).toEqual({ invalid_input: 400 });
+		expect(fixOf(problem("rate_limited"), flow(step("a")))!.text).toBe("Responder 429");
+		expect(fixOf(problem("provider_rejected"), flow(step("a")))!.text).toBe("Responder 502");
+	});
+
+	it("gives a swapped block its new name, but keeps one a person chose or another block reads", () => {
+		const now = { name: "slug", node: "text/slug@1" };
+		expect(nameAfter(flow(step("uuid")), step("uuid"), now)).toBe("slug");
+		expect(nameAfter(flow(step("uuid-2")), step("uuid-2"), now)).toBe("slug");
+		expect(nameAfter(flow(step("pedido")), step("pedido"), now)).toBe("pedido");
+		expect(nameAfter(flow(step("uuid"), step("b", { text: "${uuid.id}" })), step("uuid"), now)).toBe("uuid");
+	});
+
+	it("reads the access rules of the app, and which check nobody", () => {
+		const blok = { name: "loja", access: { equipe: { node: "teams/access@1" }, livre: { open: "Lê só o que é público." } } };
+		expect(rulesOf(JSON.stringify(blok))).toEqual([{ name: "equipe", open: undefined }, { name: "livre", open: "Lê só o que é público." }]);
+		expect(rulesOf("{}")).toEqual([]);
+	});
 });

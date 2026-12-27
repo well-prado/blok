@@ -329,6 +329,22 @@ A tag could read only the start of a run, but the id people search by is often m
 - **Live views read the database every second** and end with the session. A listener for each open project would keep a connection on each.
 - **Only Postgres**, unless the panel is on this machine: otherwise the address of a file would open a file of the service.
 
+## Addendum: the app's tables (BLOK-452)
+
+- **To look, never to write.** A change by hand skips the workflow that keeps the rest right, its undo and its record. What must be changed is a
+  workflow or a migration, which are reviewed.
+- **Rows are a permission of their own.** `seeValues` is about runs, and who follows runs need not read every customer. A key made before this, a key
+  made without naming it and a `blok:studio` token do not have it. A key gives only what it has, so it cannot be had by making another.
+- **Reading is recorded like an action**, before it is done, since here looking is what can do harm. The record has the columns of a filter and not
+  their values, or it would be a copy of the data with less protection.
+- **Secrets are hidden by the server, for everybody.** By the names BLOK already redacts, the project's `redact`, and words that columns use for them
+  (`hash`, `salt`, `secret`). A foreign key to a hidden column is hidden too. A hidden column takes no filter or order, and a JSON column takes no
+  filter by its content: with either, a value could be found letter by letter.
+- **The database is asked through a port of its own** (`TableLook`, in `blok-engine`), on a read-only connection, with the time limit in the database
+  itself. On SQLite the limit is a progress handler. The names of tables and columns come from the database's catalog and never from the request.
+- **A count is not worth a scan.** Past 10,000 rows the answer is PostgreSQL's estimate, or "at least".
+- **Who writes and reads a table is found in the SQL** of queries and handlers. A name that a handler puts together as it runs is not seen.
+
 ## Addendum: numbers and lines of several processes (BLOK-456)
 
 - **Each process is asked, and nothing is kept in one place.** Copying every series and line into the app's database would make the smallest app pay

@@ -181,6 +181,7 @@ button.field:hover { background: var(--mb); }
 .code-panel { position: absolute; z-index: 7; left: 20px; top: 76px; width: 400px; max-height: calc(100% - 190px); display: flex; flex-direction: column; border-radius: 16px; overflow: hidden; cursor: pointer; }
 .code-panel .code-box { padding: 12px 0; }
 .tl-state .status { font-size: 15px; font-weight: 500; color: inherit !important; }
+.tl-why { font-size: 14px; color: var(--t2); min-width: 0; }
 .tl-old { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--t3); white-space: nowrap; }
 
 /* The runs. */
@@ -373,9 +374,9 @@ details.plan-note { display: block; }
 .sign { position: absolute; left: 0; right: -40px; top: calc(100% + 8px); font-size: 13px; line-height: 18px; display: flex; align-items: center; gap: 7px; }
 .sign::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 2px; transform: rotate(45deg); background: currentColor; }
 .sign-red .sign { color: var(--rtxt); } .sign-amber .sign { color: var(--atxt); }
-.sign-red .bk:not(.kd) { box-shadow: inset 0 1px 0 var(--hi), 0 0 0 2px var(--red); }
-.sign-amber .bk:not(.kd) { box-shadow: inset 0 1px 0 var(--hi), 0 0 0 2px var(--amber); }
-.sign-data .bk:not(.kd) { box-shadow: inset 0 1px 0 var(--hi), 0 0 0 2px var(--data); }
+.sign-red .bk:not(.kd, .choice) { box-shadow: inset 0 1px 0 var(--hi), 0 0 0 2px var(--red); }
+.sign-amber .bk:not(.kd, .choice) { box-shadow: inset 0 1px 0 var(--hi), 0 0 0 2px var(--amber); }
+.sign-data .bk:not(.kd, .choice) { box-shadow: inset 0 1px 0 var(--hi), 0 0 0 2px var(--data); }
 .sign-red .tray, .sign-amber .tray, .sign-data .tray { box-shadow: inset 0 0 0 2px currentColor; }
 .sign-red .tray { color: var(--red); } .sign-amber .tray { color: var(--amber); } .sign-data .tray { color: var(--data); }
 .tray .bk { color: var(--t1); }
@@ -402,6 +403,8 @@ details.plan-note { display: block; }
 .choice .pt { left: -6px; top: 24px; }
 .choice:disabled, .choice.far { opacity: .55; }
 .try { position: absolute; left: 0; bottom: 0; width: 380px; max-width: calc(100vw - 32px); border-radius: 18px; }
+/* Under this width it would lie under the bar of the canvas. */
+@media (max-width: 1640px) { .try { bottom: calc(100% + 12px); } }
 .exits { display: grid; gap: 8px; margin-top: 14px; font-size: 13px; line-height: 20px; color: var(--t2); }
 .exits > span { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .try textarea { font-size: 13px; line-height: 20px; }

@@ -29,6 +29,7 @@ kill %1 && wait %1
 | You want | Do this |
 |---|---|
 | Another port | `blokctl studio --port 4000`. Without it, the first free one from 3000 on. |
+| Another database, or the jobs running too | `blokctl studio --db postgres://user@localhost/shop --workers`, as `blokctl dev` takes them. An app that already runs keeps its own. |
 | The link instead of a browser | `blokctl studio --no-open`, or `BROWSER=none`. Over SSH, and on a Linux with no desktop, it only prints the link. |
 | Another browser | `BROWSER=firefox blokctl studio`. |
 | Studio beside a `dev` you start yourself | `blokctl dev --open`. |
@@ -86,8 +87,10 @@ lasts 12 hours. A cancelled key stops at the next request, on every replica, wit
 | `seeValues` | The data too: what each step was given and returned, logs, dead letters. |
 | `operate` | Run again, stop, signal, pause, put a dead letter back. |
 | `edit` | Connections and dashboards, and the workflows, when [their repository is known](#editing-a-published-app). |
+| `seeTables` | The rows of the app's own tables, which hold its customers' data. |
 
-Without `--can` a key has all four, and only such a key makes and cancels others in Studio. None outlives the one that made it.
+Without `--can` a key has the first four, and only such a key makes and cancels others in Studio. `seeTables` is given by name, `--can
+see,seeTables`. A key made in Studio gets nothing the one that makes it lacks, and does not outlive it.
 
 Every action is recorded before it is done, with who did it and how it ended, and an action that cannot be recorded is not done.
 `GET /__blok/api/v1/audit` reads the record, which keeps 400 days. An action with no answer there is one whose server stopped halfway: look at what
@@ -95,6 +98,17 @@ it was about. Ten wrong keys from one address in 15 minutes, and that address wa
 as Cloudflare each visitor counts alone, and all that come through one of its addresses together may send 200.
 
 A token with the scope `blok:studio` still opens Studio as before, for everything but the keys. See [Observability](observability.md).
+
+## The app's tables
+
+The Tables area shows the tables your migrations and blocks make: their columns, how many rows, and which workflows write and read each one. Every
+key sees that. The rows open with `seeTables`; on your computer `blokctl studio` always opens them.
+
+- **It only reads.** To change a row, write a workflow or a migration.
+- **Secrets never leave the server.** A column whose name says it holds one (`password`, `token`, `api_key`, what `"redact"` in `blok.json` adds) is
+  shown with a lock, and nobody can filter or order by it. Inside a JSON value the same names come as `[REDACTED]`.
+- **Every reading is recorded** with who did it, the table and the columns it was filtered by, never the values they looked for.
+- **It does not weigh on the app.** A page has 50 rows, and a search that takes more than 2 seconds stops.
 
 ## Studio in a process of its own
 
