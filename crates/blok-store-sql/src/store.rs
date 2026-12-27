@@ -43,7 +43,7 @@ pub(crate) const SCHEMA_LOCK: &str = "SELECT 1 FROM pg_advisory_xact_lock(424260
 
 /// The newest host migration Studio's routes read or write: its record of actions and its requests
 /// to the app's processes.
-const STUDIO_READS_FROM: i64 = 39;
+const STUDIO_READS_FROM: i64 = 40;
 
 fn ensure_drivers() {
     INSTALL_DRIVERS.call_once(sqlx::any::install_default_drivers);
