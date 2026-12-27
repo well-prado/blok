@@ -257,7 +257,7 @@ so what the terminal refuses is refused here with the same code and words. Only 
 
 | Route | What it does |
 |---|---|
-| `GET /catalog` | The `blocks` (with `adapters` and the parts of `with`), `connectors` and `recipes` there are. `has` is the version the project has. |
+| `GET /catalog` | The `blocks` (with `adapters` and the parts of `with`), `connectors` and `recipes` there are. `has` is the version the project has. A recipe has its `titles` by language (`pt-BR`) and its `workflows`, each with `name`, `triggers` and `shape` as `GET /workflows` gives them. |
 | `GET /languages` | Each language a node may be written in, whether it is `ready` here, and `installInstruction` for what is missing. |
 | `POST /plans` | Makes a plan. Nothing in the project changes. |
 | `GET /plans`, `GET /plans/<id>` | The last 20, and one with its `files`, what the command `said` and what `blokctl check` says of the result (`check`). |
