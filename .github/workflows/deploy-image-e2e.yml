@@ -53,6 +53,9 @@ jobs:
     # must be no newer than theirs (Debian trixie 2.41, Ubuntu 24.04 2.39).
     runs-on: ubuntu-24.04
     timeout-minutes: 75
+    env:
+      # Maven Central answers bursts from shared runners with HTTP 429: ask Google's mirror of it.
+      BLOK_MAVEN_REPOSITORY: https://maven-central.storage-download.googleapis.com/maven2
     steps:
       - uses: actions/checkout@v4
       # The toolchain images (Swift, .NET SDK, JDK, Rust, Go, Dart) and their layers need

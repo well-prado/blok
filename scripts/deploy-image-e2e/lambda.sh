@@ -73,11 +73,18 @@ print(json.dumps(answer))
 PY
 }
 
+# answers METHOD PATH BODY TEXT: whether the answer holds TEXT. The whole answer is read first: with
+# `invoke | grep -q`, grep may leave before invoke has written, and pipefail then fails the pipe.
+answers() {
+  local answer
+  answer=$(invoke "$1" "$2" "$3") && [[ $answer == *"$4"* ]]
+}
+
 sleep 1
 # The first one starts the function, as a cold start does.
-invoke POST /hello '{"name":"Lambda"}' | grep -q 'Hello, Lambda!' || fail "POST /hello (Bun)"
-invoke POST /hello '{"name":"again"}' | grep -q 'Hello, again!' || fail "a second POST /hello"
-invoke POST /count '{}' | grep -q '"statusCode": 200' || fail "POST /count (Python)"
-invoke GET /health '' | grep -q '"statusCode": 200' || fail "GET /health"
-invoke GET /nothing '' | grep -q '"statusCode": 404' || fail "an unknown path is a 404"
+answers POST /hello '{"name":"Lambda"}' 'Hello, Lambda!' || fail "POST /hello (Bun)"
+answers POST /hello '{"name":"again"}' 'Hello, again!' || fail "a second POST /hello"
+answers POST /count '{}' '"statusCode": 200' || fail "POST /count (Python)"
+answers GET /health '' '"statusCode": 200' || fail "GET /health"
+answers GET /nothing '' '"statusCode": 404' || fail "an unknown path is a 404"
 echo "The Lambda image answers under AWS's emulator."
