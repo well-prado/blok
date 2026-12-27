@@ -7,6 +7,8 @@ export interface About {
 	app?: string;
 	signIn: boolean;
 	signedIn?: boolean;
+	/** Who is in: null in `dev`, where nobody signs in. */
+	who?: { name: string; keyId: string | null; expiresAtMs: number | null } | null;
 	can?: Partial<Record<"see" | "operate" | "edit" | "seeValues" | "keys" | "test" | "try", boolean>>;
 	keeps?: { history: boolean; stepOutputs: string; stepValues: string };
 }

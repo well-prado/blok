@@ -16,3 +16,11 @@
 	.st-sides { grid-template-columns: 1fr; }
 	.st-side .code-box { max-height: 24vh; }
 }
+.st-can { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0; padding: 0; border: 0; }
+.st-can > legend { padding: 0 0 8px; color: var(--t2); font-size: 12px; }
+.st-can > label { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.st-who { display: flex; margin-left: auto; min-width: 180px; }
+.st-who > .lab { flex: 1; }
+.st-who > .lab > span:first-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.st-more { display: flex; justify-content: center; }
+.st-new { margin-left: auto; }

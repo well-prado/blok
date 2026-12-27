@@ -13,8 +13,8 @@ body { background: var(--bg); overflow: hidden; }
 .tile { border-radius: 9px; background: var(--card2); display: grid; place-items: center; color: var(--t2); flex: none; }
 .status { display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; font-size: 14px; line-height: 20px; }
 .toast { display: inline-flex; align-items: center; gap: 12px; height: 48px; border-radius: 13px; font-size: 14px; white-space: nowrap; }
-.tabs { display: inline-flex; gap: 4px; padding: 4px; border-radius: 13px; }
-.tabs .b { padding: 0 14px; white-space: nowrap; }
+.tabs { position: relative; display: inline-flex; max-width: 100%; gap: 4px; padding: 4px; border-radius: 13px; overflow-x: auto; scrollbar-width: none; }
+.tabs .b { flex: none; padding: 0 14px; white-space: nowrap; }
 .lab { display: flex; flex-direction: column; gap: 6px; font-size: 13px; line-height: 16px; color: var(--t3); }
 .err { display: flex; align-items: center; gap: 10px; font-size: 14px; line-height: 20px; color: var(--rtxt); }
 textarea.in { height: auto; padding: 10px 12px; border: 0; resize: vertical; line-height: 20px; font-size: 12.5px; }

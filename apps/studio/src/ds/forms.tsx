@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type ReactNode, useId, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Icon, Mark, cx } from "./basics";
 import { MenuItem, type Place, Popover, below } from "./overlays";
 
@@ -129,8 +129,15 @@ export function Tick({ checked, onChange, label }: { checked: boolean; onChange:
 }
 
 export function Tabs<T extends string>(p: { label: string; items: { value: T; text: string }[]; value: T; onChange: (value: T) => void; compact?: boolean }) {
+	const row = useRef<HTMLElement>(null);
+	// On a phone the row may be wider than the page: the one in use is brought into view.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: it moves when the choice or the row does
+	useEffect(() => {
+		const on = row.current?.querySelector<HTMLElement>(".on");
+		if (row.current && on) row.current.scrollLeft = on.offsetLeft - (row.current.clientWidth - on.offsetWidth) / 2;
+	}, [p.value, p.items.length]);
 	return (
-		<nav aria-label={p.label} className="pan tabs">
+		<nav ref={row} aria-label={p.label} className="pan tabs">
 			{p.items.map((item) => (
 				<button
 					key={item.value}

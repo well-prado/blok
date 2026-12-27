@@ -10,7 +10,9 @@ import { RunsPage } from "./runs/RunsPage";
 import { RunDoor, TracePage } from "./runs/TracePage";
 import { readSearch } from "./runs/filters";
 import { AddressesPage } from "./settings/AddressesPage";
+import { KeysPage } from "./settings/KeysPage";
 import { LanguagesPage } from "./settings/LanguagesPage";
+import { RecordPage } from "./settings/RecordPage";
 import { SettingsPage, type SettingsSearch } from "./settings/SettingsPage";
 import { Broken, Nowhere } from "./shell/Page";
 import { Shell } from "./shell/Shell";
@@ -62,6 +64,8 @@ const settings = createRoute({
 });
 const addresses = createRoute({ getParentRoute: () => root, path: "/settings/addresses", component: AddressesPage });
 const languages = createRoute({ getParentRoute: () => root, path: "/settings/languages", component: LanguagesPage });
+const keys = createRoute({ getParentRoute: () => root, path: "/settings/keys", component: KeysPage });
+const record = createRoute({ getParentRoute: () => root, path: "/settings/record", component: RecordPage });
 
 const queues = createRoute({ getParentRoute: () => root, path: "/queues", component: QueuesPage });
 const streams = createRoute({ getParentRoute: () => root, path: "/streams", component: StreamsPage });
@@ -92,7 +96,7 @@ const workflow = createRoute({
 });
 
 export const router = createRouter({
-	routeTree: root.addChildren([home, map, runs, compare, run, trace, connections, queues, queue, streams, schedules, settings, addresses, languages, workflow]),
+	routeTree: root.addChildren([home, map, runs, compare, run, trace, connections, queues, queue, streams, schedules, settings, addresses, languages, keys, record, workflow]),
 	basepath: "/__blok/studio",
 	defaultErrorComponent: Broken,
 	defaultNotFoundComponent: Nowhere,
