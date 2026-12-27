@@ -123,6 +123,8 @@ Studio edits a published app through Git, shows and queries its tables, and draf
 
 - **The Studio inside a panel says when an app wrote no release yet (BLOK-637)**, instead of "Nenhum workflow ainda": the ticket is answered with
   `studio_not_published`, and the page asks to publish the app again.
+- **An own host of BLOK Cloud no longer restarts every app when the system updates libc6 (CLOUD-588).** systemd starts itself again at that moment, and
+  the agent took its silence for apps that had stopped. Now it asks again.
 - In Studio, choosing from a list inside the filters of the runs no longer closes the filters.
 - **A first walk through the Studio with two real apps.** Building: blocks are found by their name in Portuguese, the most used come first, and
   "e-mail" finds "email"; the start of a route asks for the app's access rule, without which it could not be saved; the body typed in "Rodar com"
