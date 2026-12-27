@@ -594,7 +594,7 @@ async fn run_pragma(conn: &mut AnyConnection, pragma: &'static str) -> Result<()
     }
 }
 
-fn is_sqlite_busy(err: &sqlx::Error) -> bool {
+pub(crate) fn is_sqlite_busy(err: &sqlx::Error) -> bool {
     err.as_database_error()
         .and_then(sqlx::error::DatabaseError::code)
         .is_some_and(|code| code == "5")

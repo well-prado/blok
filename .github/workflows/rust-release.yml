@@ -37,6 +37,14 @@ jobs:
             cargo cyclonedx --format json --target all --manifest-path "crates/$crate/Cargo.toml"
             cp "crates/$crate/$crate.cdx.json" "dist-sbom/$crate.cdx.json"
           done
+      # BLOK-524: the libraries of Studio's screens, with their notices; a license we do not accept
+      # stops the release.
+      - uses: oven-sh/setup-bun@v2
+      - name: Licenses of Studio's libraries
+        working-directory: apps/studio
+        run: |
+          bun install --frozen-lockfile
+          bun scripts/licenses.ts ../../dist-sbom/studio-licenses.txt
       - uses: actions/upload-artifact@v4
         with:
           name: sbom

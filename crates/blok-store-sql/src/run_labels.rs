@@ -7,11 +7,10 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use blok_domain::BlokError;
 use blok_engine::TraceRun;
-use sqlx::{AnyConnection, AssertSqlSafe, Connection, Row};
+use sqlx::{AnyConnection, AssertSqlSafe, Row};
 
-use crate::store::{map_sql_err, to_i64};
+use crate::store::to_i64;
 use crate::trace::placeholders;
 
 /// The row that holds a run's number. No workflow's tag has this name.
@@ -46,22 +45,9 @@ impl Labelled {
 /// A row of `blok_run_tags`: run, name, value, and when a run nothing else is kept of started.
 pub(crate) type TagRow<'a> = (&'a str, &'a str, &'a str, u64);
 
-/// Writes the tags of the runs, and a number for each that has none.
-pub(crate) async fn write(
-    conn: &mut AnyConnection,
-    postgres: bool,
-    runs: &[Labelled],
-) -> Result<(), BlokError> {
-    let fail = |e: sqlx::Error| map_sql_err("trace.labels", &e);
-    let mut tx = conn.begin().await.map_err(fail)?;
-    if postgres {
-        // As the traces: a crash may lose the last few ms of them.
-        sqlx::query("SET LOCAL synchronous_commit = off")
-            .execute(&mut *tx)
-            .await
-            .map_err(fail)?;
-    }
-    let numbers = numbers(&mut tx, runs).await.map_err(fail)?;
+/// Writes the tags of the runs, and a number for each that has none, in the caller's transaction.
+pub(crate) async fn write(conn: &mut AnyConnection, runs: &[Labelled]) -> Result<(), sqlx::Error> {
+    let numbers = numbers(&mut *conn, runs).await?;
     let mut rows: Vec<TagRow<'_>> = Vec::new();
     let mut tagged = HashSet::new();
     for run in runs {
@@ -77,8 +63,7 @@ pub(crate) async fn write(
             row(name, value);
         }
     }
-    insert(&mut tx, &rows).await.map_err(fail)?;
-    tx.commit().await.map_err(fail)
+    insert(conn, &rows).await
 }
 
 /// The number of each run that had none, in the order they started.

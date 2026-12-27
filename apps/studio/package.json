@@ -5,9 +5,9 @@
 	"type": "module",
 	"scripts": {
 		"dev": "vite",
-		"build": "tsc -b && vite build",
+		"build": "tsc -b && vite build && bun scripts/licenses.ts dist/licenses.txt",
 		"preview": "vite preview",
-		"test": "vitest run",
+		"test": "vitest run && bun test scripts",
 		"test:dev": "vitest"
 	},
 	"dependencies": {

@@ -11,8 +11,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Upgrade
+
+- `blokctl check` now fails on migrations `dev` and `serve` stop on (two with one number, a name without one, a file with no SQL), and on a node that imports
+  from `bun` in an app that runs JavaScript on Node.js. Each says what to change.
+
 ### Added
 
+- **The licenses of Studio's libraries (BLOK-524).** Building Studio writes `licenses.txt`, each library in its screens with its license and notice, and a
+  release has it as `studio-licenses.txt`. A library under a license we do not accept stops both.
 - **Files and keys of n8n's HTTP Request come over too (BLOK-495).** `blokctl import n8n` translates a file downloaded, sent as the body or in a form,
   a key that goes in the address and Custom Auth, with `http/request@1`. A form field given twice is sent twice.
 - **An AI agent as a step of a workflow (BLOK-419, ADR 0079).** `blokctl add block @blok/agent --db openai` (or one of eleven other providers). Its step
@@ -27,6 +34,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   app. `account_not_connected`, `account_needs_reconnect`, `account_refused` and `account_unavailable` now answer 503 with a sentence for the
   caller, or the status the trigger's `errors` gives them. The account's name and the command that connects it stay in the log. A step's
   `catch` may name these codes.
+- **A p95 between 250 ms and 5 s is no longer up to 50% too high (BLOK-526).** Runs were counted in ranges as wide as 1 to 2.5 s, and a percentile is spread
+  evenly inside its range: a p95 of 1.5 s read as 2.35 s. `/metrics` has five more bounds (350 and 750 ms, 1.5, 2 and 3.5 s), and so has the table
+  `blok_run_durations` (host migration 39, five columns that are parts of the ones there, so a query you have goes on working).
+- **A catalog node in TypeScript runs on Node.js (BLOK-529).** Its `import "../lib/client"`, with no extension, failed there with `ERR_MODULE_NOT_FOUND`
+  at the first call. The Node.js worker now finds the file as Bun does, and `blokctl node add` turns `runtime.bun` on for a node that imports from `bun`.
+- **`blokctl check` reports two migrations with one number (BLOK-538),** and what else in `migrations/` stops `dev` and `serve`.
+- **`blokctl dev` keeps the trace of every run while another process writes the same SQLite file (BLOK-533).** Runs lost their number and tags with "trace flush
+  failed: ... database is locked". The write now waits its turn, and is tried again when the wait is over.
 
 ## [3.0.0-beta.42] — 2026-12-26
 
