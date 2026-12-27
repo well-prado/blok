@@ -25,6 +25,7 @@ mod schedules;
 mod search;
 mod steps;
 pub mod streams;
+mod tables;
 mod test_case;
 mod tests;
 mod tries;
@@ -63,6 +64,7 @@ pub fn router() -> Router<StudioState> {
         .merge(plans::router())
         .merge(queues::router())
         .merge(streams::router())
+        .merge(tables::router())
         .merge(tests::router())
         .route("/__blok/api/v1/search", get(search::find))
         .route("/__blok/api/v1/schedules", get(schedules::list))
@@ -89,6 +91,7 @@ fn can(state: &StudioState, caller: Option<&Caller>) -> Value {
         "see": may(Permission::See),
         "operate": operate && state.journal.is_some(),
         "seeValues": values,
+        "seeTables": may(Permission::SeeTables) && state.tables.is_some(),
         "edit": edit && state.files.is_some(),
         // The rest of the project: its blocks, settings, panels and what is brought into it.
         "build": edit && here,

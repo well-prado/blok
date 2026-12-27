@@ -921,6 +921,8 @@ blokctl studio [OPTIONS]
 | Argument | Description |
 | --- | --- |
 | `--port <PORT>` | The port to start on (default: the first free one from 3000) |
+| `--db <DB>` | PostgreSQL or SQLite URL of the app it starts (defaults to `.blok/dev.sqlite`) |
+| `--workers` | The app it starts also runs queued jobs, crons and durable retries, as `dev --workers`. |
 | `--no-open` | Only print the link. |
 
 ## blokctl studio serve
@@ -959,7 +961,7 @@ blokctl studio keys add [OPTIONS] --name <NAME>
 | Argument | Description |
 | --- | --- |
 | `--name <NAME>` | Who uses it: what the record of actions says. Required. |
-| `--can <CAN>` | What it may do: `see`, `seeValues` (the data of the runs), `operate`, `edit`. Only a key with all four manages keys in Studio. Default: `see,seeValues,operate,edit`. |
+| `--can <CAN>` | What it may do: `see`, `seeValues` (the data of the runs), `operate`, `edit`, and `seeTables` (the rows of the app's tables), which no key has unless you name it. Only a key with the first four manages keys in Studio. Default: `see,seeValues,operate,edit`. |
 | `--expires <EXPIRES>` | How long it lasts, such as `30d` or `12h`, or `never`. Default: `90d`. |
 | `--db <DB>` | PostgreSQL or SQLite URL (defaults to `DATABASE_URL` env or `.blok/dev.sqlite`) |
 | `--json` |  |

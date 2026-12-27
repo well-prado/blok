@@ -50,8 +50,12 @@ export function left(ms: number): string {
 	return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+/** What the app puts in the place of a value it hides. */
+export const REDACTED = "[REDACTED]";
+
 /** A value in one line. */
 export function brief(value: unknown): string {
+	if (value === REDACTED) return "escondido";
 	if (typeof value === "string") return value;
 	if (typeof value === "number") return NUMBER.format(value);
 	if (value == null) return "vazio";

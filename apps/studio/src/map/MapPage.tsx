@@ -17,6 +17,9 @@ import { arrange, ties } from "./arrange";
 const SCALE = 1.6;
 /** A longer workflow is drawn smaller, not cut. */
 const WIDEST = 620;
+/** With this many workflows the longest ones leave room for more columns. */
+const MANY = 60;
+const NARROW = 260;
 const TOP = 76;
 const SIDE = 48;
 const NONE: RunRow[] = [];
@@ -47,7 +50,7 @@ export function drawAll(workflows: WorkflowInfo[], known: Map<string, Known>, ru
 				info.id,
 				{
 					...drawn,
-					scale: Math.min(SCALE, WIDEST / silhouetteWidth(drawn.shape)),
+					scale: Math.min(SCALE, (workflows.length > MANY ? NARROW : WIDEST) / silhouetteWidth(drawn.shape)),
 					passed: !shown && last && last.startedAtMs > since ? last.id : undefined,
 					news: held ? "presa" : bad ? "falhou" : undefined,
 				},

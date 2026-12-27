@@ -125,7 +125,7 @@ async fn a_key_of_the_terminal_opens_studio_until_it_is_cancelled() {
     assert!(!keys(root, &["rm", id]).0);
     let (made, why) = keys(root, &["add", "--name", "Bia", "--can", "everything"]);
     assert!(
-        !made && why.contains("see, seeValues, operate, edit"),
+        !made && why.contains("see, seeValues, operate, edit, seeTables"),
         "{why}"
     );
 }

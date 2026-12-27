@@ -35,6 +35,7 @@ use blok_domain::{
     Lines, NodeContract, Problem, ProjectRuntimeConfig, Workflow, WorkflowShape, pointer_in_file,
 };
 use blok_engine::studio_access::StudioAccess;
+use blok_engine::table_look::TableLook;
 use blok_engine::{
     Clock, DispatchStore, Engine, HostBinaryProbe, RunJournal, RuntimeManager, StudioMetadataStore,
     TraceStore,
@@ -114,6 +115,8 @@ pub struct StudioState {
     pub journal: Option<Arc<dyn RunJournal>>,
     /// The app's queues (`/__blok/api/queues*`); none answers 501.
     pub dispatch_store: Option<Arc<dyn DispatchStore>>,
+    /// The app's own tables (`/__blok/api/v1/tables*`); none answers 409.
+    pub tables: Option<Arc<dyn TableLook>>,
     /// The app's streams (`/__blok/api/v1/streams*`); none answers 501.
     pub streams: Option<v1::streams::Streams>,
     pub runtime_manager: Arc<RuntimeManager>,

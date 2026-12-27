@@ -488,7 +488,8 @@ impl ServerParts {
                 .studio_screens(super::studio::screens(self.studio_dir.as_deref()))
                 .studio_access(Arc::clone(&self.stores.sql) as _)
                 .dashboards_dir(self.project_dir.join("dashboards"))
-                .shelf(Arc::clone(&self.shelf) as _);
+                .shelf(Arc::clone(&self.shelf) as _)
+                .tables(Arc::clone(&self.stores.sql) as _);
         }
         if let Some(files) = &self.files {
             builder = builder.files(Arc::clone(files) as _);

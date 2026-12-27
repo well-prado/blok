@@ -52,11 +52,12 @@ impl Caller {
         }
     }
 
-    /// Today's reach of the old scope: everything but the keys, which would outlive the token.
+    /// Today's reach of the old scope: everything but the keys, which would outlive the token, and
+    /// the rows of the app's tables, which only a key that says so opens.
     fn of_token(principal: &Principal) -> Self {
         Self {
             who: principal.subject.clone(),
-            can: Permission::ALL.to_vec(),
+            can: Permission::KEEPER.to_vec(),
             key: None,
             until_ms: None,
         }
@@ -66,10 +67,10 @@ impl Caller {
         self.can.contains(&permission)
     }
 
-    /// Whether it may manage keys: a key that can do everything, so nobody makes one that can do
-    /// more than their own.
+    /// Whether it may manage keys. The one thing it may lack, to see the tables, it cannot give
+    /// either, so nobody makes a key that can do more than their own.
     pub(crate) fn keeps_keys(&self) -> bool {
-        self.key.is_some() && Permission::ALL.iter().all(|p| self.may(*p))
+        self.key.is_some() && Permission::KEEPER.iter().all(|p| self.may(*p))
     }
 
     fn meets(&self, need: Need) -> bool {
@@ -168,24 +169,12 @@ async fn recorded(
     req: Request,
     next: Next,
 ) -> Response {
-    let Some(access) = &state.access else {
-        return next.run(req).await;
+    let target = req.uri().path().to_owned();
+    let act = match written(state, caller, rule, target).await {
+        Ok(Some(act)) => act,
+        Ok(None) => return next.run(req).await,
+        Err(refused) => return refused,
     };
-    let act = StudioAct {
-        id: match random_hex() {
-            Ok(id) => id,
-            Err(err) => return unknown(&Unknown::Failed(err)),
-        },
-        at_ms: state.clock.now_ms(),
-        who: caller.who.clone(),
-        key_id: caller.key.as_ref().map(|key| key.id.clone()),
-        action: format!("{} {}", rule.method, rule.path),
-        target: req.uri().path().to_owned(),
-        status: None,
-    };
-    if let Err(err) = access.begin_act(&act).await {
-        return unknown(&Unknown::Failed(err));
-    }
     let (answer, ended) = match (&state.apart, rule.in_app) {
         (Some(apart), Some(again)) => apart.ask_the_app(&act, again, req).await,
         _ => (next.run(req).await, true),
@@ -193,12 +182,66 @@ async fn recorded(
     if !ended {
         return answer;
     }
+    ended_with(state, &act, answer.status()).await;
+    answer
+}
+
+/// Writes down what `caller` is about to do. `None` where nothing is recorded: under `dev`.
+async fn written(
+    state: &StudioState,
+    caller: &Caller,
+    rule: &Rule,
+    target: String,
+) -> Result<Option<StudioAct>, Response> {
+    let Some(access) = &state.access else {
+        return Ok(None);
+    };
+    let failed = |err| unknown(&Unknown::Failed(err));
+    let act = StudioAct {
+        id: random_hex().map_err(failed)?,
+        at_ms: state.clock.now_ms(),
+        who: caller.who.clone(),
+        key_id: caller.key.as_ref().map(|key| key.id.clone()),
+        action: format!("{} {}", rule.method, rule.path),
+        target,
+        status: None,
+    };
+    access.begin_act(&act).await.map_err(failed)?;
+    Ok(Some(act))
+}
+
+async fn ended_with(state: &StudioState, act: &StudioAct, status: StatusCode) {
+    let Some(access) = &state.access else {
+        return;
+    };
     // Without it the record says that nobody knows how it ended, which is so.
-    if let Err(err) = access.end_act(&act.id, answer.status().as_u16()).await {
+    if let Err(err) = access.end_act(&act.id, status.as_u16()).await {
         eprintln!(
             "[blok-studio] an action's answer was not recorded: {}",
             err.message
         );
+    }
+}
+
+/// Does `work`, which its route records by itself because the record says more than the path:
+/// what it looked for. It is written down before, as [`recorded`] does.
+pub(crate) async fn recorded_as(
+    state: &StudioState,
+    caller: Option<&Caller>,
+    (method, path): (&str, &str),
+    target: String,
+    work: impl Future<Output = Response>,
+) -> Response {
+    let (Some(caller), Some(rule)) = (caller, rule(method, path)) else {
+        return work.await;
+    };
+    let act = match written(state, caller, rule, target).await {
+        Ok(act) => act,
+        Err(refused) => return refused,
+    };
+    let answer = work.await;
+    if let Some(act) = &act {
+        ended_with(state, act, answer.status()).await;
     }
     answer
 }

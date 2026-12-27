@@ -49,6 +49,7 @@ mod shape;
 mod store;
 mod studio_access;
 mod studio_asks;
+mod table_look;
 mod trace;
 mod wake;
 mod wake_send;
