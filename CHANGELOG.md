@@ -50,7 +50,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   while the database slept runs at once.
 - **A stream source that polls lets its app sleep (BLOK-472).** It returns `nextAt`, and the host counts that time in the wake it asks of the platform (`BLOK_WAKE_URL`). Host migration 35.
 - **A workflow without a trigger declares its `input` (BLOK-419),** checked where it is called, and `workflow/describe@1` answers what workflows take.
-
 - **A pull request from an agent's draft (BLOK-481).** `blokctl mcp pr <draft>` commits a proposed draft on top of the main branch of `origin`, pushes it as
   `blok/<draft>` and opens the pull request with the agent's title, description and notes. Your folder and your branch stay as they are.
 - **`choose` shows only the items that fit (BLOK-523).** `"only": { "product": "harvest" }` in a connected account's `choose` leaves out the others.
