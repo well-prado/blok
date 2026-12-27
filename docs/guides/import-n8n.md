@@ -97,11 +97,11 @@ The first line says how much was translated: `92% translated: 23 of 25 nodes, 4 
 | Loop Over Items | An `each` over the batches, which runs the inside of the loop as a workflow of its own. |
 | Wait | A short one holds the step; a long one is a `wait`, which survives a restart. |
 | Code | A handler with the same JavaScript, marked for review. |
-| HTTP Request | `http/request@1`. |
+| HTTP Request | [`http/request@1`](outside-services.md), with the files it downloads or sends. A key in the address goes in the connection, as `queryAuth`. |
 | Slack, Telegram, WhatsApp, Gmail, Google Sheets, Drive, Docs and Calendar, Notion, Airtable, HubSpot, GitHub, Supabase, Discord, X, LinkedIn, Todoist, Twilio, Redis, WordPress, RSS, e-mail | The catalog's Node, between a step that prepares its input and one that reads its answer. |
 | Basic LLM Chain, Information Extractor, a plain Agent, OpenAI, Gemini, Anthropic | The connector's chat Node, with a JSON schema when the answer has a shape. |
 
-These are always in **Missing**: loops drawn with arrows, agents with tools or memory, files sent or received by HTTP Request, Python code, data tables,
+These are always in **Missing**: loops drawn with arrows, agents with tools or memory, Python code, data tables,
 SQL databases, multi-page forms, and "send and wait for an answer", for which [`@blok/approvals`](approvals.md) is the ready block.
 
 ## Before you publish
