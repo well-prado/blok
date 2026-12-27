@@ -74,7 +74,7 @@ fn json_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
         if path.is_dir() {
             json_files(&path, out);
         } else if path.extension().is_some_and(|e| e == "json")
-            && !path.to_string_lossy().ends_with(".test.json")
+            && !crate::project::is_workflow_test_file(&path)
         {
             out.push(path);
         }

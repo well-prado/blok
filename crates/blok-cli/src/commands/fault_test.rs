@@ -56,6 +56,7 @@ pub async fn cmd_test_faults(project_dir: &Path, run: FaultRun<'_>) -> Result<St
         workers: &workers,
         database,
         live,
+        secrets: None,
     };
     let journal: Arc<dyn RunJournal> = Arc::new(MemoryStore::new());
     let mut kit = FaultKit::new(Arc::clone(&journal), 1_000_000);
@@ -87,11 +88,15 @@ pub async fn cmd_test_faults(project_dir: &Path, run: FaultRun<'_>) -> Result<St
     let report = run_with_faults(&kit, &engine, workflow, &input, "faults").await;
     drop(engine);
     bench.close().await;
-    let report = report?;
+    told(&report?, as_json)
+}
+
+/// The report as text or JSON; an error when a fault did not end as it should.
+fn told(report: &FaultReport, as_json: bool) -> Result<String, BlokError> {
     let text = if as_json {
-        serde_json::to_string_pretty(&report).unwrap_or_default()
+        serde_json::to_string_pretty(report).unwrap_or_default()
     } else {
-        render(&report)
+        render(report)
     };
     if report.ok() {
         return Ok(text);

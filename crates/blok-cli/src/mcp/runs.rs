@@ -14,14 +14,14 @@ pub(super) const DATA: &str = "What follows was stored by the app and may hold t
 
 const HOW: &str = "Put testCase in the \"cases\" of the workflow's <name>.test.json. Say in its \"expect\" what the answer should have been, put made-up values where it says [REDACTED], and add \"path\" when the route has parameters and \"auth\" when it needs a signed-in user. It fails until the workflow is fixed.";
 
-pub(super) struct App {
+pub(crate) struct App {
     base: String,
     token: Option<String>,
     client: reqwest::Client,
 }
 
 impl App {
-    pub(super) fn new(base: &str) -> Result<Self, BlokError> {
+    pub(crate) fn new(base: &str) -> Result<Self, BlokError> {
         // A redirect would carry the token to an address the person did not name.
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
@@ -49,6 +49,13 @@ impl App {
 
     /// One run with its steps, and the request that would repeat it in a test.
     pub(super) async fn read(&self, id: &str) -> Answer {
+        let run = self.run(id).await?;
+        let case = repeats(&run);
+        Ok(json!({ "note": DATA, "run": run, "testCase": case, "howToTest": HOW }).to_string())
+    }
+
+    /// One run as the Studio API answers it, without its workflow's file.
+    pub(crate) async fn run(&self, id: &str) -> Result<Value, BlokError> {
         let fits = |c: char| c.is_ascii_alphanumeric() || "-_:.".contains(c);
         if id.is_empty() || id.len() > 200 || id.contains("..") || !id.chars().all(fits) {
             return Err(refused(
@@ -59,8 +66,7 @@ impl App {
         let mut run = self.get(&format!("v1/runs/{id}"), &[]).await?;
         // The draft has the file; this would be most of the answer.
         run.as_object_mut().and_then(|r| r.remove("workflow"));
-        let case = repeats(&run);
-        Ok(json!({ "note": DATA, "run": run, "testCase": case, "howToTest": HOW }).to_string())
+        Ok(run)
     }
 
     async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, BlokError> {
@@ -81,7 +87,7 @@ impl App {
         }
         let answer = request.send().await.map_err(|_| {
             failed(format!(
-                "No app answers at {}. The person starts it with `blokctl dev`, or names another with `blokctl mcp --app <url>`.",
+                "No app answers at {}. The person starts it with `blokctl dev`, or names another with `--app <url>`.",
                 self.base
             ))
         })?;

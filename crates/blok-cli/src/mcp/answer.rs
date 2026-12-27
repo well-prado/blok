@@ -63,6 +63,7 @@ pub(super) async fn from_stdin(project_dir: &Path) -> Answer {
         workers: &workers,
         database: None,
         live: crate::commands::live_report::Live::default(),
+        secrets: None,
     };
     let said = answer_once(&site, &ask.workflow, &file, &request).await?;
     Ok(format!("{said}\n"))

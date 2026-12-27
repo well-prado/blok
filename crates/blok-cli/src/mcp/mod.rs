@@ -17,7 +17,7 @@ use crate::McpAction;
 mod answer;
 pub(crate) mod child;
 mod guide;
-mod runs;
+pub(crate) mod runs;
 mod server;
 mod tools;
 
