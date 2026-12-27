@@ -513,3 +513,12 @@ button.fault-cell:hover { background: var(--mb); }
 .held:hover { background: none; }
 .held > span:nth-child(2) { flex: 1; font-size: 13px; }
 .held > span:last-child { max-width: 56%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); gap: 18px; }
+.map-card { display: flex; flex-direction: column; gap: 18px; padding: 20px 22px 22px; border-radius: 22px; min-height: 176px; box-sizing: border-box; min-width: 0; }
+.map-card > span:first-child { display: flex; align-items: center; gap: 10px; }
+.map-card b { flex: 1; font-size: 18px; line-height: 24px; font-weight: 500; }
+.map-some { display: flex; flex-wrap: wrap; gap: 14px 22px; max-height: 98px; overflow: hidden; }
+.map-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); gap: 14px 18px; }
+.map-one { display: flex; align-items: center; gap: 18px; height: 76px; padding: 0 20px; border-radius: 16px; min-width: 0; }
+.map-one > .cut { flex: 1; font-size: 15px; font-weight: 500; }
+.map-one > svg, .map-one > .cut + * { flex: none; }
