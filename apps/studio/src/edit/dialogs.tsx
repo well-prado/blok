@@ -2,7 +2,7 @@ import type { Definition } from "@/api/types";
 import { Button, Code, Dialog, Mark, Mono, type Tone } from "@/ds";
 import type { Conflict } from "./useDraft";
 import { readText, textOf } from "./useDraft";
-import type { Problem } from "./api";
+import type { Problem, QueryEdits } from "./api";
 import { type Difference, differences } from "./change";
 import { diff } from "./lines";
 import { say } from "./words";
@@ -27,7 +27,7 @@ function Line({ color, name, children, tone = "t3" }: { color: Tone; name: strin
 }
 
 /** What goes to the file, block by block, before it goes. */
-export function SaveDialog(p: { name: string; saved: Definition | null; now: Definition; busy: boolean; onSave: () => void; onClose: () => void }) {
+export function SaveDialog(p: { name: string; saved: Definition | null; now: Definition; queries: QueryEdits; busy: boolean; onSave: () => void; onClose: () => void }) {
 	const list = p.saved ? differences(p.saved, p.now) : [];
 	const short = (text = "") => (text.length > 24 ? `${text.slice(0, 23)}…` : text);
 	return (
@@ -51,7 +51,12 @@ export function SaveDialog(p: { name: string; saved: Definition | null; now: Def
 				</Line>
 			))}
 			{list.length > MOST && <Line color="t3" name={`mais ${list.length - MOST}`}>{""}</Line>}
-			{p.saved && !list.length && <Line color="data" name="A ordem dos blocos">mudou</Line>}
+			{Object.entries(p.queries).map(([name, one]) => (
+				<Line key={name} color={one.base === null ? "green" : "data"} name={name}>
+					{one.base === null ? "consulta nova" : "consulta mudou"}
+				</Line>
+			))}
+			{p.saved && !list.length && !Object.keys(p.queries).length && <Line color="data" name="A ordem dos blocos">mudou</Line>}
 		</Dialog>
 	);
 }
@@ -79,12 +84,13 @@ export function BlockedDialog(p: { problems: Problem[]; onSee: () => void; onClo
 	);
 }
 
-export function ConflictDialog({ conflict, mine, onTake }: { conflict: Conflict; mine: Definition; onTake: (whose: "mine" | "theirs") => void }) {
+export function ConflictDialog({ conflict, mine, queries, onTake }: { conflict: Conflict; mine: Definition; queries: QueryEdits; onTake: (whose: "mine" | "theirs") => void }) {
 	const theirs = readText(conflict.why === "draft" ? (conflict.theirs.draft?.text ?? conflict.theirs.text) : conflict.theirs.text);
-	const lines = theirs ? diff(textOf(theirs), textOf(mine)) : [];
+	const { query } = conflict;
+	const lines = query ? diff(query.text ?? "", queries[query.name]?.text ?? "") : theirs ? diff(textOf(theirs), textOf(mine)) : [];
 	return (
 		<Dialog
-			title={conflict.why === "draft" ? "Outra janela mudou isto" : theirs ? "O arquivo mudou fora daqui" : "O arquivo saiu do projeto"}
+			title={query ? `A consulta ${query.name} mudou fora daqui` : conflict.why === "draft" ? "Outra janela mudou isto" : theirs ? "O arquivo mudou fora daqui" : "O arquivo saiu do projeto"}
 			width={600}
 			onClose={() => onTake("mine")}
 			onSubmit={() => onTake("theirs")}

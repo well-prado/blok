@@ -1,10 +1,9 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useMemo } from "react";
 import { queries, useCan } from "@/api/hooks";
-import { useKnown } from "@/api/known";
 import { type TestKind, nodeQueries, useNodeTests } from "@/api/nodes";
-import type { Checked, EntryView, NodeDetail } from "@/api/types";
+import type { Checked, NodeDetail } from "@/api/types";
 import { iconFor } from "@/canvas/graph";
 import { shapeOf } from "@/canvas/silhouette";
 import { Button, KeyValue, Mark, Mono, Panel, Silhouette, Skeleton, Status, Tile } from "@/ds";
@@ -197,7 +196,7 @@ function Facts({ node }: { node: NodeDetail }) {
 			<KeyValue label="Efeito">
 				<Mono>{node.effects.length ? [...new Set(node.effects.map(effectWord))].join(", ") : "nenhum"}</Mono>
 			</KeyValue>
-			{node.leavesAChange && node.usedBy.length > 0 && <Undo node={node} />}
+			{node.leavesAChange && node.usedBy.length > 0 && <Undo uses={node.usedBy} />}
 			{(contract.retryable?.length ?? 0) > 0 && (
 				<KeyValue label="Se falhar">
 					<Mono>{contract.retries === 0 ? "não tenta de novo" : `até ${count((contract.retries ?? TRIES - 1) + 1)} tentativas`}</Mono>
@@ -226,19 +225,9 @@ function Facts({ node }: { node: NodeDetail }) {
 	);
 }
 
-function undosOf(entries: EntryView[], at: Set<string>): string[] {
-	return entries.flatMap((entry) => [
-		...(at.has(entry.at) ? (entry.undo ?? []).map((undo) => undo.node ?? undo.kind) : []),
-		...undosOf([...(entry.entries ?? []), ...(entry.branches ?? []).flatMap((branch) => branch.entries)], at),
-	]);
-}
-
 /** What the workflows that call it do to take it back. */
-function Undo({ node }: { node: NodeDetail }) {
-	const ids = [...new Set(node.usedBy.map((use) => use.workflow))];
-	const details = useQueries({ queries: ids.map((id) => ({ ...queries.workflow(id), staleTime: 60_000 })), combine: (all) => all.map((one) => one.data) });
-	if (details.some((one) => !one)) return null;
-	const undos = new Set(details.flatMap((one) => (one ? undosOf(one.entries, new Set(node.usedBy.filter((use) => use.workflow === one.workflow.id).map((use) => use.at))) : [])));
+function Undo({ uses }: { uses: NodeDetail["usedBy"] }) {
+	const undos = new Set(uses.flatMap((use) => use.undo ?? []));
 	return (
 		<KeyValue label="Para desfazer">
 			<Mono>{undos.size ? [...undos].join(", ") : "nada"}</Mono>
@@ -247,7 +236,8 @@ function Undo({ node }: { node: NodeDetail }) {
 }
 
 function UsedBy({ uses }: { uses: NodeDetail["usedBy"] }) {
-	const known = useKnown(useMemo(() => uses.map((use) => use.workflow), [uses]));
+	const all = useQuery(queries.workflows()).data;
+	const known = useMemo(() => new Map(all?.map((one) => [one.id, one])), [all]);
 	const once = [...new Map(uses.map((use) => [use.workflow, use])).values()];
 	return (
 		<Panel title="Usado em">
@@ -258,7 +248,7 @@ function UsedBy({ uses }: { uses: NodeDetail["usedBy"] }) {
 						<span className="cut" title={use.workflow}>
 							{split(use.workflow).name}
 						</span>
-						<span style={{ display: "flex" }}>{workflow && <Silhouette shape={shapeOf(workflow.info, workflow.entries)} />}</span>
+						<span style={{ display: "flex" }}>{workflow && <Silhouette shape={shapeOf(workflow, undefined)} />}</span>
 					</Link>
 				);
 			})}

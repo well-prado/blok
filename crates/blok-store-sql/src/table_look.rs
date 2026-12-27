@@ -7,9 +7,10 @@ use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory};
 use blok_engine::table_look::{
     AppTable, CODE_TABLE_BAD_VALUE, CODE_TABLE_TOO_SLOW, ColumnKind, FilterOp, JSON_MOST, NameOf,
-    TableColumn, TableFilter, TableLook, TablePage, TableRow,
+    SqlRefused, SqlWrong, TableColumn, TableFilter, TableLook, TablePage, TableRow,
 };
 use blok_engine::{freeze, rest};
+use sqlx::postgres::{PgDatabaseError, PgErrorPosition};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{AnyConnection, AssertSqlSafe, ColumnIndex, Connection, Decode, Row, Type};
 
@@ -90,6 +91,150 @@ impl TableLook for SqlStore {
         let count = rows.into_iter().flatten().next().flatten();
         Ok(count.and_then(|n| n.parse().ok()).unwrap_or(0))
     }
+
+    async fn refuses(&self, sql: &str) -> Result<Option<SqlRefused>, BlokError> {
+        freeze().open().await;
+        rest().used();
+        let said = if let Some(pool) = &self.read_pool {
+            let conn = pool.acquire().await;
+            let mut conn = conn.map_err(|e| map_sql_err("acquire", &e))?;
+            prepared(&mut conn, sql).await
+        } else {
+            let Db::Sqlite(shared) = &self.db else {
+                return Ok(None);
+            };
+            let file = file_of(&mut *shared.lock().await).await?;
+            // In memory there is no second connection that cannot write.
+            if file.is_empty() {
+                return Ok(None);
+            }
+            explained(&file, sql).await
+        };
+        match said {
+            Ok(()) => Ok(None),
+            Err(err) if err.as_database_error().is_some() => Ok(refused(&err, sql)),
+            Err(err) => Err(look_err(&err)),
+        }
+    }
+}
+
+/// What comes before the statement when Postgres is asked to prepare it.
+const PREPARE: &str = "PREPARE blok_look AS ";
+
+/// Has Postgres read a statement without running it.
+async fn prepared(conn: &mut AnyConnection, sql: &str) -> Result<(), sqlx::Error> {
+    let mut tx = conn.begin().await?;
+    let limits = format!(
+        "SELECT set_config('transaction_read_only', 'on', true),
+            set_config('statement_timeout', '{}', true)",
+        CATALOG.as_millis()
+    );
+    let prepare = format!("{PREPARE}{sql}");
+    for one in [limits.as_str(), &prepare, "DEALLOCATE blok_look"] {
+        let one = sqlx::query(AssertSqlSafe(one.to_owned())).persistent(false);
+        one.execute(&mut *tx).await?;
+    }
+    tx.rollback().await
+}
+
+/// The same for SQLite, on a connection that opens the file for reading.
+async fn explained(file: &str, sql: &str) -> Result<(), sqlx::Error> {
+    let options = SqliteConnectOptions::new()
+        .filename(file)
+        .read_only(true)
+        .busy_timeout(CATALOG);
+    let mut conn = SqliteConnection::connect_with(&options).await?;
+    let explain = sqlx::query(AssertSqlSafe(format!("EXPLAIN {sql}")));
+    let said = explain.fetch_all(&mut conn).await.map(|_| ());
+    conn.close().await.ok();
+    said
+}
+
+fn refused(err: &sqlx::Error, sql: &str) -> Option<SqlRefused> {
+    let database = err.as_database_error()?;
+    let message = database.message().to_owned();
+    if let Some(own) = database.try_downcast_ref::<PgDatabaseError>() {
+        let kind = match own.code() {
+            // It cannot tell a parameter's type from the text alone; the value says it.
+            "42P18" => return None,
+            "42703" => SqlWrong::Column,
+            "42P01" => SqlWrong::Table,
+            "42601" => SqlWrong::Syntax,
+            _ => SqlWrong::Other,
+        };
+        let at = match own.position() {
+            Some(PgErrorPosition::Original(at)) => at.checked_sub(PREPARE.len() + 1),
+            _ => None,
+        };
+        let name = at.and_then(|at| word_at(sql, at));
+        return Some(SqlRefused {
+            kind,
+            name,
+            at,
+            message,
+        });
+    }
+    let after = |start: &str| {
+        let rest = &message[message.find(start)? + start.len()..];
+        let word = rest.split([' ', '"']).next()?;
+        // `c.email` is about the column.
+        let word = word.rsplit('.').next()?;
+        (!word.is_empty()).then(|| word.to_owned())
+    };
+    let known = [
+        ("no such column: ", SqlWrong::Column),
+        ("has no column named ", SqlWrong::Column),
+        ("no such table: ", SqlWrong::Table),
+        ("near \"", SqlWrong::Syntax),
+    ];
+    let found = known
+        .iter()
+        .find_map(|(start, kind)| Some((*kind, after(start)?)));
+    let incomplete = message.contains("incomplete input");
+    let (kind, name) = match found {
+        Some((kind, name)) => (kind, Some(name)),
+        None if incomplete => (SqlWrong::Syntax, None),
+        None => (SqlWrong::Other, None),
+    };
+    let at = match &name {
+        Some(name) => place_of(sql, name),
+        None if incomplete => Some(sql.trim_end().chars().count()),
+        None => None,
+    };
+    Some(SqlRefused {
+        kind,
+        name,
+        at,
+        message,
+    })
+}
+
+const fn in_name(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii()
+}
+
+/// The last part of the name that starts at `at`: `email` of `c.email`.
+fn word_at(sql: &str, at: usize) -> Option<String> {
+    let rest = sql.chars().skip(at);
+    let word: String = rest
+        .take_while(|c| in_name(*c) || matches!(c, '.' | '"'))
+        .collect();
+    let word = word.rsplit('.').next()?.trim_matches('"');
+    (!word.is_empty()).then(|| word.to_owned())
+}
+
+/// Where `word` first stands by itself, letter case aside.
+fn place_of(sql: &str, word: &str) -> Option<usize> {
+    let lower = |c: char| c.to_ascii_lowercase();
+    let text: Vec<char> = sql.chars().map(lower).collect();
+    let word: Vec<char> = word.chars().map(lower).collect();
+    let named = word.iter().all(|c| in_name(*c));
+    let apart = |at: Option<&char>| !named || at.is_none_or(|c| !in_name(*c));
+    (0..text.len()).find(|&at| {
+        text[at..].starts_with(&word)
+            && apart(at.checked_sub(1).and_then(|before| text.get(before)))
+            && apart(text.get(at + word.len()))
+    })
 }
 
 impl SqlStore {

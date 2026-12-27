@@ -2,17 +2,19 @@
 //! writes it (BLOK-443). Nothing is written, and the app that runs is not built again: only the
 //! draft and the workflows that call it are checked, on the nodes the app has.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use blok_domain::{BlokError, ErrorCategory, Problem, Workflow};
+use blok_engine::Engine;
 use blok_engine::releases::once_read;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::links::each_step;
 use crate::studio_api::shelf::Draft;
 use crate::studio_api::{StudioState, WorkflowSources};
 
@@ -23,6 +25,23 @@ pub(super) struct Ask {
     file: String,
     /// What the file would hold.
     text: String,
+    /// Queries that are written with it and not saved yet: the text of each, by its name.
+    #[serde(default)]
+    queries: Queries,
+}
+
+/// The text of queries, by name (`orders/one` for `queries/orders/one.sql`).
+pub(super) type Queries = BTreeMap<String, String>;
+
+/// The app's engine, with the queries that are not saved yet in it.
+pub(super) fn with_queries(
+    state: &StudioState,
+    queries: &Queries,
+) -> Result<Arc<Engine>, Vec<Problem>> {
+    if queries.is_empty() {
+        return Ok(Arc::clone(&state.engine));
+    }
+    state.engine.with_queries(queries).map(Arc::new)
 }
 
 pub(super) async fn draft(
@@ -55,7 +74,22 @@ pub(super) fn text(state: &StudioState, file: &str, text: &str) -> Value {
 }
 
 fn check(state: &StudioState, ask: &Ask) -> Value {
-    let (id, problems) = look(state, &ask.file, &ask.text);
+    let known = known(state);
+    let shelf = state.shelf.as_ref();
+    let read = shelf.map(|shelf| shelf.draft(&ask.file, &ask.text, &known));
+    let (id, problems) = match read {
+        Some(Ok(draft)) => {
+            let mut queries = saved_queries(state);
+            queries.extend(ask.queries.clone());
+            let problems = match with_queries(state, &queries) {
+                Ok(engine) => of_draft(state, &engine, &draft, &ask.queries),
+                Err(problems) => problems,
+            };
+            (Some(draft.id), problems)
+        }
+        Some(Err(err)) => (None, vec![unreadable(&ask.file, &err)]),
+        None => (None, Vec::new()),
+    };
     let ok = problems.iter().all(|p| !p.is_error());
     json!({ "ok": ok, "workflow": id, "problems": problems })
 }
@@ -64,8 +98,13 @@ fn check(state: &StudioState, ask: &Ask) -> Value {
 const TOGETHER_MOST: usize = 48 * 1024 * 1024;
 
 /// The problems of all of `files` together, each with what it would hold, or nothing when it goes:
-/// one of them may call another that the app does not have yet.
-pub(super) fn problems(mut state: StudioState, files: &[(String, Option<String>)]) -> Vec<Problem> {
+/// one of them may call another that the app does not have yet. `queries` are the names of those
+/// that changed with them.
+pub(super) fn problems(
+    mut state: StudioState,
+    files: &[(String, Option<String>)],
+    queries: &[String],
+) -> Vec<Problem> {
     let Some(shelf) = state.shelf.clone() else {
         return Vec::new();
     };
@@ -75,6 +114,10 @@ pub(super) fn problems(mut state: StudioState, files: &[(String, Option<String>)
         let why = "The workflows that changed are too large to check together.";
         return vec![Problem::new("too-many-changes", hint, why.to_owned())];
     }
+    let engine = match with_queries(&state, &saved_queries(&state)) {
+        Ok(engine) => engine,
+        Err(problems) => return problems,
+    };
     let mut sources = (*state.workflow_sources).clone();
     let mut workflows = state.workflows.to_vec();
     let theirs = |id: &String, sources: &WorkflowSources| {
@@ -105,6 +148,9 @@ pub(super) fn problems(mut state: StudioState, files: &[(String, Option<String>)
     let mut changed: BTreeSet<String> = drafts.iter().map(|draft| draft.id.clone()).collect();
     let gone = state.workflows.iter().map(|(id, _)| id);
     changed.extend(gone.filter(|id| !sources.contains_key(*id)).cloned());
+    changed.extend(who_runs(&workflows, |name| {
+        queries.iter().any(|q| q == name)
+    }));
     state.workflow_sources = Arc::new(sources);
     let edited = Edited {
         workflows,
@@ -113,21 +159,22 @@ pub(super) fn problems(mut state: StudioState, files: &[(String, Option<String>)
     };
     found.extend(of_edited(
         &state,
+        &engine,
         &drafts.iter().collect::<Vec<_>>(),
         &edited,
     ));
     found
 }
 
-/// The id a draft would have, and its problems.
-fn look(state: &StudioState, file: &str, text: &str) -> (Option<String>, Vec<Problem>) {
-    let known = known(state);
-    let shelf = state.shelf.as_ref();
-    match shelf.map(|shelf| shelf.draft(file, text, &known)) {
-        Some(Ok(draft)) => (Some(draft.id.clone()), of_draft(state, &draft)),
-        Some(Err(err)) => (None, vec![unreadable(file, &err)]),
-        None => (None, Vec::new()),
-    }
+/// The queries as they are where a save goes: the app that runs may not have them yet.
+fn saved_queries(state: &StudioState) -> Queries {
+    let saved = state.files.as_ref().map(|files| files.queries());
+    // Where they cannot be read, neither can the draft, which says so.
+    let saved = saved.and_then(Result::ok).flatten().unwrap_or_default();
+    saved
+        .into_iter()
+        .map(|(name, one)| (name, one.text))
+        .collect()
 }
 
 /// The ids a draft may name.
@@ -156,7 +203,22 @@ pub(super) struct Edited {
     taken: bool,
 }
 
-pub(super) fn edited(state: &StudioState, draft: &Draft) -> Edited {
+/// The workflows with a step that runs one of these queries.
+fn who_runs(workflows: &[(String, Workflow)], these: impl Fn(&str) -> bool) -> Vec<String> {
+    let runs = |workflow: &Workflow| {
+        let mut found = false;
+        each_step(&workflow.steps, "/steps", &mut |step, _| {
+            let mut inputs = step.inputs.iter();
+            found |=
+                inputs.any(|(name, value)| name == "query" && value.as_str().is_some_and(&these));
+        });
+        found
+    };
+    let found = workflows.iter().filter(|(_, workflow)| runs(workflow));
+    found.map(|(id, _)| id.clone()).collect()
+}
+
+pub(super) fn edited(state: &StudioState, draft: &Draft, queries: &Queries) -> Edited {
     // The id is made from the file and the version: an edit of the version leaves the old one.
     let was = state.workflow_sources.iter();
     let was = was
@@ -173,6 +235,8 @@ pub(super) fn edited(state: &StudioState, draft: &Draft) -> Edited {
         Some(slot) => workflows[slot] = (id, draft.workflow.clone()),
         None => workflows.push((id, draft.workflow.clone())),
     }
+    // Whoever runs a query that changed is checked again too.
+    changed.extend(who_runs(&workflows, |name| queries.contains_key(name)));
     Edited {
         workflows,
         changed,
@@ -181,18 +245,28 @@ pub(super) fn edited(state: &StudioState, draft: &Draft) -> Edited {
 }
 
 /// The problems of the draft, and those it makes in the workflows that call it.
-pub(super) fn of_draft(state: &StudioState, draft: &Draft) -> Vec<Problem> {
-    of_edited(state, &[draft], &edited(state, draft))
+pub(super) fn of_draft(
+    state: &StudioState,
+    engine: &Engine,
+    draft: &Draft,
+    queries: &Queries,
+) -> Vec<Problem> {
+    of_edited(state, engine, &[draft], &edited(state, draft, queries))
 }
 
 /// The problems of `drafts`, which are in `edited`, and those they make in the ones that call them.
-fn of_edited(state: &StudioState, drafts: &[&Draft], edited: &Edited) -> Vec<Problem> {
+fn of_edited(
+    state: &StudioState,
+    engine: &Engine,
+    drafts: &[&Draft],
+    edited: &Edited,
+) -> Vec<Problem> {
     let Edited {
         workflows,
         changed,
         taken,
     } = edited;
-    let checked = state.engine.recheck(workflows, changed, &state.shapes);
+    let checked = engine.recheck(workflows, changed, &state.shapes);
     let mut problems = Vec::new();
     for draft in drafts {
         let id = &draft.id;

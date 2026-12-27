@@ -32,6 +32,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   permission, `seeTables`, that no existing key has: `blokctl studio keys add --name Ana --can see,seeTables`. Columns that hold a password or a token
   are hidden from everybody, a search stops after 2 seconds, and each reading is recorded with the columns it was filtered by. See
   [Studio](docs/guides/studio.md) and [the Studio API](docs/guides/studio-api.md).
+- **A query is written inside its block (BLOK-586).** A database block picks a query, or starts a new one from a table; what the database refuses is
+  said under its line, with the name that was meant; "Testar" runs it before it is a file, and it is saved with the workflow. A query that others
+  run says so. New routes: `GET /queries`, `POST /queries/check`.
+- The start of a route lists the fields of its request, to add, rename and require without writing a schema (BLOK-587).
+- A run kept as a test can hold the route to its status and to the fields of its answer you choose (BLOK-590).
+- The map of an app with more than 60 workflows is of its folders, each opening in place (BLOK-591).
 - **Workflows of a published app are edited in Studio, through Git (BLOK-458, CLOUD-513).** With `"studio": { "git": { "repository": "owner/name" } }` in
   blok.json and a token in the connection `studio-git`, `blokctl studio serve` saves each change as a commit on `blok-studio/<branch>`, and the button
   Publicar shows what waits, with its problems and the repository's tests, and opens a pull request or joins it. A protected branch takes only a pull
@@ -83,6 +89,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **What n8n saw in past runs, two lists side by side, and zips (BLOK-607)**: Remove Duplicates over its past runs, Compare Datasets, Rename Keys and Compression.
 - **A photo in the question to a model, Ollama, and answers read as a list come over (BLOK-606)**, and so does a file as the answer to a webhook (BLOK-608).
 
+### Changed
+
+- In the list of runs, what a schedule ran is one row, with how many times it ran and failed (BLOK-589). `GET /runs/schedules` answers them, and
+  `startedBy=!cron` leaves them out of `GET /runs`.
+
 ### Fixed
 
 - **The Studio inside a panel says when an app wrote no release yet (BLOK-637)**, instead of "Nenhum workflow ainda": the ticket is answered with
@@ -97,6 +108,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - `blokctl studio` takes `--db` and `--workers`, as `blokctl dev` does.
 - Starting on SQLite no longer lists `.postgres.sql` migrations as applied: it says how many did nothing there. `blokctl runtime list` no longer takes
   an address in `JAVA_TOOL_OPTIONS` for the version of Java.
+- **A file saved with an error says so in Studio (BLOK-588).** `blokctl dev` went on with the version before it and only the terminal said why: now
+  there is a notice with the file, the line and the message, gone once the file loads. The same when the server of the app's pages did not start. On the canvas
+  a notice opens the code at the wrong line.
+- In an app of hundreds of workflows, Studio's map asked for each one of them, and the search waited behind them (BLOK-593): it now reads only the
+  ones with a run to draw, and a node's page none.
+- In Studio, what the check finds is said in Portuguese under its block, with the whole message one press away (BLOK-592), and the list of data no
+  longer covers the field it fills, nor spells out `[REDACTED]` letter by letter (BLOK-594).
+- The commands that read a catalog delete the clone they made in the temporary folder, 70 MB each (BLOK-595).
 - **Two MCP servers of one app may each have a tool with the same name (BLOK-597).** `blokctl check` refused it, though each server lists only its own.
 - **What n8n's Extract from File gives (BLOK-542):** the file's content alone, unless the step keeps the item it came with.
 - **`.xml`, `.webmanifest` and `.pdf` files of `public/` are served with their own type (BLOK-651)**, not as a download.

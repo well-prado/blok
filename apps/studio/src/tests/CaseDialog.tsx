@@ -1,11 +1,11 @@
 import { useMutation } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { ApiError } from "@/api/client";
-import type { RunDetail } from "@/api/types";
-import { Button, Dialog, Input, Select } from "@/ds";
-import { REDACTED } from "@/lib/format";
+import type { Definition, RunDetail } from "@/api/types";
+import { Button, Dialog, Input, Mono, Select, Switch } from "@/ds";
+import { REDACTED, brief } from "@/lib/format";
+import { answerOf, expectOf } from "./answer";
 import { type NewCase, addCase } from "./api";
-
 
 function places(value: unknown, at = ""): string[] {
 	if (value === REDACTED) return [at];
@@ -20,13 +20,17 @@ interface Request {
 }
 
 /** A case is a request and the status it should get. The last real request is a good first one. */
-export function CaseDialog({ workflow, last, signsIn, taken, onClose, onDone }: { workflow: string; last: RunDetail | null; signsIn: boolean; taken: string[]; onClose: () => void; onDone: (name: string) => void }) {
+export function CaseDialog({ workflow, definition, last, signsIn, taken, onClose, onDone }: { workflow: string; definition?: Definition; last: RunDetail | null; signsIn: boolean; taken: string[]; onClose: () => void; onDone: (name: string) => void }) {
 	const real = last?.run.input.kept ? (last.run.input.value as Request | null) : null;
 	const [from, setFrom] = useState(real ? "last" : "own");
 	const [name, setName] = useState("");
 	const first = JSON.stringify(real?.body ?? {}, null, 2);
 	const [body, setBody] = useState(first);
 	const [status, setStatus] = useState(last?.run.status === "completed" || !last ? "200" : "");
+	const answer = useMemo(() => answerOf(last, definition), [last, definition]);
+	const [held, setHeld] = useState(() => new Set<string | null>(["status", ...answer.said.filter((one) => one.same !== undefined).map((one) => `.${one.name ?? ""}`)]));
+	const known = from === "last" && (answer.status !== undefined || answer.said.length > 0);
+	const hidden = useMemo(() => places(real?.body).length > 0, [real]);
 	const [who, setWho] = useState(last?.run.subject ?? "");
 	const [error, setError] = useState<{ on: "name" | "body" | "status" | "who"; text: string }>();
 	const add = useMutation<unknown, ApiError, NewCase>({
@@ -42,9 +46,11 @@ export function CaseDialog({ workflow, last, signsIn, taken, onClose, onDone }: 
 		const named = name.trim();
 		if (!named) return setError({ on: "name", text: "Escreva um nome" });
 		if (taken.includes(named)) return setError({ on: "name", text: "Já existe um com esse nome" });
-		if (status && !/^[1-5]\d\d$/.test(status)) return setError({ on: "status", text: "De 100 a 599" });
+		if (!known && status && !/^[1-5]\d\d$/.test(status)) return setError({ on: "status", text: "De 100 a 599" });
 		if (signsIn && !who.trim()) return setError({ on: "who", text: "Escreva quem entrou" });
-		const made: NewCase = { workflow, name: named, auth: who.trim() || undefined, expect: status ? { status: Number(status) } : undefined };
+		const said = answer.said.filter((one) => held.has(`.${one.name ?? ""}`));
+		const expect = known ? expectOf(held.has("status") ? answer.status : undefined, said) : status ? { status: Number(status) } : undefined;
+		const made: NewCase = { workflow, name: named, auth: who.trim() || undefined, expect };
 		if (from === "last" && body === first && last) return add.mutate({ ...made, run: last.run.id });
 		let value: unknown;
 		try {
@@ -60,16 +66,33 @@ export function CaseDialog({ workflow, last, signsIn, taken, onClose, onDone }: 
 		set(text);
 		setError(undefined);
 	};
+	const hold = (key: string, label: string, text: string, off = false) => (
+		<div key={key} className="it held">
+			<Switch
+				checked={held.has(key)}
+				disabled={off}
+				label={label}
+				onChange={(next) => {
+					const all = new Set(held);
+					if (next) all.add(key);
+					else all.delete(key);
+					setHeld(all);
+				}}
+			/>
+			<span className="m cut">{label}</span>
+			<Mono color="t2">{text}</Mono>
+		</div>
+	);
 	return (
 		<Dialog
-			title="Novo teste"
+			title={known ? "Guardar como teste" : "Novo teste"}
 			onClose={onClose}
 			onSubmit={save}
 			actions={
 				<>
 					<Button onClick={onClose}>Cancelar</Button>
 					<Button submit variant="primary" disabled={add.isPending}>
-						Criar
+						{known ? "Guardar" : "Criar"}
 					</Button>
 				</>
 			}
@@ -91,9 +114,18 @@ export function CaseDialog({ workflow, last, signsIn, taken, onClose, onDone }: 
 						}}
 					/>
 				)}
-				<Input label="Corpo" multiline value={body} onChange={typed(setBody)} error={on("body")} />
-				<div style={{ display: "grid", gridTemplateColumns: signsIn ? "1fr 1fr" : "1fr", gap: 14 }}>
-					<Input label="Resposta esperada" value={status} onChange={typed(setStatus)} placeholder="200" error={on("status")} />
+				{(!known || hidden || on("body")) && <Input label="Corpo" multiline value={body} onChange={typed(setBody)} error={on("body")} />}
+				{known && (
+					<div role="group" aria-label="A resposta tem">
+						<span className="held-title">A resposta tem</span>
+						<div className="held-list scr" data-scroll>
+							{answer.status !== undefined && hold("status", "status", String(answer.status))}
+							{answer.said.map((one) => hold(`.${one.name ?? ""}`, one.name ?? "resposta", one.same === undefined ? "muda a cada vez" : brief(one.value), one.same === undefined && places(one.value).length > 0))}
+						</div>
+					</div>
+				)}
+				<div style={{ display: "grid", gridTemplateColumns: signsIn && !known ? "1fr 1fr" : "1fr", gap: 14 }}>
+					{!known && <Input label="Resposta esperada" value={status} onChange={typed(setStatus)} placeholder="200" error={on("status")} />}
 					{signsIn && <Input label="Quem entrou" value={who} onChange={typed(setWho)} placeholder="ana" error={on("who")} />}
 				</div>
 			</div>

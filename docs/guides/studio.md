@@ -175,7 +175,7 @@ The connection `studio-git` (or the one `"connection"` names) holds a `token` fo
 - **What does not load is not joined**, nor is anything while the tests run. After tests that failed, somebody has to say to publish anyway.
 - **Nobody's work is lost.** Studio never forces a push. When `main` moved, it is brought into Studio's branch at the next save; when both changed the
   same place, Studio says so, and the way out is the pull request or **Descartar**, which goes back to what is deployed and stays in the history.
-- **Only workflows and their tests and drawings are written.** Nodes, settings, connections and dashboards are edited on your computer, and so is trying a
+- **Only workflows and their queries, tests and drawings are written.** A query goes in the same commit as the workflow it was written with. Nodes, settings, connections and dashboards are edited on your computer, and so is trying a
   workflow out: this Studio runs none of the project's code.
 - Drafts stay in the app's database and never reach GitHub. `"api": "https://git.example.com/api/v3"` is for GitHub Enterprise.
 

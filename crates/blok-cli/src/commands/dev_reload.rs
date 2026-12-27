@@ -56,6 +56,8 @@ const WATCHED_ROOTS: [&str; 2] = ["nodes", "workflows"];
 const DATA_ROOTS: [&str; 3] = ["schemas", "queries", "templates"];
 /// The project's settings: what the workflows run under is read from it with each engine.
 const SETTINGS_FILE: &str = "blok.json";
+/// What a failed reload of the workflows and contracts is kept under.
+const ENGINE: &str = "engine";
 const SKIPPED_DIRS: [&str; 4] = ["node_modules", "__pycache__", "target", "build"];
 /// With file events, how long the watcher waits for one before it scans anyway.
 const SAFETY_SCAN: Duration = Duration::from_secs(5);
@@ -263,12 +265,17 @@ struct ReloadPlan {
     workflows: Vec<WorkflowEdit>,
     /// Languages whose sources changed, with the edited (not deleted) files to check.
     langs: BTreeMap<WorkerLang, Vec<PathBuf>>,
+    /// Every file written, to say which one is at fault.
+    edited: Vec<PathBuf>,
 }
 
 fn plan(project_dir: &Path, changes: &[(PathBuf, Change)]) -> ReloadPlan {
     let mut plan = ReloadPlan::default();
     for (path, change) in changes {
         let rel = path.strip_prefix(project_dir).unwrap_or(path);
+        if *change != Change::Removed {
+            plan.edited.push(path.clone());
+        }
         if DATA_ROOTS.iter().any(|dir| rel.starts_with(dir)) || rel == Path::new(SETTINGS_FILE) {
             plan.engine = true;
             continue;
@@ -444,16 +451,20 @@ impl DevReloader {
     async fn apply(&mut self, plan: ReloadPlan) {
         let mut langs = plan.langs;
         let outcome = if plan.engine {
-            Some(self.swap_engine().await)
+            Some(self.swap_engine(&plan.edited).await)
         } else if plan.workflows.is_empty() {
             None
         } else {
-            Some(self.swap_workflows(&plan.workflows).await)
+            Some(self.swap_workflows(&plan.workflows, &plan.edited).await)
         };
         match outcome {
-            Some(Ok(fresh)) => langs.retain(|lang, _| !fresh.contains(lang)),
+            Some(Ok(fresh)) => {
+                self.tell(ENGINE, &plan.edited, None);
+                langs.retain(|lang, _| !fresh.contains(lang));
+            }
             Some(Err(err)) => {
                 self.generation = None;
+                self.tell(ENGINE, &plan.edited, Some(&err));
                 eprintln!(
                     "blok: reload failed, still serving the previous version\nerror [{}]: {}",
                     err.code, err.message
@@ -471,18 +482,29 @@ impl DevReloader {
                 },
             };
             report(lang.runtime_id(), &outcome, started);
+            self.tell(lang.runtime_id(), &changed, trouble(&outcome));
+        }
+    }
+
+    /// Tells Studio how the reload of `of` went.
+    fn tell(&self, of: &str, edited: &[PathBuf], err: Option<&BlokError>) {
+        if let Some(files) = &self.parts.files {
+            files.reloaded(of, edited, err);
         }
     }
 
     /// Assembles a new engine and HTTP surface from the files on disk, builds the languages it
     /// does not inherit, then swaps it in. Returns the languages built from scratch.
-    async fn swap_engine(&mut self) -> Result<BTreeSet<WorkerLang>, BlokError> {
+    async fn swap_engine(&mut self, edited: &[PathBuf]) -> Result<BTreeSet<WorkerLang>, BlokError> {
         let started = Instant::now();
         let bundle = assemble_server(&self.parts, &self.workers).await?;
         let fresh = match &bundle.polyglot {
             Some(next) => warm_fresh(next, self.workers.polyglot.as_deref()).await,
-            None => BTreeSet::new(),
+            None => BTreeMap::new(),
         };
+        for (lang, outcome) in &fresh {
+            self.tell(lang.runtime_id(), edited, trouble(outcome));
+        }
         let workflows = bundle.generation.workflows.len();
         self.workers.polyglot.clone_from(&bundle.polyglot);
         self.served.send_replace(Loaded::from(&bundle.generation));
@@ -492,7 +514,7 @@ impl DevReloader {
             "blok: reloaded {workflows} workflow(s) ({} ms)",
             started.elapsed().as_millis()
         );
-        Ok(fresh.into_iter().map(WorkerLang::Poly).collect())
+        Ok(fresh.into_keys().map(WorkerLang::Poly).collect())
     }
 
     /// Reloads only the edited workflow files on the current generation and swaps the HTTP
@@ -500,6 +522,7 @@ impl DevReloader {
     async fn swap_workflows(
         &mut self,
         edits: &[WorkflowEdit],
+        edited: &[PathBuf],
     ) -> Result<BTreeSet<WorkerLang>, BlokError> {
         let settings = Settings::read(&self.parts.project_dir);
         let Some(current) = self
@@ -507,7 +530,7 @@ impl DevReloader {
             .take()
             .filter(|g| g.same_settings(&settings))
         else {
-            return self.swap_engine().await;
+            return self.swap_engine(edited).await;
         };
         let started = Instant::now();
         let project = BlokProjectConfig::load(&self.parts.project_dir)?;
@@ -540,7 +563,7 @@ async fn scan_off_thread(project_dir: &Path) -> Option<Snapshot> {
 async fn warm_fresh(
     next: &Arc<PolyglotWorkers>,
     prev: Option<&PolyglotWorkers>,
-) -> BTreeSet<PolyLang> {
+) -> BTreeMap<PolyLang, Reload> {
     let fresh: BTreeSet<PolyLang> = next
         .languages()
         .into_iter()
@@ -548,7 +571,8 @@ async fn warm_fresh(
         .collect();
     let started = Instant::now();
     let mut tasks = JoinSet::new();
-    for lang in fresh.iter().copied() {
+    let mut outcomes = BTreeMap::new();
+    for lang in fresh {
         let workers = Arc::clone(next);
         tasks.spawn(async move { (lang, workers.warm(lang).await) });
     }
@@ -562,8 +586,17 @@ async fn warm_fresh(
             Err(err) => Reload::Failed(err),
         };
         report(lang.runtime_id(), &outcome, started);
+        outcomes.insert(lang, outcome);
     }
-    fresh
+    outcomes
+}
+
+/// Why the edited files are not the ones that run.
+fn trouble(outcome: &Reload) -> Option<&BlokError> {
+    match outcome {
+        Reload::KeptPrevious(err) | Reload::Failed(err) => Some(err),
+        Reload::Swapped | Reload::NotRunning => None,
+    }
 }
 
 fn report(runtime_id: &str, outcome: &Reload, started: Instant) {

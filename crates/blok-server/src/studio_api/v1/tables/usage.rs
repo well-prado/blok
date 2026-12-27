@@ -19,9 +19,9 @@ pub(super) struct Usage {
 
 /// The tables one text of SQL touches.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Touched {
-    writes: BTreeSet<String>,
-    reads: BTreeSet<String>,
+pub(super) struct Touched {
+    pub(super) writes: BTreeSet<String>,
+    pub(super) reads: BTreeSet<String>,
 }
 
 impl Usage {
@@ -85,7 +85,7 @@ fn add(by_table: &mut ByTable, tables: &BTreeSet<String>, workflow: &str) {
 }
 
 /// The query a step runs, or the node whose code it runs.
-fn source(step: &Step) -> Option<(bool, &str)> {
+pub(super) fn source(step: &Step) -> Option<(bool, &str)> {
     if !step.node.starts_with("db/") {
         return Some((false, &step.node));
     }
@@ -101,7 +101,7 @@ fn source(step: &Step) -> Option<(bool, &str)> {
     query.map(|query| (true, query.as_str()))
 }
 
-fn touched(text: &str, tables: &BTreeSet<&str>) -> Touched {
+pub(super) fn touched(text: &str, tables: &BTreeSet<&str>) -> Touched {
     let mut touched = Touched::default();
     let text = without_comments(text);
     let mut before = "";

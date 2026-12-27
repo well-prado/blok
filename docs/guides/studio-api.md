@@ -224,6 +224,8 @@ workflows that call it are checked on the nodes, queries and templates of the ap
 | `node` | The node, when it is in a contract or a handler. |
 | `message`, `suggestion` | What is wrong, and what to do. |
 
+- **Queries that are not saved yet** go beside the workflow, by name: `"queries": { "orders/one": "SELECT .." }` for `queries/orders/one.sql`. The
+  other workflows that run a query you changed are checked too.
 - **A draft that is fine may still have a problem in the database.** The columns a query returns are only known to `blokctl check`, which applies the
   migrations on a scratch database.
 - **`at` counts the entries of the file.** The graph also counts the step an `access` rule puts first, its `fromAccessRule` block.
@@ -249,6 +251,9 @@ project's repository instead, when it knows it: see [Publishing](#publishing-wha
 - **A move edits whoever calls the workflow**, and `blok.json`. `byHand` lists the lines of code that name it, for you to change. Runs that already
   started keep the workflow they started with, under its old name.
 - **A delete is refused with `in_use`** while others call it, unless you send `"force": true`. The files go to `.blok/studio/trash/`.
+- **The queries of a workflow are saved with it**, all or nothing: `"queries": { "orders/one": { "text": "SELECT ..", "base": null } }`, where `base`
+  is the `hash` you opened (`GET /source/queries/orders/one.sql`) and `null` makes a new file. `409 query_changed`: the file is not what you opened.
+  `422 bad_query_name`: the name leaves `queries/`. A draft takes them the same way.
 - Only JSON workflows are written. Check a draft with `POST /check` before you save it: `dev` keeps the last app that loaded.
 
 ## Asking for a workflow in words
@@ -273,6 +278,16 @@ saves it. Only `blokctl dev` has these routes, and they need its key.
   request stops it too.
 - Errors: `no_ai_key`, `ai_key_refused`, `ai_model_unknown`, `ai_limit`, `ai_refused`, `ai_declined`, `ai_too_long`, `ai_unavailable` (502), and
   `nothing_proposed`, whose `message` is what the model said instead.
+
+## Writing a query
+
+| Route | What it does |
+|---|---|
+| `GET /queries` | The files under `queries/`: `name`, `file`, `params`, the tables each `reads` and `writes`, and `usedBy`, the workflows that run it. |
+| `POST /queries/check` | `{ "text": "SELECT .." }`: its `params`, and the `problem` the database finds, or `null`. It runs nothing. |
+
+A `problem` has a `kind` (`table`, `column`, `syntax`, `dollar` for a `$1` in place of `:name`, or `other`), the `line`, the `name` that does not
+exist, the `table` when it can only be one, a `suggestion` when a name is close, and the database's own `message`.
 
 ## Bringing something new into the project
 
@@ -411,6 +426,7 @@ file stays as it is and the app keeps running its own version. The nodes, connec
 | `from` | `{ "run", "step" }`: start at a step, with what that run returned before it. No earlier step is called again. |
 | `pins` | `{ "<path>": <output> }`: outputs that stand for steps. For an event wait, the payload of its signal. |
 | `confirm` | The steps that may act outside the app. |
+| `queries` | Queries that are not saved yet, as `POST /check` takes them. |
 
 Steps go by their `path`, as in a run. The answer is that of `GET /runs/<id>`, on the draft (`workflowFrom: "draft"`), with:
 
@@ -563,6 +579,8 @@ Every word must be found. `?in=workflows,runs` looks only there, and `limit` (8,
 | `alert` | An alert fires, unless it is silenced. | `alert`, `fingerprint` |
 | `certificate` | One of the edge expires soon. | `edge` |
 | `release` | Another version of the project was published, for a week. | `release` |
+| `not_reloaded` | Under `blokctl dev`: a file was saved with an error, and what ran before it still runs. | `file`, `line`, `message` |
+| `client_off` | Under `blokctl dev`: the server of the app's pages did not start. | `client`, `message` |
 | `blok` | Under `blokctl dev`: a newer BLOK is out. | `blok` |
 
 - **Nobody closes a notice.** It is gone when its problem is, and the same trouble coming back later is a new one, unread.

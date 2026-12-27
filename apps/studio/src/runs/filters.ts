@@ -1,6 +1,6 @@
 import type { Query } from "@/api/client";
-import type { RunRow, RunStatus, WorkflowInfo } from "@/api/types";
-import { duration } from "@/lib/format";
+import type { RunRow, RunStatus, ScheduleRuns, WorkflowInfo } from "@/api/types";
+import { count, duration } from "@/lib/format";
 import { split } from "@/lib/names";
 import { lookOf } from "@/lib/triggers";
 
@@ -102,6 +102,21 @@ export function starterOf(run: RunRow, workflow: WorkflowInfo | undefined): stri
 		return run.startedBy === "http" ? `${method} ${sub}` : sub;
 	}
 	return word(STARTERS, run.startedBy ?? undefined) ?? run.startedBy ?? "";
+}
+
+/** The runs with what each schedule ran put where its newest one goes. A page still to come has the older ones. */
+export function together(runs: RunRow[], schedules: ScheduleRuns[], more: boolean): (RunRow | ScheduleRuns)[] {
+	const oldest = more ? (runs.at(-1)?.startedAtMs ?? 0) : 0;
+	const at = (one: RunRow | ScheduleRuns) => ("run" in one ? one.run : one).startedAtMs;
+	// One that ran once is a run like the others.
+	const joined = schedules.filter((one) => one.run.startedAtMs >= oldest).map((one) => (one.times > 1 ? one : one.run));
+	return [...runs, ...joined].sort((a, b) => at(b) - at(a));
+}
+
+/** `3.600 vezes na última hora, 2 falharam`. */
+export function timesOf({ times, window, failed }: ScheduleRuns): string {
+	const wrong = failed ? `, ${count(failed)} ${failed === 1 ? "falhou" : "falharam"}` : "";
+	return `${count(times)} vezes ${window === "hour" ? "na última hora" : "hoje"}${wrong}`;
 }
 
 /** A cell of a sheet. One that a spreadsheet would run as a formula stays text. */

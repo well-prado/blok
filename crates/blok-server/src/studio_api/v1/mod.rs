@@ -21,6 +21,7 @@ mod plans;
 mod publish;
 mod queues;
 mod run;
+mod run_schedules;
 mod runs;
 mod schedules;
 mod search;
@@ -48,6 +49,7 @@ pub fn router() -> Router<StudioState> {
         .route("/__blok/api/v1", get(about))
         .route("/__blok/api/v1/runs", get(runs::list))
         .route("/__blok/api/v1/runs/count", get(runs::count))
+        .route("/__blok/api/v1/runs/schedules", get(run_schedules::list))
         .route("/__blok/api/v1/runs/compare", get(runs::compare))
         .route("/__blok/api/v1/runs/export", get(runs::export))
         .route("/__blok/api/v1/runs/rerun", post(runs::rerun))

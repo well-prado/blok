@@ -5,13 +5,33 @@ import { type Written, change, get } from "./change";
 const quoted = (text: string) => text.matchAll(/"([^"]+)"/g);
 const last = (text: string) => [...quoted(text)].at(-1)?.[1];
 
+/** Why a workflow could not be read at all. */
+function ofFile(message: string): string {
+	if (message.includes("names no access rule")) return "falta a regra de acesso";
+	const [, how, name] = /(missing|unknown) field `([^`]+)`/.exec(message) ?? [];
+	if (name) return how === "missing" ? `falta ${name}` : `não existe o campo ${name}`;
+	return "o arquivo não se entende";
+}
+
+/** What is wrong with the query a block names, or with what it is given. */
+function ofQuery(message: string): string {
+	const none = /there is no queries\/(.+)\.sql/.exec(message)?.[1];
+	if (none) return `a consulta ${none} não existe`;
+	if (message.includes('"query" must name')) return "falta escolher a consulta";
+	const [, missing, unknown] = /missing \[(.*?)\], unknown \[(.*?)\]/.exec(message) ?? [];
+	const first = (list: string | undefined) => list?.split(",")[0]?.replaceAll('"', "").trim();
+	if (first(missing)) return `falta ${first(missing)}`;
+	if (first(unknown)) return `a consulta não usa ${first(unknown)}`;
+	return "a consulta tem um erro";
+}
+
 /** What is wrong, in few words, under the block it is about. The whole message is one press away. */
 export function say(problem: Problem): string {
 	const field = problem.field?.replace(/^inputs\./, "").replace(/^params\./, "");
 	const data = /\$\{([^}]*)\}/.exec(problem.message)?.[1];
 	switch (problem.code) {
 		case "unreadable-file":
-			return problem.message.includes("names no access rule") ? "falta a regra de acesso" : problem.message.replace(/^\S+\.(json|ts|rs): /, "");
+			return ofFile(problem.message);
 		case "unknown-reference":
 			return data ? `${data} não existe` : "lê um dado que não existe";
 		case "unknown-node":
@@ -61,8 +81,48 @@ export function say(problem: Problem): string {
 			return "um chama o outro sem fim";
 		case "step-off":
 			return "lê um passo desligado";
+		case "bad-query":
+			return ofQuery(problem.message);
+		case "bad-sql":
+			return "consulta com erro";
+		case "bad-template":
+			return "o modelo não serve";
+		case "unfit-node":
+			return "esse bloco não serve aqui";
+		case "not-allowed":
+			return field ? `${field} não aceita esse valor` : "valor que não se aceita";
+		case "bad-connection":
+			return "a conexão não serve";
+		case "bad-name":
+			return "o nome não serve";
+		case "bad-catch":
+			return "trata um erro que não acontece";
+		case "bad-stream":
+			return "não pode responder aos poucos";
+		case "bad-response":
+			return "a resposta não está certa";
+		case "bad-auth":
+			return "quem pode chamar não está certo";
+		case "request-not-given":
+			return data ? `${data} não vem com esse início` : "lê o que esse início não traz";
+		case "calls-too-deep":
+			return "um chama o outro vezes demais";
+		case "kept-writes":
+			return "grava mesmo se a transação voltar";
+		case "blocked-stream":
+			return "um erro segura os próximos";
+		case "slow-route":
+			return "quem chama espera demais";
+		case "hidden-tag":
+			return "a etiqueta lê um segredo";
+		case "unchecked-schema":
+			return "uma regra que não é conferida";
+		case "undeclared-effect":
+			return "faz mais do que diz";
+		case "unknown-service":
+			return "esse serviço não existe";
 		default:
-			return problem.message.replace(/^(step|wait) "[^"]*"(, input "[^"]*")?: /, "");
+			return problem.severity === "error" ? "algo aqui não está certo" : "vale conferir";
 	}
 }
 

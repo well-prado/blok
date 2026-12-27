@@ -14,11 +14,12 @@ import { LOOK, WORD, isOpen } from "@/canvas/silhouette";
 import type { Fact, Opened } from "@/canvas/sizes";
 import { EditPage } from "@/edit/EditPage";
 import { fileOf } from "@/edit/api";
-import { Button, Empty, Mark, Mono, Status, Tabs, cx, tone } from "@/ds";
+import { Button, Empty, Mark, Mono, Status, Tabs, Toast, cx, tone } from "@/ds";
 import { useNow } from "@/lib/clock";
 import { ago, brief, duration, moment, title } from "@/lib/format";
 import { split } from "@/lib/names";
 import { RunActions, runName } from "@/runs/Actions";
+import { useNotices } from "@/notices/api";
 import { Timeline } from "@/runs/Timeline";
 import { useFilm } from "@/runs/useFilm";
 import { Header, Page, Trouble } from "@/shell/Page";
@@ -63,6 +64,8 @@ export function WorkflowPage({ id, search }: { id: string; search: WorkflowSearc
 	// Asking for it again is no reason to take the page away from who is editing.
 	const missing = !detail.data && detail.errorUpdateCount > 0;
 	const editable = can.edit && (detail.data ? detail.data.workflow.language === "json" : missing);
+	// A file that did not load, in a language nobody edits here.
+	const trouble = useNotices().data?.notices.find((one) => one.kind === "not_reloaded" && !!one.to.file && one.to.file === detail.data?.workflow.file);
 	const tabs = (
 		<Tabs
 			label="Partes do workflow"
@@ -92,12 +95,20 @@ export function WorkflowPage({ id, search }: { id: string; search: WorkflowSearc
 		return (
 			<Page label={name}>
 				{header}
-				<TestsView id={id} last={run.data ?? null} hasRoute={!!http} signsIn={http?.auth?.mode === "required"} />
+				<TestsView id={id} definition={detail.data?.definition} last={run.data ?? null} hasRoute={!!http} signsIn={http?.auth?.mode === "required"} />
 			</Page>
 		);
 	}
 	// A phone shows the blocks; one that is only a draft yet has nowhere else to show.
-	if (editable && !watching && !(phone && detail.data)) return <EditPage id={id} file={detail.data?.workflow.file ?? fileOf(id)} last={run.data ?? null} tabs={tabs} search={search} change={change} />;
+	const known = detail.data;
+	const board = (wrong?: Wrong) =>
+		known && (
+			<Page label={name}>
+				<Board loaded={known} run={run.data ?? null} watching={false} runs={runs} search={search} change={change} wrong={wrong} />
+				{header}
+			</Page>
+		);
+	if (editable && !watching && !(phone && known)) return <EditPage id={id} file={detail.data?.workflow.file ?? fileOf(id)} last={run.data ?? null} tabs={tabs} search={search} change={change} served={known && board} />;
 	if (!detail.data && !gone && !(editable && !runId)) {
 		if (watching && search.run && run.isPending) return <Page label={name}>{header}</Page>;
 		return (
@@ -128,13 +139,20 @@ export function WorkflowPage({ id, search }: { id: string; search: WorkflowSearc
 	const loaded: WorkflowDetail = detail.data ?? { workflow: infoOf(id, gone ?? { name, trigger: {}, steps: [] }), definition: gone ?? { name, trigger: {}, steps: [] }, entries: [], links: [] };
 	return (
 		<Page label={name}>
-			<Board loaded={loaded} run={run.data ?? null} watching={watching} runs={runs} search={search} change={change} />
+			<Board loaded={loaded} run={run.data ?? null} watching={watching} runs={runs} search={search} change={change} wrong={trouble && { line: trouble.to.line }} />
 			{header}
 		</Page>
 	);
 }
 
+/** A file with an error: what ran before it still runs. */
+export interface Wrong {
+	text?: string;
+	line?: number;
+}
+
 interface BoardProps {
+	wrong?: Wrong;
 	loaded: WorkflowDetail;
 	run: RunDetail | null;
 	watching: boolean;
@@ -143,7 +161,7 @@ interface BoardProps {
 	change: (next: Partial<WorkflowSearch>, replace?: boolean) => void;
 }
 
-function Board({ loaded, run, watching, runs, search, change }: BoardProps) {
+function Board({ loaded, run, watching, runs, search, change, wrong }: BoardProps) {
 	const go = useNavigate();
 	const phone = usePhone();
 	const [hovered, setHovered] = useState<string | null>(null);
@@ -208,7 +226,7 @@ function Board({ loaded, run, watching, runs, search, change }: BoardProps) {
 	return (
 		<>
 			<Canvas graph={graph} play={play} at={film.at} now={now} insets={insets} openId={openId} opened={opened} onOpen={onOpen} hovered={hovered} onHover={setHovered} onZoom={setZoom} handle={handle} />
-			{code && <CodePanel workflow={loaded.workflow} definition={loaded.definition} blocks={blocks} lit={lit} onPick={onOpen} onHover={setHovered} />}
+			{code && <CodePanel workflow={loaded.workflow} definition={loaded.definition} blocks={blocks} lit={lit} draft={wrong?.text} wrong={wrong?.line} onPick={onOpen} onHover={setHovered} />}
 			{watching && run && play ? (
 				<div className="foot">
 					<Timeline
@@ -229,6 +247,20 @@ function Board({ loaded, run, watching, runs, search, change }: BoardProps) {
 			) : (
 				!watching && (
 					<div className="foot foot-mid">
+						{wrong && (
+							<Toast
+								color="red"
+								action={
+									!code && (
+										<Button compact variant="secondary" icon="code" onClick={() => change({ code: true }, true)}>
+											Ver o erro
+										</Button>
+									)
+								}
+							>
+								{!code && `O arquivo tem um erro${wrong.line ? ` na linha ${wrong.line}` : ""}. `}Segue no ar o de antes
+							</Toast>
+						)}
 						<div className="pan dock" role="toolbar" aria-label="Canvas">
 							<Button icon="code" selected={code} onClick={() => change({ code: code ? undefined : true }, true)}>
 								Código

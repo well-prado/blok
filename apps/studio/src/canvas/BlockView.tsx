@@ -256,6 +256,19 @@ function Head({ block, note, look, open }: { block: Block; note?: string; look: 
 function OpenView(p: BlockProps & { opened: Opened }) {
 	const { opened } = p;
 	const whole = opened.facts[opened.shown ?? -1];
+	if (opened.form?.whole) {
+		return (
+			<div className="bk open-block open-whole">
+				<div style={{ display: "flex", gap: 10 }}>
+					<div style={{ flex: 1, minWidth: 0 }}>
+						<Head {...p} open />
+					</div>
+					<Button compact icon="x" label="Fechar" onClick={() => p.onToggle(null)} />
+				</div>
+				{opened.form.body}
+			</div>
+		);
+	}
 	return (
 		<div className="bk open-block">
 			<div style={{ flex: 1, minWidth: 0 }}>

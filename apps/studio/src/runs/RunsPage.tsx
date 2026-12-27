@@ -4,22 +4,22 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { type ApiError, v1 } from "@/api/client";
 import { queries, useCan, useRunList } from "@/api/hooks";
 import { useKnown } from "@/api/known";
-import type { RunRow } from "@/api/types";
+import type { RunRow, ScheduleRuns } from "@/api/types";
 import { LOOK, WORD, drawRun, isOpen } from "@/canvas/silhouette";
-import { Button, Chip, type Column, Empty, Mono, type Place, Popover, Search, Select, Silhouette, Skeleton, Status, Table, Tabs, Tick, below, cx, silhouetteWidth } from "@/ds";
+import { Button, Chip, type Column, Empty, Icon, Mono, type Place, Popover, Search, Select, Silhouette, Skeleton, Status, Table, Tabs, Tick, below, cx, silhouetteWidth } from "@/ds";
 import { useNow } from "@/lib/clock";
 import { ago, count, duration, moment } from "@/lib/format";
 import { split } from "@/lib/names";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { usePhone } from "@/shell/phone";
 import { useSay } from "@/shell/Toasts";
-import { PERIODS, type RunsSearch, STARTERS, TIMES, type Tab, chips, starterOf, toCsv, toQuery } from "./filters";
+import { PERIODS, type RunsSearch, STARTERS, TIMES, type Tab, chips, starterOf, timesOf, toCsv, toQuery, together } from "./filters";
 
 const COLUMNS: Column[] = [
 	{ name: "Estado", width: "150px" },
 	{ name: "Workflow", width: "minmax(140px, 1.1fr)" },
-	{ name: "Caminho", width: "minmax(290px, 1.4fr)" },
-	{ name: "Quem começou", width: "minmax(110px, .9fr)" },
+	{ name: "Caminho", width: "minmax(250px, 1.2fr)" },
+	{ name: "Quem começou", width: "minmax(210px, 1.1fr)" },
 	{ name: "Durou", width: "100px", align: "right" },
 	{ name: "Quando", width: "70px", align: "right" },
 	{ name: "Nº", width: "60px", align: "right" },
@@ -38,46 +38,57 @@ const MOST = 100;
 export function RunsPage({ search }: { search: RunsSearch }) {
 	const go = useNavigate();
 	const change = (next: Partial<RunsSearch>) => go({ to: "/runs", search: { ...search, ...next }, replace: true });
-	const list = useRunList(toQuery(search));
+	const active = chips(search);
+	const filtered = active.length > 0 || !!search.q || !!search.tab;
+	// A schedule of every second would be the whole list: what each one ran is a row.
+	const list = useRunList({ ...toQuery(search), ...(filtered ? {} : { startedBy: "!cron" }) });
+	const schedules = useQuery({ ...queries.scheduleRuns(new Date().setHours(0, 0, 0, 0)), enabled: !filtered }).data;
 	const runs = useMemo(() => list.data?.pages.flatMap((page) => page.runs) ?? [], [list.data]);
-	const known = useKnown(useMemo(() => runs.map((run) => run.workflow), [runs]));
+	const all = useMemo(() => together(runs, (!filtered && schedules) || [], list.hasNextPage), [runs, filtered, schedules, list.hasNextPage]);
+	const known = useKnown(useMemo(() => all.map((one) => ("run" in one ? one.run : one).workflow), [all]));
 	const now = useNow(runs.some((run) => isOpen(run.status)) ? 1000 : 10_000);
 	const [filters, setFilters] = useState<Place | null>(null);
 	const [picked, setPicked] = useState<string[]>([]);
 	const can = useCan();
 	const phone = usePhone();
-	const active = chips(search);
-	const filtered = active.length > 0 || !!search.q || !!search.tab;
 
 	const pick = (id: string, on: boolean) => setPicked(on ? [...picked, id] : picked.filter((one) => one !== id));
-	const rows = runs.map((run) => {
+	const rows = all.map((one) => {
+		const joined = "run" in one ? one : null;
+		const run = "run" in one ? one.run : one;
 		const workflow = known.get(run.workflow);
 		const { shape, fills } = drawRun(workflow?.info, workflow?.entries, run.status, run.path ?? []);
 		const time = run.durationMs ?? Math.max(0, now - run.startedAtMs);
 		const on = picked.includes(run.id);
 		return {
-			key: run.id,
+			key: joined ? run.workflow : run.id,
 			selected: on,
-			link: { to: "/w/$", params: { _splat: run.workflow }, search: { view: "runs", run: run.id } } as const,
+			link: linkOf(one),
 			cells: [
-				<span key="state" className={cx("run-state", picked.length > 0 && "picking")} title={run.error ?? undefined}>
-					<Tick checked={on} onChange={(next) => pick(run.id, next)} label={`Escolher nº ${run.number}`} />
+				<span key="state" className={cx(!joined && "run-state", picked.length > 0 && "picking")} title={run.error ?? undefined}>
+					{!joined && <Tick checked={on} onChange={(next) => pick(run.id, next)} label={`Escolher nº ${run.number}`} />}
 					<Status look={LOOK[run.status]}>{WORD[run.status]}</Status>
 				</span>,
 				<b key="name" title={run.workflow}>
 					{split(run.workflow).name}
 				</b>,
 				<Silhouette key="path" shape={shape} fills={fills} label={`Caminho da nº ${run.number}`} />,
-				<span key="by" style={{ color: "var(--t2)" }}>
-					{starterOf(run, workflow?.info)}
+				<span key="by" style={{ color: joined?.failed ? "var(--rtxt)" : "var(--t2)" }}>
+					{joined ? timesOf(joined) : starterOf(run, workflow?.info)}
 				</span>,
 				<Mono key="time">{run.status === "retrying" && run.attempt ? `${run.attempt}ª vez` : duration(time)}</Mono>,
 				<span key="when" title={moment(run.startedAtMs)}>
 					<Mono color="t3">{ago(run.startedAtMs, now)}</Mono>
 				</span>,
-				<Mono key="number" color="t3">
-					{run.number}
-				</Mono>,
+				joined ? (
+					<span key="number" title="Várias execuções" style={{ display: "inline-flex", verticalAlign: "middle", color: "var(--t3)" }}>
+						<Icon name="loop" size={15} />
+					</span>
+				) : (
+					<Mono key="number" color="t3">
+						{run.number}
+					</Mono>
+				),
 			],
 		};
 	});
@@ -99,25 +110,27 @@ export function RunsPage({ search }: { search: RunsSearch }) {
 						Filtros
 					</Button>
 				</div>
-				{list.isError && !runs.length ? (
+				{list.isError && !all.length ? (
 					<Trouble error={list.error} retry={list.refetch} />
 				) : list.isPending ? (
 					<Loading />
-				) : runs.length ? (
+				) : all.length ? (
 					<>
 						{phone ? (
 							<div className="run-cards" style={{ opacity: list.isPlaceholderData ? 0.6 : 1 }}>
-								{runs.map((run) => {
+								{all.map((one) => {
+									const run = "run" in one ? one.run : one;
 									const workflow = known.get(run.workflow);
 									const { shape, fills } = drawRun(workflow?.info, workflow?.entries, run.status, run.path ?? []);
 									return (
-										<Link key={run.id} to="/w/$" params={{ _splat: run.workflow }} search={{ view: "runs", run: run.id }} className="gp hit run-card">
+										<Link key={"run" in one ? run.workflow : run.id} {...linkOf(one)} className="gp hit run-card">
 											<span>
 												<Status look={LOOK[run.status]}>{WORD[run.status]}</Status>
 												<Mono color="t3">{ago(run.startedAtMs, now)}</Mono>
 											</span>
 											<span>
 												<b className="cut">{split(run.workflow).name}</b>
+												{"run" in one && <Mono color="t3">{`${count(one.times)}×`}</Mono>}
 												<Silhouette shape={shape} fills={fills} scale={Math.min(0.62, 190 / silhouetteWidth(shape))} label={`Caminho da nº ${run.number}`} />
 											</span>
 										</Link>
@@ -154,6 +167,12 @@ export function RunsPage({ search }: { search: RunsSearch }) {
 		</Page>
 	);
 }
+
+/** A run opens on the canvas; what a schedule ran opens as a list. */
+const linkOf = (one: RunRow | ScheduleRuns) =>
+	"run" in one
+		? ({ to: "/runs", params: {}, search: { workflow: one.run.workflow, by: "cron" } } as const)
+		: ({ to: "/w/$", params: { _splat: one.workflow }, search: { view: "runs", run: one.id } } as const);
 
 /** The search waits for the typing to stop. */
 function Find({ value, onChange }: { value: string; onChange: (value: string) => void }) {

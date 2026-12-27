@@ -19,8 +19,10 @@ import { useFilm } from "@/runs/useFilm";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { useSay } from "@/shell/Toasts";
 import { CODE_WIDTH, CodePanel } from "@/workflow/CodePanel";
+import type { Wrong } from "@/workflow/WorkflowPage";
 import type { WorkflowSearch } from "@/workflow/WorkflowPage";
 import { PICKER, Picker } from "./Picker";
+import { START_BLOCK, StartBlock, startOf } from "./StartBlock";
 import { StartChoice } from "./StartChoice";
 import { type Problem, type Tried, edits, tryDraft } from "./api";
 import { type Changed, type Place, type Written, beside, change as edit, copyAfter, entryAt, entryOf, get, insert, insertCopy, kindOf, move, nameAfter, remove, unwrap, wrap, write } from "./change";
@@ -28,9 +30,11 @@ import { useData } from "./data";
 import { BlockedDialog, ConfirmDialog, ConflictDialog, SaveDialog } from "./dialogs";
 import { BlockForm, FORM_WIDTH, formHeight, rowsOf } from "./forms";
 import { linesOf } from "./lines";
+import { QUERY_BLOCK, QueryBlock } from "./QueryBlock";
+import { queryOf } from "./sql";
 import { runOn } from "./runOn";
 import { TryPanel, type With } from "./TryPanel";
-import { useDraft } from "./useDraft";
+import { useDraft, wrongLine } from "./useDraft";
 import { fixOf, say as inWords } from "./words";
 
 /** What the choice of a block is for. */
@@ -45,12 +49,14 @@ export interface EditPageProps {
 	file: string;
 	/** The last run that ended, for the values the blocks show. */
 	last: RunDetail | null;
+	/** What runs meanwhile, when the file cannot be read. */
+	served?: (wrong: Wrong) => ReactNode;
 	tabs: ReactNode;
 	search: WorkflowSearch;
 	change: (next: Partial<WorkflowSearch>, replace?: boolean) => void;
 }
 
-export function EditPage({ id, file, last, tabs, search, change }: EditPageProps) {
+export function EditPage({ id, file, last, tabs, search, change, served }: EditPageProps) {
 	const work = useDraft(file, true);
 	const { definition } = work;
 	const { folders, name } = split(id);
@@ -124,7 +130,7 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 	);
 
 	const trying = useMutation<Tried, ApiError, With & { until?: string; confirm?: string[] }>({
-		mutationFn: (what) => tryDraft({ file, text: work.text(), auth: wantsAuth(definition) ? { subject: "studio" } : undefined, ...what }),
+		mutationFn: (what) => tryDraft({ file, text: work.text(), queries: work.texts(), auth: wantsAuth(definition) ? { subject: "studio" } : undefined, ...what }),
 		onSuccess: (answer) => {
 			setRunning(false);
 			setTried({ run: answer, of: work.text() });
@@ -291,7 +297,8 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 			</Page>
 		);
 	}
-	if (work.broken) {
+	if (work.broken !== null) {
+		if (served) return served({ text: work.broken, line: wrongLine(work.broken) });
 		return (
 			<Page label={name}>
 				{header}
@@ -354,6 +361,30 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 			};
 			return { facts: [], form: { ...PICKER, body: <Picker definition={definition} own={id} only={picking && "undoOf" in picking ? "step" : undefined} onChoose={choose} onClose={() => setPicking(null)} /> } };
 		}
+		if (block.kind === "step" && queryOf(entryAt(definition, entryOf(block.id))) !== undefined) {
+			const body = (
+				<QueryBlock
+					key={block.id}
+					at={block.id}
+					workflow={id}
+					definition={definition}
+					written={work.queries}
+					groups={groups}
+					step={run?.steps.find((one) => one.path === block.path)}
+					tried={!!tried}
+					onChange={work.change}
+					onTry={can.try ? () => tryUntil(block) : undefined}
+					trying={trying.isPending}
+					onPickUndo={() => setPicking({ undoOf: entryOf(block.id) })}
+				/>
+			);
+			return { facts: [], form: { ...QUERY_BLOCK, body } };
+		}
+		const start = startOf(definition, block.id);
+		if (start) {
+			const brought = (typed ?? (run?.run.input.kept ? run.run.input.value : null)) as { body?: unknown; query?: unknown } | null;
+			return { facts: [], form: { ...START_BLOCK, body: <StartBlock key={block.id} at={block.id} start={start} definition={definition} groups={groups} brought={brought?.[start.where]} onChange={work.change} /> } };
+		}
 		const rows = rowsOf(definition, block.id, node?.contract.input, rules);
 		return {
 			facts: [],
@@ -367,7 +398,7 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 						definition={definition}
 						groups={groups}
 						onChange={work.change}
-						onTry={block.kind === "step" ? () => tryUntil(block) : undefined}
+						onTry={can.try && block.kind === "step" ? () => tryUntil(block) : undefined}
 						trying={trying.isPending}
 						onPickUndo={() => setPicking({ undoOf: entryOf(block.id) })}
 					/>
@@ -537,7 +568,7 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 					</MenuItem>
 				</Popover>
 			)}
-			{dialog === "save" && <SaveDialog name={name} saved={work.saved} now={definition} busy={saving.isPending} onClose={() => setDialog(null)} onSave={() => saving.mutate()} />}
+			{dialog === "save" && <SaveDialog name={name} saved={work.saved} now={definition} queries={work.queries} busy={saving.isPending} onClose={() => setDialog(null)} onSave={() => saving.mutate()} />}
 			{dialog === "blocked" && (
 				<BlockedDialog
 					problems={errors}
@@ -548,7 +579,7 @@ export function EditPage({ id, file, last, tabs, search, change }: EditPageProps
 					}}
 				/>
 			)}
-			{work.conflict && <ConflictDialog conflict={work.conflict} mine={definition} onTake={work.take} />}
+			{work.conflict && <ConflictDialog conflict={work.conflict} mine={definition} queries={work.queries} onTake={work.take} />}
 			{asking && (
 				<ConfirmDialog
 					effects={asking.effects}

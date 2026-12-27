@@ -40,7 +40,10 @@ const home = createRoute({
 	},
 });
 
-const map = createRoute({ getParentRoute: () => root, path: "/map", component: MapPage });
+const map = createRoute({ getParentRoute: () => root, path: "/map",
+	validateSearch: (raw: Record<string, unknown>): { folder?: string } => ({ folder: typeof raw.folder === "string" && raw.folder ? raw.folder : undefined }),
+	component: () => <MapPage folder={map.useSearch().folder} />,
+});
 
 const runs = createRoute({
 	getParentRoute: () => root,

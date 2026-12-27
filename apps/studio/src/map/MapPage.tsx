@@ -5,12 +5,12 @@ import { queries } from "@/api/hooks";
 import { type Known, useKnown } from "@/api/known";
 import type { RunRow, WorkflowInfo } from "@/api/types";
 import { drawRun, isOpen, shapeOf } from "@/canvas/silhouette";
-import { Button, Empty, type Fill, Mark, Panel, type Shape, Silhouette, Skeleton, cx, silhouetteWidth } from "@/ds";
-import { title } from "@/lib/format";
-import { split } from "@/lib/names";
+import { Button, Empty, type Fill, Mark, Mono, Panel, type Shape, Silhouette, Skeleton, Status, cx, silhouetteWidth } from "@/ds";
+import { count, title } from "@/lib/format";
+import { type Folder, allOf, folderAt, split, tree } from "@/lib/names";
 import { lookOf } from "@/lib/triggers";
 import { newsOf } from "@/shell/news";
-import { Header, Page, Trouble } from "@/shell/Page";
+import { type Crumb, Header, Page, Trouble } from "@/shell/Page";
 import { usePhone } from "@/shell/phone";
 import { arrange, ties } from "./arrange";
 
@@ -34,16 +34,25 @@ interface Drawn {
 }
 
 /** What each workflow does now: the run it has open, or the one that went wrong last. */
+function shownOf(id: string, runs: RunRow[], stuck: RunRow[], news: ReturnType<typeof newsOf>) {
+	const own = runs.filter((run) => run.workflow === id);
+	const last = own.find((run) => !isOpen(run.status));
+	const held = stuck.find((run) => run.workflow === id);
+	const bad = held ?? (news.get(id) === "failed" ? last : undefined);
+	return { shown: own.find((run) => isOpen(run.status)) ?? bad, last, held, bad };
+}
+
+/** The workflows whose blocks the map must read: the ones with a run drawn over them. The others are drawn from the list, so an app of hundreds asks for a few (BLOK-593). */
+export function toRead(workflows: WorkflowInfo[], runs: RunRow[], stuck: RunRow[]): string[] {
+	const news = newsOf(runs, stuck);
+	return workflows.filter((one) => one.shape === undefined || shownOf(one.id, runs, stuck, news).shown?.path).map((one) => one.id);
+}
+
 export function drawAll(workflows: WorkflowInfo[], known: Map<string, Known>, runs: RunRow[], stuck: RunRow[], since: number): Map<string, Drawn> {
 	const news = newsOf(runs, stuck);
 	return new Map(
 		workflows.map((info) => {
-			const own = runs.filter((run) => run.workflow === info.id);
-			const last = own.find((run) => !isOpen(run.status));
-			const open = own.find((run) => isOpen(run.status));
-			const held = stuck.find((run) => run.workflow === info.id);
-			const bad = held ?? (news.get(info.id) === "failed" ? last : undefined);
-			const shown = open ?? bad;
+			const { shown, last, held, bad } = shownOf(info.id, runs, stuck, news);
 			const entries = known.get(info.id)?.entries;
 			const drawn = shown?.path ? drawRun(info, entries, shown.status, shown.path) : { shape: shapeOf(info, entries), fills: undefined };
 			return [
@@ -59,14 +68,21 @@ export function drawAll(workflows: WorkflowInfo[], known: Map<string, Known>, ru
 	);
 }
 
-export function MapPage() {
+export function MapPage({ folder }: { folder?: string }) {
 	const map = useQuery(queries.map());
 	const stuck = useQuery(queries.runs({ status: "stuck", limit: 100, include: "path" }, 15_000)).data?.runs;
 	const runs = useQuery(queries.runs({ limit: 100, include: "path" }, 3_000)).data?.runs;
 	const phone = usePhone();
 	const workflows = map.data?.workflows;
-	const known = useKnown(useMemo(() => workflows?.map((one) => one.id) ?? [], [workflows]));
-	const ready = !!workflows?.every((one) => one.shape || known.get(one.id)?.entries);
+	const wanted = useMemo(() => toRead(workflows ?? [], runs ?? NONE, stuck ?? NONE), [workflows, runs, stuck]);
+	const known = useKnown(wanted);
+	const ready = !!workflows?.every((one) => one.shape !== undefined || known.get(one.id)?.entries);
+	// The names of a hundred do not fit a screen: the map of a big app is of its folders.
+	const open = useMemo(() => {
+		if (!workflows || (!folder && (phone || workflows.length <= MANY))) return null;
+		const at = folderAt(tree(workflows), folder);
+		return at && (folder || at.folders.length > 1) ? at : null;
+	}, [workflows, folder, phone]);
 	// A workflow whose blocks do not come holds nobody back for long.
 	const [late, setLate] = useState(false);
 	useEffect(() => {
@@ -87,8 +103,9 @@ export function MapPage() {
 				</>
 			) : workflows.length ? (
 				<>
-					{phone ? <Groups workflows={workflows} known={known} runs={runs ?? NONE} stuck={stuck ?? NONE} /> : <Board workflows={workflows} links={map.data?.links ?? []} known={known} runs={runs ?? NONE} stuck={stuck ?? NONE} />}
-					<Header title="Mapa" />
+					{!open && (phone ? <Groups workflows={workflows} known={known} runs={runs ?? NONE} stuck={stuck ?? NONE} /> : <Board workflows={workflows} links={map.data?.links ?? []} known={known} runs={runs ?? NONE} stuck={stuck ?? NONE} />)}
+					<Header title={folder && open ? title(open.name) : "Mapa"} path={folder && open ? crumbs(folder) : undefined} />
+					{open && <Folders root={open} known={known} runs={runs ?? NONE} stuck={stuck ?? NONE} />}
 				</>
 			) : (
 				<>
@@ -99,6 +116,62 @@ export function MapPage() {
 				</>
 			)}
 		</Page>
+	);
+}
+
+/** The way back from a folder: the map, and each folder around it. */
+export const crumbs = (folder: string): Crumb[] => {
+	const around = folder.split("/").slice(0, -1);
+	return [{ text: "Mapa", link: { to: "/map", search: {} } }, ...around.map((name, index) => ({ text: title(name), link: { to: "/map" as const, search: { folder: around.slice(0, index + 1).join("/") } } }))];
+};
+
+/** As many workflows as a folder's card draws. */
+const SOME = 6;
+
+/** A folder: its own folders as cards, and its workflows by name. */
+function Folders({ root, known, runs, stuck }: { root: Folder; known: Map<string, Known>; runs: RunRow[]; stuck: RunRow[] }) {
+	const [since] = useState(() => Date.now());
+	const drawn = useMemo(() => drawAll(allOf(root), known, runs, stuck, since), [root, known, runs, stuck, since]);
+	const draw = (id: string, name: string, widest: number, scale: number) => {
+		const one = drawn.get(id);
+		return one && <Silhouette key={one.passed} shape={one.shape} fills={one.fills} scale={Math.min(scale, widest / silhouetteWidth(one.shape))} label={`Caminho de ${name}`} />;
+	};
+	return (
+		<div className="page-body scr">
+			{root.folders.length > 0 && (
+				<div className="map-cards">
+					{root.folders.map((folder) => {
+						const all = allOf(folder);
+						const bad = all.filter((one) => drawn.get(one.id)?.news);
+						return (
+							<Link key={folder.path} to="/map" search={{ folder: folder.path }} className="gp hit map-card" aria-label={`${title(folder.name)}, ${folder.total}`}>
+								<span>
+									<b className="cut">{title(folder.name)}</b>
+									{bad.length > 0 && <Status look="fail">{bad.length === 1 ? "1 falhou" : `${bad.length} falharam`}</Status>}
+									<Mono color="t3">{count(folder.total)}</Mono>
+								</span>
+								<span className="map-some">{[...bad, ...all.filter((one) => !bad.includes(one))].slice(0, SOME).map((one) => <span key={one.id}>{draw(one.id, split(one.id).name, 300, 0.72)}</span>)}</span>
+							</Link>
+						);
+					})}
+				</div>
+			)}
+			{root.workflows.length > 0 && (
+				<div className="map-list">
+					{root.workflows.map((one) => {
+						const { name } = split(one.id);
+						return (
+							<Link key={one.id} to="/w/$" params={{ _splat: one.id }} className="gp hit map-one" title={one.description ?? undefined}>
+								<span className="cut" style={{ color: drawn.get(one.id)?.news && "var(--rtxt)" }}>
+									{name}
+								</span>
+								{draw(one.id, name, 220, 0.8)}
+							</Link>
+						);
+					})}
+				</div>
+			)}
+		</div>
 	);
 }
 

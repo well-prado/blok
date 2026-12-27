@@ -48,6 +48,10 @@ export function say(notice: Notice): { text: string; color: Tone; link?: To } {
 			return { text: `BLOK ${to.blok} saiu`, color, link: { to: "/settings", search: { upgrade: true } } };
 		case "release":
 			return { text: `Versão ${to.release} no ar`, color };
+		case "not_reloaded":
+			return { text: `${to.file ? to.file.slice(to.file.lastIndexOf("/") + 1) : "O último arquivo salvo"} tem um erro${to.line ? ` na linha ${to.line}` : ""}`, color };
+		case "client_off":
+			return { text: "As páginas do app não abriram", color };
 		case "alert":
 			// In the words of who wrote its rule.
 			return { text: notice.title, color, link: { to: "/panels/alerts" } };
