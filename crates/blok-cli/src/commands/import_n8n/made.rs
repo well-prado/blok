@@ -92,6 +92,46 @@ pub(super) const SERVICES: &[&str] = &[
     "telling",
     "allTexts",
     "textOf",
+    "segment",
+    "writer",
+    "littleText",
+    "posted",
+    "appointment",
+    "formSaid",
+    "happened",
+    "submitted",
+    "image",
+    "images",
+    "itemsOf",
+    "asList",
+    "answering",
+    "drawn",
+    "address",
+    "report",
+    "reported",
+    "task",
+    "person",
+    "people",
+    "slides",
+    "free",
+    "mailed",
+    "mailsFrom",
+    "outlook",
+    "shortMail",
+    "outgoing",
+    "sheetRows",
+    "shopId",
+    "sought",
+    "company",
+    "activity",
+    "issue",
+    "inline",
+    "plainIds",
+    "chosen",
+    "byId",
+    "quoted",
+    "ran",
+    "resized",
 ];
 
 /// The functions of files/vectors.mjs.
@@ -109,6 +149,9 @@ const VECTORS: &[&str] = &[
     "remember",
     "recall",
 ];
+
+/// The functions of files/lists.mjs.
+const LISTS: &[&str] = &["unseen", "forgotten", "compared", "renaming", "unpacked"];
 
 /// An argument of the shared function that makes a handler.
 #[derive(Debug, Clone)]
@@ -301,13 +344,29 @@ impl Code {
         self.js.helpers.iter().any(of)
     }
 
+    pub(super) fn uses_lists(&self) -> bool {
+        LISTS.contains(&self.make)
+    }
+
+    /// The shared file its function comes from, besides files/items.mjs.
+    fn home(&self) -> Option<&'static str> {
+        if self.uses_vectors() {
+            Some("vectors")
+        } else if self.uses_lists() {
+            Some("lists")
+        } else {
+            self.database.map(|_| "tables")
+        }
+    }
+
     pub(super) fn uses_vectors(&self) -> bool {
         VECTORS.contains(&self.make)
     }
 
     /// Whether another handler of the same node comes after it.
     pub(super) fn goes_on(&self) -> bool {
-        self.make == "prepare" || self.others.iter().any(|(name, _)| *name == "held")
+        matches!(self.make, "prepare" | "onward")
+            || self.others.iter().any(|(name, _)| *name == "held")
     }
 
     pub(super) fn option(&mut self, name: &'static str, value: impl Into<String>) {
@@ -359,7 +418,7 @@ impl Code {
             out.push_str("import { createRequire } from \"node:module\";\n");
         }
         let mut names = picked(ITEMS);
-        if self.database.is_none() && !self.uses_vectors() {
+        if self.home().is_none() {
             names.push(self.make.to_owned());
         }
         names.sort_unstable();
@@ -371,16 +430,10 @@ impl Code {
                 names.join(", ")
             );
         }
-        if self.uses_vectors() {
+        if let Some(home) = self.home() {
             let _ = writeln!(
                 out,
-                "import {{ {} }} from \"../../n8n/vectors/vectors.mjs\";",
-                self.make
-            );
-        } else if self.database.is_some() {
-            let _ = writeln!(
-                out,
-                "import {{ {} }} from \"../../n8n/tables/tables.mjs\";",
+                "import {{ {} }} from \"../../n8n/{home}/{home}.mjs\";",
                 self.make
             );
         }
@@ -427,10 +480,11 @@ impl Code {
         if self.js.uses_dates {
             modules.push("n8n/dates@1");
         }
-        if self.uses_vectors() {
-            modules.push("n8n/vectors@1");
-        } else if self.database.is_some() {
-            modules.push("n8n/tables@1");
+        match self.home() {
+            Some("vectors") => modules.push("n8n/vectors@1"),
+            Some("lists") => modules.push("n8n/lists@1"),
+            Some(_) => modules.push("n8n/tables@1"),
+            None => {}
         }
         let mut effects: Vec<&str> = self.database.into_iter().collect();
         if self.js.keeps_state {
@@ -457,6 +511,7 @@ impl Code {
 
     fn checked(&self) -> &'static [&'static str] {
         match self.database {
+            _ if self.uses_lists() => &["once/claim@1", "data/diff@1", "data/map@1"],
             Some(_) => &["db/query@1", "db/write@1"],
             None => &["data/map@1", "data/filter@1", "http/request@1"],
         }
@@ -467,10 +522,10 @@ impl Code {
             _ if self.uses_vectors() => {
                 "It keeps what this step of the n8n workflow did with its texts and their vectors, between the ready Nodes that make and keep them."
             }
-            Some(_) => {
+            Some(_) if !self.uses_lists() => {
                 "It keeps what this step of the n8n workflow did with a data table: which columns and conditions there are comes with each item."
             }
-            None => "It keeps what this step of the n8n workflow did with its list of items.",
+            _ => "It keeps what this step of the n8n workflow did with its list of items.",
         }
     }
 
@@ -479,6 +534,7 @@ impl Code {
         if !matches!(
             self.make,
             "results"
+                | "onward"
                 | "stored"
                 | "replies"
                 | "start"
@@ -495,7 +551,9 @@ impl Code {
             errors.push("not_translated");
         }
         // An answer that says something else than what the step reads stops the run by name.
-        if self.make == "results" || self.options.iter().any(|(k, _)| *k == "never") {
+        if matches!(self.make, "results" | "onward")
+            || self.options.iter().any(|(k, _)| *k == "never")
+        {
             errors.push("call_failed");
         }
         errors.sort_unstable();

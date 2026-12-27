@@ -10,6 +10,7 @@ The key is a connection of the project, bound to the node's handle `auth` with `
 | The service wants | Field of the connection | In the step |
 |---|---|---|
 | a header | `authorization=Bearer ...`, or `x-api-key=...`: the field's name is the header's | nothing else |
+| `Authorization: Bearer` with an [account BLOK keeps signed in](connected-accounts.md) | nothing by hand: `"connect": { "auth": "<the account>" }` | nothing else: only its token goes |
 | the address (`?key=...`) | `key=...`: the field's name is the parameter's | `"queryAuth": ["key"]` |
 
 Never put a key in `headers`, `query` or `url`: the run keeps its inputs. A key of the connection is not in the run, its journal,

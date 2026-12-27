@@ -5,6 +5,7 @@ import { useState } from "react";
 import { useCan } from "@/api/hooks";
 import { Button, Choice } from "@/ds";
 import { durationSeconds } from "@/lib/dashboard/timeRange";
+import { t } from "@/lib/lang";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { Board } from "./Board";
 import { EditBoard, NewBoard } from "./EditBoard";
@@ -28,8 +29,8 @@ export function BoardsPage({ search }: { search: BoardSearch }) {
 	const [adding, setAdding] = useState(false);
 	if (search.board && search.edit && can.build) {
 		return (
-			<Page label="Montar painel">
-				<Header title="Painéis" />
+			<Page label={t("Montar painel")}>
+				<Header title={t("Painéis")} />
 				<div className="page-body scr">
 					<EditBoard key={search.board} name={search.board} minutes={last} />
 				</div>
@@ -37,27 +38,27 @@ export function BoardsPage({ search }: { search: BoardSearch }) {
 		);
 	}
 	return (
-		<Page label="Painéis">
-			<Header title="Painéis" />
+		<Page label={t("Painéis")}>
+			<Header title={t("Painéis")} />
 			<div className="page-body scr">
 				<BoardBar at="/panels">
 					{(boards.length > 0 || search.board) && (
 						<Choice
-							label="Painel"
+							label={t("Painel")}
 							value={search.board ?? ""}
-							options={[{ value: "", text: "Visão geral" }, ...boards.map((one) => ({ value: one.name, text: one.title || one.name }))]}
+							options={[{ value: "", text: t("Visão geral") }, ...boards.map((one) => ({ value: one.name, text: one.title || one.name }))]}
 							onChange={(name) => change({ board: name || undefined, last: search.last })}
 						/>
 					)}
 					<Range value={last} onChange={(minutes) => change({ ...search, last: minutes })} />
 					{can.build && search.board && board.data && (
 						<Button variant="secondary" icon="edit" onClick={() => go({ to: "/panels", search: { board: search.board, edit: true } })}>
-							Editar
+							{t("Editar")}
 						</Button>
 					)}
 					{can.build && !search.board && (
 						<Button variant="primary" icon="plus" onClick={() => setAdding(true)}>
-							Novo painel
+							{t("Novo painel")}
 						</Button>
 					)}
 				</BoardBar>

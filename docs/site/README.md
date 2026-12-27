@@ -13,13 +13,16 @@ Schemas at `/schemas/v1/<name>.schema.json` (the same files as `schemas/v1/`).
 Both page routes call `workflows/render@1` as a step: it picks the page from
 `templates/content/pages.json` with `data/filter@1`, renders its Markdown with `markdown/render@1`
 (sanitized HTML) and adds the menu from `templates/content/nav.json`. The page component is
-`client/src/pages/Doc.tsx`, rendered on the server by `client/src/ssr.tsx` (the HTML arrives with its
+`client/src/pages/Doc.tsx` (the menu, the search box and the home page are beside it), rendered on the server by `client/src/ssr.tsx` (the HTML arrives with its
 title and text). There is no custom node.
 
 ## The content is generated
 
 `templates/content/` is written by `blokctl reference` from the Markdown in `docs/`, with links
-between pages turned into site routes and the rest into GitHub links. Edit the pages in `docs/`,
+between pages turned into site routes and the rest into GitHub links. The same command writes
+`client/public/search.json` (what the search box looks in, downloaded when it opens), `sitemap.xml` and
+`llms.txt`. A new guide goes in `PAGES` of `crates/blok-cli/src/site_content.rs`: a test fails while it is
+missing there, or while a link or an anchor leads nowhere. Edit the pages in `docs/`,
 never here, then regenerate (from the repository root):
 
 ```bash

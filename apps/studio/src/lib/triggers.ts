@@ -1,3 +1,4 @@
+import { t } from "./lang";
 import type { TriggerView } from "@/api/types";
 import type { IconName } from "@/ds";
 
@@ -27,17 +28,17 @@ export function lookOf(trigger: TriggerView | undefined): StartLook {
 		case "cron":
 			return { shape: "clock", sub: schedule(of), short: schedule(of) };
 		case "queue":
-			return { shape: "bars", sub: of, short: "fila" };
+			return { shape: "bars", sub: of, short: t("fila") };
 		case "stream":
 			return { shape: "hex", icon: "stream", sub: of, short: "stream" };
 		case "channel":
-			return { shape: "hex", icon: "bell", sub: of, short: "canal" };
+			return { shape: "hex", icon: "bell", sub: of, short: t("canal") };
 		case "mcp":
-			return { shape: "hex", icon: "tool", sub: of, short: "ferramenta" };
+			return { shape: "hex", icon: "tool", sub: of, short: t("ferramenta") };
 		case "runs":
-			return { shape: "hex", icon: "warn", sub: of || "falhas", short: "falhas" };
+			return { shape: "hex", icon: "warn", sub: of || t("falhas"), short: t("falhas") };
 		case undefined:
-			return { shape: "hex", icon: "flow", sub: "", short: "chamado" };
+			return { shape: "hex", icon: "flow", sub: "", short: t("chamado") };
 		default:
 			return { shape: "hex", icon: "bolt", sub: of, short: trigger?.kind ?? "" };
 	}
@@ -53,11 +54,11 @@ export function schedule(cron: string): string {
 	const [minute = "", hour = "", day = "", month = "", week = ""] = fields;
 	if (fields.length !== 5 || day !== "*" || month !== "*" || week !== "*" || !PLAIN.test(minute) || !PLAIN.test(hour)) return cron;
 	if (hour === "*") {
-		if (minute === "*") return "cada minuto";
-		if (minute.startsWith("*/")) return `cada ${minute.slice(2)} min`;
-		return minute === "0" ? "cada hora" : `cada hora, aos ${minute}`;
+		if (minute === "*") return t("cada minuto");
+		if (minute.startsWith("*/")) return t("cada {minute} min", { minute: minute.slice(2) });
+		return minute === "0" ? t("cada hora") : t("cada hora, aos {minute}", { minute });
 	}
 	if (minute.startsWith("*")) return cron;
-	if (hour.startsWith("*/")) return minute === "0" ? `cada ${hour.slice(2)} h` : cron;
+	if (hour.startsWith("*/")) return minute === "0" ? t("cada {hour} h", { hour: hour.slice(2) }) : cron;
 	return `${hour}:${minute.padStart(2, "0")}`;
 }

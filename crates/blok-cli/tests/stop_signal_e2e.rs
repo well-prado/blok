@@ -259,17 +259,23 @@ async fn a_working_step_hears_that_its_run_was_stopped() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn on_postgres_it_hears_through_the_other_replica() {
-    let Ok(db) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+    let Ok(admin) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
         eprintln!("skipped: no BLOK_TEST_POSTGRES_URL");
         return;
     };
+    // A database of its own: the first migration of another test's app is not this one's.
+    let name = format!("blok_signal_{}", std::process::id());
+    let own = blok_store_sql::ScratchDatabase::create(&admin, &name)
+        .await
+        .unwrap();
     let dir = project("pg").await;
-    let holder = Server::start(&dir, &db, "holder", &["--workers"]);
+    let holder = Server::start(&dir, own.url(), "holder", &["--workers"]);
     holder.ready().await;
     // Without `--workers` it holds none of the runs.
-    let other = Server::start(&dir, &db, "other", &[]);
+    let other = Server::start(&dir, own.url(), "other", &[]);
     other.ready().await;
     a_step_hears_of_the_stop(&holder, &other).await;
     drop((holder, other));
+    own.drop_database().await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

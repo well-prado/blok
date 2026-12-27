@@ -49,7 +49,7 @@ A public tool built on the built-in `money/convert@1` node:
 ```json file=workflows/v1/convert-money/convert-money.json
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
-  "name": "ConvertMoney",
+  "name": "convert-money",
   "description": "Converts an amount in cents between currencies at a given rate.",
   "version": "1.0.0",
   "trigger": {
@@ -81,7 +81,7 @@ And a tool only a signed-in caller may use, which answers who is calling:
 ```json file=workflows/v1/whoami/whoami.json
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
-  "name": "WhoAmI",
+  "name": "whoami",
   "description": "Answers the signed-in caller's id.",
   "version": "1.0.0",
   "trigger": {

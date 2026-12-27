@@ -5,6 +5,7 @@ import { type Series, type Span, observe, rangeOf } from "@/api/observe";
 import { Empty, Lines, Panel, Rank, Skeleton, Stat } from "@/ds";
 import { promDuration } from "@/lib/dashboard/timeRange";
 import { count, duration } from "@/lib/format";
+import { LOCALE, t } from "@/lib/lang";
 import { split, stepName } from "@/lib/names";
 import { ENDED } from "./measures";
 import { Missing, Since } from "./parts";
@@ -12,20 +13,20 @@ import { change, filled, ranked } from "./series";
 
 /** How far apart the points are, for each range, and how that is said. */
 const EACH: Record<number, [seconds: number, said: string]> = {
-	15: [60, "por minuto"],
-	60: [120, "a cada 2 min"],
-	360: [900, "a cada 15 min"],
-	1440: [3600, "por hora"],
-	10080: [21_600, "a cada 6 h"],
-	43200: [86_400, "por dia"],
+	15: [60, t("por minuto")],
+	60: [120, t("a cada 2 min")],
+	360: [900, t("a cada 15 min")],
+	1440: [3600, t("por hora")],
+	10080: [21_600, t("a cada 6 h")],
+	43200: [86_400, t("por dia")],
 };
 
-const PERCENT = new Intl.NumberFormat("pt-BR", { style: "percent", maximumFractionDigits: 1 });
+const PERCENT = new Intl.NumberFormat(LOCALE, { style: "percent", maximumFractionDigits: 1 });
 
-const than = (minutes: number) => (minutes === 1440 ? "ontem" : "antes");
+const than = (minutes: number) => (minutes === 1440 ? t("ontem") : t("antes"));
 
 export function Overview({ minutes }: { minutes: number }) {
-	const [step, said] = EACH[minutes] ?? [3600, "por hora"];
+	const [step, said] = EACH[minutes] ?? [3600, t("por hora")];
 	const span: Span = { seconds: minutes * 60, step };
 	const range = promDuration(span.seconds);
 	const total = (filter: string, before = "") => `sum(increase(blok_workflow_runs_total{${filter}}[${range}]${before}))`;
@@ -57,7 +58,7 @@ export function Overview({ minutes }: { minutes: number }) {
 	if (!runs && !before(allPast)) {
 		return (
 			<div className="page-mid">
-				<Empty title="Nada para mostrar ainda" />
+				<Empty title={t("Nada para mostrar ainda")} />
 			</div>
 		);
 	}
@@ -81,23 +82,23 @@ export function Overview({ minutes }: { minutes: number }) {
 		<>
 			<div className="stats">
 				<section className="gp">
-					<Stat name="Execuções" value={count(runs)} note={more && (more === "igual" ? `igual a ${than(minutes)}` : `${more} que ${than(minutes)}`)} />
+					<Stat name={t("Execuções")} value={count(runs)} note={more && (more === t("igual") ? t("igual a {value}", { value: than(minutes) }) : t("{more} que {value}", { more, value: than(minutes) }))} />
 				</section>
 				<section className="gp">
-					<Stat name="Deram certo" value={fine === undefined ? "sem valor" : PERCENT.format(fine)} note={finePast !== undefined && `${PERCENT.format(finePast)} ${than(minutes)}`} />
+					<Stat name={t("Deram certo")} value={fine === undefined ? t("sem valor") : PERCENT.format(fine)} note={finePast !== undefined && `${PERCENT.format(finePast)} ${than(minutes)}`} />
 				</section>
 				<section className="gp">
-					<Stat name="Metade em até" value={time ? duration(time) : "sem valor"} note={!!timePast && `${duration(timePast)} ${than(minutes)}`} />
+					<Stat name={t("Metade em até")} value={time ? duration(time) : t("sem valor")} note={!!timePast && `${duration(timePast)} ${than(minutes)}`} />
 				</section>
 				<section className="gp">
-					<Stat name="Presas" value={stuck === undefined ? "…" : count(stuck)} color={stuck ? "var(--rtxt)" : undefined} note={!!stuck && <Link to="/runs" search={{ tab: "failed" }} className="crumb">Ver</Link>} />
+					<Stat name={t("Presas")} value={stuck === undefined ? "…" : count(stuck)} color={stuck ? "var(--rtxt)" : undefined} note={!!stuck && <Link to="/runs" search={{ tab: "failed" }} className="crumb">{t("Ver")}</Link>} />
 				</section>
 			</div>
-			<Panel title={`Execuções ${said}`} right={since && <Since at={since} />}>
-				<Lines label={`Execuções ${said}`} lines={[{ name: "Execuções", color: "var(--green)", points }]} start={start} end={end} step={step} format={(value) => count(value)} />
+			<Panel title={t("Execuções {said}", { said })} right={since && <Since at={since} />}>
+				<Lines label={t("Execuções {said}", { said })} lines={[{ name: t("Execuções"), color: "var(--green)", points }]} start={start} end={end} step={step} format={(value) => count(value)} />
 			</Panel>
 			<div className="halves">
-				<Panel title="Mais usados">
+				<Panel title={t("Mais usados")}>
 					<Rank
 						rows={ranked(used?.data ?? [])
 							.slice(0, 6)
@@ -114,11 +115,11 @@ export function Overview({ minutes }: { minutes: number }) {
 							}))}
 					/>
 				</Panel>
-				<Panel title="Mais lentos">
+				<Panel title={t("Mais lentos")}>
 					<Rank
 						rows={slow.slice(0, 6).map(({ labels: { workflow = "", step = "" }, value }) => ({
 							key: `${workflow} ${step}`,
-							title: `${stepName(step)}, em ${split(workflow).name}`,
+							title: t("{name}, em {name2}", { name: stepName(step), name2: split(workflow).name }),
 							name: (
 								<Link to="/w/$" params={{ _splat: workflow }} className="crumb">
 									{stepName(step)}

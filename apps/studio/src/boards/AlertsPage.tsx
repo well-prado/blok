@@ -7,6 +7,7 @@ import { readJson } from "@/blocks/write";
 import { Button, type Column, Empty, MenuItem, Mono, type Place, Popover, type RunLook, Skeleton, Status, Table, below } from "@/ds";
 import { useNow } from "@/lib/clock";
 import { duration } from "@/lib/format";
+import { LOCALE, t } from "@/lib/lang";
 import { split } from "@/lib/names";
 import { Header, Page } from "@/shell/Page";
 import { useSay } from "@/shell/Toasts";
@@ -19,18 +20,18 @@ import { unitText } from "./series";
 const RULES = "alerts/rules.json";
 
 const COLUMNS: Column[] = [
-	{ name: "Alerta", width: "minmax(220px, 1.3fr)" },
-	{ name: "Agora", width: "minmax(150px, .9fr)" },
-	{ name: "Avisa quando", width: "minmax(170px, 1fr)" },
-	{ name: "Quem recebe", width: "minmax(140px, .9fr)" },
+	{ name: t("Alerta"), width: "minmax(220px, 1.3fr)" },
+	{ name: t("Agora"), width: "minmax(150px, .9fr)" },
+	{ name: t("Avisa quando"), width: "minmax(170px, 1fr)" },
+	{ name: t("Quem recebe"), width: "minmax(140px, .9fr)" },
 	{ name: "", width: "160px", align: "right" },
 ];
 
 /** Without the file of the rules, only what is wrong is known. */
 const BARE: Column[] = [
-	{ name: "Alerta", width: "minmax(220px, 1.3fr)" },
-	{ name: "Agora", width: "minmax(130px, .7fr)" },
-	{ name: "O que houve", width: "minmax(220px, 1.6fr)" },
+	{ name: t("Alerta"), width: "minmax(220px, 1.3fr)" },
+	{ name: t("Agora"), width: "minmax(130px, .7fr)" },
+	{ name: t("O que houve"), width: "minmax(220px, 1.6fr)" },
 	{ name: "", width: "130px", align: "right" },
 ];
 
@@ -42,14 +43,14 @@ const nameIn = (alert: AlertView) => titleOf(alert.labels.alertname ?? alert.rul
 /** What the rule says, without the workflow's id: the line already has its name. */
 const whyOf = ({ annotations: { summary }, labels: { workflow } }: AlertView) => (workflow && summary?.startsWith(`${workflow}: `) ? summary.slice(workflow.length + 2) : summary);
 
-const DAY = new Intl.DateTimeFormat("pt-BR", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-const TIME = new Intl.DateTimeFormat("pt-BR", { hour: "2-digit", minute: "2-digit" });
+const DAY = new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const TIME = new Intl.DateTimeFormat(LOCALE, { hour: "2-digit", minute: "2-digit" });
 const until = (at: number) => (at - Date.now() < 86_400_000 ? TIME.format(at) : DAY.format(at));
 
 const HOURS = [
-	{ hours: 1, text: "Por 1 hora" },
-	{ hours: 4, text: "Por 4 horas" },
-	{ hours: 24, text: "Por 1 dia" },
+	{ hours: 1, text: t("Por 1 hora") },
+	{ hours: 4, text: t("Por 4 horas") },
+	{ hours: 24, text: t("Por 1 dia") },
 ];
 
 /**
@@ -80,13 +81,13 @@ export function AlertsPage() {
 	const [open, setOpen] = useState<Line | "new">();
 	const rows = linesOf(file, shown(alerts.data?.alerts ?? [], silences));
 	return (
-		<Page label="Alertas">
-			<Header title="Painéis" />
+		<Page label={t("Alertas")}>
+			<Header title={t("Painéis")} />
 			<div className="page-body scr">
 				<BoardBar at="/panels/alerts">
 					{can.build && file && !alerts.isError && (
 						<Button variant="primary" icon="plus" onClick={() => setOpen("new")}>
-							Novo alerta
+							{t("Novo alerta")}
 						</Button>
 					)}
 				</BoardBar>
@@ -105,7 +106,7 @@ export function AlertsPage() {
 				) : rows.length ? (
 					<section className="gp runs-list alert-lines">
 						<Table
-							label="Alertas"
+							label={t("Alertas")}
 							columns={file ? COLUMNS : BARE}
 							minWidth={file ? 940 : 760}
 							rows={rows.map((line) => {
@@ -121,7 +122,7 @@ export function AlertsPage() {
 											{workflow && <span style={{ color: "var(--t3)" }}>{split(workflow).name}</span>}
 										</Status>,
 										<span key="now" title={alert && whyOf(alert)} style={{ color: `var(--${alert?.status === "firing" ? "rtxt" : "t2"})` }}>
-											{alert ? said(alert, silences, now) : "tudo certo"}
+											{alert ? said(alert, silences, now) : t("tudo certo")}
 										</span>,
 										...(file
 											? [
@@ -129,11 +130,11 @@ export function AlertsPage() {
 														{rule && whenOf(rule)}
 													</span>,
 													<span key="who" style={{ color: `var(--${line.notify.length ? "t2" : "t3"})` }}>
-														{rule && (line.notify.map(targetText).join(", ") || "ninguém")}
+														{rule && (line.notify.map(targetText).join(", ") || t("ninguém"))}
 													</span>,
 													<span key="do" className="row-do">
 														{quiet}
-														{can.build && line.at && <Button compact icon="edit" label={`Mudar ${titleOf(rule?.alert ?? "", rule?.annotations)}`} onClick={() => setOpen(line)} />}
+														{can.build && line.at && <Button compact icon="edit" label={t("Mudar {name}", { name: titleOf(rule?.alert ?? "", rule?.annotations) })} onClick={() => setOpen(line)} />}
 													</span>,
 												]
 											: [
@@ -149,7 +150,7 @@ export function AlertsPage() {
 					</section>
 				) : (
 					<div className="page-mid">
-						<Empty shape="hbb" state="ok" title="Tudo certo" />
+						<Empty shape="hbb" state="ok" title={t("Tudo certo")} />
 					</div>
 				)}
 			</div>
@@ -161,10 +162,10 @@ export function AlertsPage() {
 function said(alert: AlertView, silences: Silence[], now: number): string {
 	if (alert.status === "silenced") {
 		const ends = Math.max(0, ...silences.filter((one) => alert.silencedBy.includes(one.id)).map((one) => one.endsAt));
-		return ends ? `silêncio até ${until(ends)}` : "silêncio";
+		return ends ? t("silêncio até {time}", { time: until(ends) }) : t("silêncio");
 	}
-	if (alert.status === "resolved") return "passou";
-	return `há ${duration(Math.max(1000, now - (alert.firedAt ?? alert.activeAt)))}`;
+	if (alert.status === "resolved") return t("passou");
+	return t("há {time}", { time: duration(Math.max(1000, now - (alert.firedAt ?? alert.activeAt))) });
 }
 
 function Quiet({ alert }: { alert: AlertView }) {
@@ -177,20 +178,20 @@ function Quiet({ alert }: { alert: AlertView }) {
 	};
 	if (alert.status === "silenced") {
 		return (
-			<Button compact variant="secondary" icon="bell" disabled={silence.isPending} onClick={() => send({ end: alert.silencedBy }, "Avisa de novo")}>
-				Avisar
+			<Button compact variant="secondary" icon="bell" disabled={silence.isPending} onClick={() => send({ end: alert.silencedBy }, t("Avisa de novo"))}>
+				{t("Avisar")}
 			</Button>
 		);
 	}
 	return (
 		<>
 			<Button compact variant="secondary" icon="bell" selected={!!at} disabled={silence.isPending} onClick={(event) => setAt(at ? null : below(event.currentTarget, 160, "right"))}>
-				Silenciar
+				{t("Silenciar")}
 			</Button>
 			{at && (
-				<Popover label="Silenciar" at={at} width={160} onClose={() => setAt(null)}>
+				<Popover label={t("Silenciar")} at={at} width={160} onClose={() => setAt(null)}>
 					{HOURS.map(({ hours, text }) => (
-						<MenuItem key={hours} onClick={() => send({ labels: alert.labels, hours }, "Alerta em silêncio")}>
+						<MenuItem key={hours} onClick={() => send({ labels: alert.labels, hours }, t("Alerta em silêncio"))}>
 							{text}
 						</MenuItem>
 					))}

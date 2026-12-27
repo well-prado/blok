@@ -1,6 +1,6 @@
 # Versioning and support policy
 
-Status: **accepted** (2026-12-21, Wellington), from the first release after the beta (Plane BLOK-20).
+Status: **accepted** (2026-12-21), from the first release after the beta.
 
 How BLOK numbers its releases, what each number promises, and how long a release is
 supported. The shape of the files an app writes is covered in more detail by the

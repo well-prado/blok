@@ -4,6 +4,7 @@ import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { queries, useAbout } from "@/api/hooks";
 import { LOOK, WORD, shapeOf } from "@/canvas/silhouette";
 import { Divider, Icon, Keys, Mono, Silhouette, Status, cx } from "@/ds";
+import { t } from "@/lib/lang";
 import { hasPlace } from "@/shell/areas";
 import { useActions, useFound } from "./api";
 import { type FoundRow, rowsOf } from "./rows";
@@ -55,7 +56,7 @@ export function Finder({ onClose }: { onClose: () => void }) {
 		<dialog
 			ref={box}
 			className="dlg app finder"
-			aria-label="Buscar"
+			aria-label={t("Buscar")}
 			onCancel={(event) => {
 				event.preventDefault();
 				onClose();
@@ -69,13 +70,13 @@ export function Finder({ onClose }: { onClose: () => void }) {
 					<Icon name="search" size={18} />
 					<input
 						role="combobox"
-						aria-label="Buscar"
+						aria-label={t("Buscar")}
 						aria-expanded={rows.length > 0}
 						aria-controls={list}
 						aria-activedescendant={rows.length ? `${list}-${chosen}` : undefined}
 						autoComplete="off"
 						spellCheck={false}
-						placeholder="Buscar"
+						placeholder={t("Buscar")}
 						value={typed}
 						onChange={(event) => {
 							setTyped(event.target.value);
@@ -85,7 +86,7 @@ export function Finder({ onClose }: { onClose: () => void }) {
 					/>
 					<Keys keys={["esc"]} />
 				</label>
-				<div id={list} role="listbox" aria-label="Resultados" className="finder-list scr">
+				<div id={list} role="listbox" aria-label={t("Resultados")} className="finder-list scr">
 					{rows.map((row, index) => (
 						<div key={row.key} role="presentation">
 							{row.group !== rows[index - 1]?.group && <Divider />}
@@ -113,7 +114,7 @@ export function Finder({ onClose }: { onClose: () => void }) {
 						<>
 							<Divider />
 							<p role="status" className="finder-none">
-								{found.isError ? "A busca não respondeu" : reading ? "Buscando" : "Nada com esse nome"}
+								{found.isError ? t("A busca não respondeu") : reading ? t("Buscando") : t("Nada com esse nome")}
 							</p>
 						</>
 					)}

@@ -1,15 +1,16 @@
 import { count } from "@/lib/format";
+import { LOCALE, t } from "@/lib/lang";
 import type { Filter, Key, Line, Lines, Look, Op, Rows, TableColumn, TableRow } from "./api";
 
-const KIND: Partial<Record<TableColumn["kind"], string>> = { text: "texto", bool: "sim ou não", time: "data", json: "json", bytes: "arquivo" };
+const KIND: Partial<Record<TableColumn["kind"], string>> = { text: t("texto"), bool: t("sim ou não"), time: t("data|day"), json: "json", bytes: t("arquivo") };
 
 /** What a column holds, in a word. */
 export function kindOf({ kind, type }: Pick<TableColumn, "kind" | "type">): string {
-	if (kind === "number") return /int|serial/i.test(type) ? "inteiro" : "número";
+	if (kind === "number") return /int|serial/i.test(type) ? t("inteiro") : t("número");
 	return KIND[kind] ?? type.toLowerCase();
 }
 
-export const OPS: Record<Op, string> = { is: "é", isNot: "não é", contains: "contém", over: "maior que", under: "menor que", empty: "está vazio", filled: "tem valor" };
+export const OPS: Record<Op, string> = { is: t("é"), isNot: t("não é"), contains: t("contém"), over: t("maior que"), under: t("menor que"), empty: t("está vazio"), filled: t("tem valor") };
 
 export const valued = (op: Op) => op !== "empty" && op !== "filled";
 
@@ -35,7 +36,7 @@ export const ordered = (column: TableColumn) => !column.hidden && !["json", "byt
 const yes = (text: string) => ["true", "t", "1"].includes(text.toLowerCase());
 
 export function filterText({ column, op, value }: Filter, of?: TableColumn): string {
-	const said = of?.kind === "bool" ? (yes(value) ? "sim" : "não") : value;
+	const said = of?.kind === "bool" ? (yes(value) ? t("sim") : t("não")) : value;
 	return `${column} ${OPS[op]}${valued(op) ? ` ${said}` : ""}`;
 }
 
@@ -44,14 +45,14 @@ export const rowsText = (rows: Rows | null) => (rows ? `${rows.sure === "guess" 
 
 /** `1 a 50 de 48.210`, or `5 linhas` when they are all here. */
 export function pageText({ from, rows, more, total }: Lines): string {
-	if (!from && !more) return rows.length === 1 ? "1 linha" : `${count(rows.length)} linhas`;
-	const sure = { exact: "de", guess: "de cerca de", atLeast: "de mais de" };
+	if (!from && !more) return rows.length === 1 ? t("1 linha") : t("{count} linhas", { count: count(rows.length) });
+	const sure = { exact: t("de"), guess: t("de cerca de"), atLeast: t("de mais de") };
 	const of = total ? ` ${sure[total.sure]} ${count(total.count)}` : "";
-	return `${count(from + 1)} a ${count(from + rows.length)}${of}`;
+	return t("{count} a {count2}{of}", { count: count(from + 1), count2: count(from + rows.length), of });
 }
 
-const DAY = new Intl.DateTimeFormat("pt-BR", { day: "numeric", month: "short" });
-const YEAR = new Intl.DateTimeFormat("pt-BR", { day: "numeric", month: "short", year: "numeric" });
+const DAY = new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "short" });
+const YEAR = new Intl.DateTimeFormat(LOCALE, { day: "numeric", month: "short", year: "numeric" });
 const short = (text: string) => text.replaceAll(" de ", " ").replace(".", "");
 const two = (value: number) => String(value).padStart(2, "0");
 
@@ -61,8 +62,8 @@ const calendar = (date: Date, today: Date) => short((date.getFullYear() === toda
 
 function day(date: Date, today: Date): string {
 	const apart = Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime() - new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()) / 86_400_000);
-	if (apart === 0) return "hoje";
-	if (apart === 1) return "ontem";
+	if (apart === 0) return t("hoje");
+	if (apart === 1) return t("ontem");
 	return calendar(date, today);
 }
 
@@ -78,7 +79,7 @@ export function dateText(text: string, now: number): string {
 	const today = new Date(now);
 	const written = new Date(Number(year), Number(month) - 1, Number(date), Number(hour ?? 0), Number(minute ?? 0), Number(second));
 	if (!hour) return day(written, today);
-	if (!zone) return `${calendar(written, today)}, ${clock(written)}`;
+	if (!zone) return t("{value}, {time}", { value: calendar(written, today), time: clock(written) });
 	const offset = zone === "Z" ? 0 : Number(`${zone[0]}1`) * (Number(zone.slice(1, 3)) * 60 + Number(zone.replace(":", "").slice(3) || 0));
 	const at = new Date(Date.UTC(Number(year), Number(month) - 1, Number(date), Number(hour), Number(minute) - offset, Number(second)));
 	return `${day(at, today)}, ${clock(at)}`;
@@ -96,7 +97,7 @@ export function stamp(column: Pick<TableColumn, "name" | "kind">, text: string, 
 /** A value in the list. */
 export function cellText(column: TableColumn, text: string, now: number): string {
 	if (column.kind === "time") return dateText(text, now);
-	if (column.kind === "bool") return yes(text) ? "sim" : "não";
+	if (column.kind === "bool") return yes(text) ? t("sim") : t("não");
 	return stamp(column, text, now) ?? text;
 }
 
@@ -140,8 +141,8 @@ export function asJson(line: Line, shown: string[], columns: TableColumn[]): str
 export function groupsOf(tables: TableRow[]): { title: string; tables: TableRow[] }[] {
 	const blocks = [...new Set(tables.flatMap((table) => table.block ?? []))].sort();
 	return [
-		{ title: "Do app", tables: tables.filter((table) => !table.block) },
-		...blocks.map((block) => ({ title: `Do bloco ${block.replace(/^@blok\//, "")}`, tables: tables.filter((table) => table.block === block) })),
+		{ title: t("Do app"), tables: tables.filter((table) => !table.block) },
+		...blocks.map((block) => ({ title: t("Do bloco {block}", { block: block.replace(/^@blok\//, "") }), tables: tables.filter((table) => table.block === block) })),
 	].filter((group) => group.tables.length);
 }
 

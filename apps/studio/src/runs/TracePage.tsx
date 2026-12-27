@@ -5,6 +5,7 @@ import { app } from "@/api/client";
 import { queries, useAbout } from "@/api/hooks";
 import { Button, Empty, Mark, type Span, type Tone, Skeleton, Trace } from "@/ds";
 import { duration } from "@/lib/format";
+import { t } from "@/lib/lang";
 import { split, stepName } from "@/lib/names";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { runName } from "./Actions";
@@ -76,8 +77,8 @@ export function TracePage({ id }: { id: string }) {
 	const drawn = spans.data && drawTrace(spans.data, name);
 	const workflow = run.data?.run.workflow;
 	return (
-		<Page label="Rastro">
-			<Header path={["Execuções"]} title={run.data ? runName(run.data.run) : ""} />
+		<Page label={t("Rastro")}>
+			<Header path={[t("Execuções")]} title={run.data ? runName(run.data.run) : ""} />
 			{run.isError || spans.isError ? (
 				<Trouble error={run.error ?? spans.error} retry={() => Promise.all([run.refetch(), spans.refetch()])} />
 			) : (
@@ -92,13 +93,13 @@ export function TracePage({ id }: { id: string }) {
 						<span style={{ flex: 1 }} />
 						{workflow && (
 							<Button variant="secondary" icon="flow" onClick={() => go({ to: "/w/$", params: { _splat: workflow }, search: { view: "runs", run: id } })}>
-								Ver no canvas
+								{t("Ver no canvas")}
 							</Button>
 						)}
 					</div>
 					{drawn && !drawn.rows.length ? (
 						<div className="page-mid">
-							<Empty shape="hbb" title="Sem rastro desta execução" />
+							<Empty shape="hbb" title={t("Sem rastro desta execução")} />
 						</div>
 					) : (
 						<section className="gp runs-list trace-list" aria-busy={!drawn}>
@@ -128,8 +129,8 @@ export function RunDoor({ id }: { id: string }) {
 		if (workflow) go({ to: "/w/$", params: { _splat: workflow }, search: { view: "runs", run: id }, replace: true });
 	}, [workflow, go, id]);
 	return (
-		<Page label="Execução">
-			<Header path={["Execuções"]} title="" />
+		<Page label={t("Execução")}>
+			<Header path={[t("Execuções")]} title="" />
 			{run.isError && <Trouble error={run.error} retry={run.refetch} />}
 		</Page>
 	);

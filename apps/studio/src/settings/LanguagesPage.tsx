@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Button, Dialog, Mono, Panel, Skeleton, Status, Table } from "@/ds";
+import { t } from "@/lib/lang";
 import { Trouble } from "@/shell/Page";
 import { useSay } from "@/shell/Toasts";
 import { Places } from "./Places";
@@ -7,9 +8,9 @@ import { type Language, useLanguages } from "./api";
 import { languageOf } from "./words";
 
 const COLUMNS = [
-	{ name: "Linguagem", width: "minmax(160px, 1fr)" },
-	{ name: "Versão", width: "minmax(120px, 1fr)" },
-	{ name: "Neste app", width: "minmax(100px, 1fr)" },
+	{ name: t("Linguagem"), width: "minmax(160px, 1fr)" },
+	{ name: t("Versão"), width: "minmax(120px, 1fr)" },
+	{ name: t("Neste app"), width: "minmax(100px, 1fr)" },
 	{ name: "", width: "110px", align: "right" as const },
 ];
 
@@ -28,7 +29,7 @@ export function LanguagesPage() {
 			) : (
 				<Panel>
 					<Table
-						label="Linguagens"
+						label={t("Linguagens")}
 						columns={COLUMNS}
 						minWidth={540}
 						rows={rows.map((one) => ({
@@ -38,14 +39,14 @@ export function LanguagesPage() {
 									{one.displayName}
 								</Status>,
 								<Mono key="version" color={one.ready ? "t2" : "t3"}>
-									{languageOf(one).version || (one.ready ? "" : "falta")}
+									{languageOf(one).version || (one.ready ? "" : t("falta"))}
 								</Mono>,
 								<span key="here" style={{ color: "var(--t2)" }}>
-									{one.enabled ? "Ligada" : ""}
+									{one.enabled ? t("Ligada") : ""}
 								</span>,
 								!one.ready && (
-									<Button key="install" compact variant="secondary" label={`Instalar ${one.displayName}`} onClick={() => setMissing(one)}>
-										Instalar
+									<Button key="install" compact variant="secondary" label={t("Instalar {displayName}", { displayName: one.displayName })} onClick={() => setMissing(one)}>
+										{t("Instalar")}
 									</Button>
 								),
 							],
@@ -64,16 +65,16 @@ function Install({ language, onClose }: { language: Language; onClose: () => voi
 	const { missing } = languageOf(language);
 	const copy = (text: string) =>
 		navigator.clipboard.writeText(text).then(
-			() => say({ text: "Comando copiado" }),
-			() => say({ text: "O navegador não deixou copiar", color: "red" }),
+			() => say({ text: t("Comando copiado") }),
+			() => say({ text: t("O navegador não deixou copiar"), color: "red" }),
 		);
 	return (
-		<Dialog title={`Instalar ${language.displayName}`} width={560} onClose={onClose}>
+		<Dialog title={t("Instalar {displayName}", { displayName: language.displayName })} width={560} onClose={onClose}>
 			<div className="st-form">
 				{missing.map((one) => (
 					<div key={one.binary} className="st-command">
 						<Mono>{one.installInstruction}</Mono>
-						<Button compact icon="copy" label="Copiar" onClick={() => copy(one.installInstruction)} />
+						<Button compact icon="copy" label={t("Copiar")} onClick={() => copy(one.installInstruction)} />
 					</div>
 				))}
 			</div>

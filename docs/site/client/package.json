@@ -8,7 +8,10 @@
     "build:ssr": "test ! -f src/ssr.tsx || vite build --ssr src/ssr.tsx"
   },
   "dependencies": {
+    "@fontsource-variable/geist": "^6.0.1",
+    "@fontsource-variable/geist-mono": "^6.0.1",
     "@inertiajs/react": "^3.0.0",
+    "highlight.js": "^11.13.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

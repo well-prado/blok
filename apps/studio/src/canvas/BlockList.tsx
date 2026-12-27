@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Tile, cx, tone } from "@/ds";
 import { duration } from "@/lib/format";
+import { t } from "@/lib/lang";
 import type { Block, Graph, Item, Sequence } from "./graph";
 import { refOf } from "./graph";
 import { type Look, type Play, lookAt } from "./play";
@@ -21,7 +22,7 @@ interface Props {
 /** The blocks one under the other, for a phone: the same workflow as the canvas, to read with a thumb. */
 export function BlockList(p: Props) {
 	return (
-		<ol className="flow" aria-label="Blocos">
+		<ol className="flow" aria-label={t("Blocos")}>
 			{p.graph.starts.map((block) => (
 				<Step key={block.id} {...p} block={block} />
 			))}
@@ -68,8 +69,8 @@ function Step({ block, ...p }: Props & { block: Block }) {
 	const inside = block.steps;
 	const within = !!inside?.some((step) => step.id === p.openId);
 	const failed = record?.steps.find((step) => step.state === "failed");
-	const sub = start ? "começo" : look === "skip" ? "não rodou" : block.kind === "wait" && look === "fail" ? "venceu" : failed ? (failed.error ?? "falhou") : lineOf(record) || (inside ? inside.map((step) => step.name).join(", ") : block.kind === "decision" ? `${block.exits?.length ?? 2} saídas` : refOf(block));
-	const right = look === "undone" ? "desfeito" : look === "undo" ? "desfazendo" : look === "run" ? "agora" : record ? duration(record.endMs - record.startMs) : "";
+	const sub = start ? t("começo") : look === "skip" ? t("não rodou") : block.kind === "wait" && look === "fail" ? t("venceu") : failed ? (failed.error ?? t("falhou")) : lineOf(record) || (inside ? inside.map((step) => step.name).join(", ") : block.kind === "decision" ? t("{count} saídas", { count: block.exits?.length ?? 2 }) : refOf(block));
+	const right = look === "undone" ? t("desfeito") : look === "undo" ? t("desfazendo") : look === "run" ? t("agora") : record ? duration(record.endMs - record.startMs) : "";
 	const color = look === "fail" ? "rtxt" : look === "undone" || look === "undo" ? "atxt" : look === "run" ? "gtxt" : "t3";
 	const details = open ? p.opened(block) : null;
 	const name = (start && [block.start?.word, block.start?.sub].filter(Boolean).join(" ")) || block.name;
@@ -83,7 +84,7 @@ function Step({ block, ...p }: Props & { block: Block }) {
 						<span className="m cut">{sub}</span>
 					</span>
 					<span className="m" style={{ fontSize: 13, color: tone(color) }}>
-						{block.off ? "desligado" : right}
+						{block.off ? t("desligado") : right}
 					</span>
 				</button>
 				{details && (

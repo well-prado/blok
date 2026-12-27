@@ -61,6 +61,10 @@ echo "host all all 10.91.0.0/16 trust" >>"$work/pg/data/pg_hba.conf"
 as_pg "$pg_bin/pg_ctl" -D "$work/pg/data" -l "$work/pg/log" -w start \
   -o "-p $port -c listen_addresses=* -c unix_socket_directories=''" >/dev/null
 
+# The image just imported is still in memory only. The kernel writes it out 30 s later, in the middle of
+# the measured wakes, and the wakes of those seconds took 1 to 2 s (BLOK-554): have it done before.
+sync
+
 # The gateway of the test's app (port 3190), which is this machine.
 export BLOK_SLEEP_PG="postgres://blok@10.91.49.217:$port/postgres"
 BLOK_RESILIENCE_BIN=$blokctl "$test" on_podman_and_gvisor --ignored --nocapture --test-threads=1

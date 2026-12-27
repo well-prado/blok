@@ -40,6 +40,8 @@ pub struct Waiting {
     /// Each workflow's file it changes, with what it would hold, or nothing when it goes: to be
     /// checked.
     pub workflows: Vec<(String, Option<String>)>,
+    /// The names of the queries it changes.
+    pub queries: Vec<String>,
 }
 
 #[async_trait]

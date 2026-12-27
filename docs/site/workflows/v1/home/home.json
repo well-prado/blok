@@ -1,6 +1,7 @@
 {
   "$schema": "../../../.blok/project-workflow.schema.json",
   "name": "home",
+  "description": "The first page of the documentation: what BLOK is and where each page is.",
   "version": "1.0.0",
   "trigger": {
     "http": {

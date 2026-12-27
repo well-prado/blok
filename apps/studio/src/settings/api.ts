@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ApiError, app, v1 } from "@/api/client";
 import { applyPlan, makePlan, undoPlan, useProjectChange } from "@/api/plans";
+import { t } from "@/lib/lang";
 
 export interface Setting {
 	key: string;
@@ -72,7 +73,7 @@ export function useDeleteRuns(at: number) {
 			let kept: Record<string, number> = {};
 			// The API deletes a page of them and says whether there are more.
 			for (;;) {
-				const answer = await v1<{ deleted: number; more?: boolean; kept?: Record<string, number> }>("/runs/delete", { method: "POST", body: { filter: until(at), reason: "Studio: apagar todas" } });
+				const answer = await v1<{ deleted: number; more?: boolean; kept?: Record<string, number> }>("/runs/delete", { method: "POST", body: { filter: until(at), reason: t("Studio: apagar todas") } });
 				deleted += answer.deleted;
 				kept = answer.kept ?? {};
 				if (!answer.more || !answer.deleted) return { deleted, kept };

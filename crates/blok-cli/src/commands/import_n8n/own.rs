@@ -550,16 +550,6 @@ fn list(node: &Node, kind: &str) -> Translated {
         }
         "sort" => return sort(node),
         "removeDuplicates" => {
-            let seen = node.word("operation");
-            if matches!(
-                seen,
-                "removeItemsSeenInPreviousExecutions" | "clearDeduplicationHistory"
-            ) {
-                return Err(
-                    "it remembers what earlier runs saw: the built-in once/claim@1 does that"
-                        .to_owned(),
-                );
-            }
             let excluded = node.word("compare") == "allFieldsExcept";
             let path = if excluded {
                 "fieldsToExclude"
@@ -807,6 +797,7 @@ fn respond(node: &Node) -> Translated {
             headers.push(format!("location: {}", js.value(node.param("redirectURL"))));
             ("rawText", "\"\"".to_owned())
         }
+        "binary" => ("rawBase64", file_answer(node, &mut js, &mut headers)),
         other => return Err(format!("an answer of the kind \"{other}\"")),
     };
     let status = status.unwrap_or_else(|| normal.to_owned());
@@ -818,6 +809,28 @@ fn respond(node: &Node) -> Translated {
     let mut code = Code::new("respond", vec![Arg::Scoped(body)], js);
     code.others.push(("answer", "array"));
     Ok(step(code, &["items"]))
+}
+
+/// The file a route answers with, whose type is a header unless the node sets one.
+fn file_answer(node: &Node, js: &mut Js, headers: &mut Vec<String>) -> String {
+    js.scope.insert("items".to_owned());
+    js.helpers.insert("file".to_owned());
+    let name = match (node.word("responseDataSource"), node.word("inputFieldName")) {
+        ("set", "") => "\"data\"".to_owned(),
+        ("set", name) => js.value(&Value::String(name.to_owned())),
+        _ => "Object.keys(items[0]?.binary ?? {})[0] ?? \"data\"".to_owned(),
+    };
+    let file = format!("file(items[0]?.binary, {name})");
+    let own_type = entries(node, "options.responseHeaders.entries")
+        .iter()
+        .any(|h| {
+            let name = h["name"].as_str();
+            name.is_some_and(|n| n.eq_ignore_ascii_case("content-type"))
+        });
+    if !own_type {
+        headers.insert(0, format!("\"content-type\": {file}.mimeType"));
+    }
+    format!("{file}.data")
 }
 
 fn extend(body: String, js: Js) -> Made {

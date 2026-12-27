@@ -10,6 +10,7 @@ use blok_domain::BlokError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::evaluator::MISSING;
 use crate::labels::{Labels, fingerprint};
 
 /// The block a notification goes through.
@@ -215,6 +216,9 @@ impl Notification {
         if let Some(description) = self.annotations.get("description") {
             text.push_str("\n\n");
             text.push_str(description);
+        }
+        if let Some(missing) = self.annotations.get(MISSING) {
+            let _ = write!(text, "\n\nNot counted: {missing}.");
         }
         text.push_str("\n\nLabels:");
         for (name, value) in &self.labels {
