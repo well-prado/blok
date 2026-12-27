@@ -62,8 +62,8 @@ The connector fills this in. For a service the catalog does not have, write it b
   `{ "accessToken": "access_token", "realmId": "callback.realmId" }` for a value the service sends back with the person.
 - `{field}` or `{field:default}` in an address reads the client connection: Microsoft's is
   `https://login.microsoftonline.com/{tenant:common}/oauth2/v2.0/token`.
-- What the service does not tell (Xero's `tenantId`) stays in an ordinary connection with the account's name:
-  `blokctl connection add xero --name xero --field tenantId=...`. A node gets both together.
+- What the service does not tell (Harvest's `userAgent`, the name of your app) stays in an ordinary connection with the account's name:
+  `blokctl connection add harvest --name harvest --field userAgent=...`. A node gets both together.
 
 The other keys are in the [blok.json reference](../reference/blok-json.md).
 
@@ -103,6 +103,7 @@ Meta gives a token of about an hour, trades it for one of 60 days, and keeps eac
 - `choose` asks for a list with the token. When it has more than one item, BLOK shows the person a page with a button for each, and nothing
   is connected until they pick. `fields` reads what they picked as `chosen.<path>`; an item without one of those fields is left out. It works
   for any service that lists what a person may use, such as organizations. BLOK reads one page of the list, so ask for enough items.
+  `"only": { "product": "harvest" }` shows only the items with that value.
 - `renew` has the same shape as `exchange` and renews a token with itself, as Instagram does. BLOK asks at half the token's life. A token
   that ended cannot be renewed: an account nobody uses for that long, in an app without `serve --workers`, has to be connected again.
 - `values` gives fields that are the same for every token and are not secret, such as `{ "apiBase": "https://graph.instagram.com/v27.0" }`.

@@ -264,7 +264,8 @@ fn account() -> Value {
                 json!({
                     "url": string("The list, asked with GET and the token as Authorization: Bearer; takes {field} as authorizeUrl does."),
                     "items": string("Where the answer keeps the list (data); the answer itself when unset."),
-                    "label": string("The path, in one of them, of the name the person knows it by.")
+                    "label": string("The path, in one of them, of the name the person knows it by."),
+                    "only": texts("The ones to show, by a path and the value it must have: { \"product\": \"harvest\" } leaves out the accounts of another product.")
                 }),
                 &["url", "label"],
             )

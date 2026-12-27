@@ -55,6 +55,9 @@ pub struct AccountChoice {
     pub items: Option<String>,
     /// The path, in one of them, of the name the person knows it by.
     pub label: String,
+    /// The ones to show, by a path and the value it must have (`product`: `harvest`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub only: BTreeMap<String, String>,
 }
 
 /// One account.

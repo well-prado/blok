@@ -163,6 +163,7 @@ Options every command takes:
   - [`blokctl mcp drafts`](#blokctl-mcp-drafts): List the drafts and which ones wait for you
   - [`blokctl mcp diff`](#blokctl-mcp-diff): Show what a draft changes in the project
   - [`blokctl mcp apply`](#blokctl-mcp-apply): Bring a proposed draft into the project, all of it or nothing, and delete the draft
+  - [`blokctl mcp pr`](#blokctl-mcp-pr): Open a pull request with a proposed draft, with its title, description and notes, and delete the draft. Your files and your branch stay as they are
   - [`blokctl mcp discard`](#blokctl-mcp-discard): Delete a draft
 
 ## blokctl init
@@ -2075,6 +2076,22 @@ blokctl mcp apply [OPTIONS] <DRAFT>
 | --- | --- |
 | `<DRAFT>` |  |
 | `--force` | Also when the agent did not propose it, or changed it since: its checks may not pass. |
+
+## blokctl mcp pr
+
+Open a pull request with a proposed draft, with its title, description and notes, and delete the draft. Your files and your branch stay as they are.
+
+It commits on top of the base branch as it is on `origin`, pushes a new branch, and opens the pull request with GitHub's `gh`; without `gh` it prints the link that opens it.
+
+```text
+blokctl mcp pr [OPTIONS] <DRAFT>
+```
+
+| Argument | Description |
+| --- | --- |
+| `<DRAFT>` |  |
+| `--base <BASE>` | The branch it goes into: the main one of `origin` when unset. |
+| `--branch <BRANCH>` | The new branch: `blok/<draft>` when unset. |
 
 ## blokctl mcp discard
 

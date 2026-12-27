@@ -19,8 +19,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **An `each` that stops (BLOK-419).** `"until": "${look.done} == true"` runs the items one at a time, and none after the one for which it holds.
 - **A workflow without a trigger declares its `input` (BLOK-419),** checked where it is called, and `workflow/describe@1` answers what workflows take.
 
+- **A pull request from an agent's draft (BLOK-481).** `blokctl mcp pr <draft>` commits a proposed draft on top of the main branch of `origin`, pushes it as
+  `blok/<draft>` and opens the pull request with the agent's title, description and notes. Your folder and your branch stay as they are.
+- **`choose` shows only the items that fit (BLOK-523).** `"only": { "product": "harvest" }` in a connected account's `choose` leaves out the others.
+
 ### Fixed
 
+- **`blokctl check` no longer warns about paths that do not exist (BLOK-521).** `no-undo` followed a step's `onError` into the steps after it, though
+  the run ends there. A `run/start@1` with `"wait": false` asked the route to map `child_failed`, and one that queues behind a busy key asked for
+  `run_key_busy`. A contract's `errorInputs` may now name an input with its value: `{ "run_key_busy": ["onBusy=fail"] }`.
 - **A route whose account nobody connected says so (BLOK-499).** It answered 500 "The server could not complete the request.", like a defect of the
   app. `account_not_connected`, `account_needs_reconnect`, `account_refused` and `account_unavailable` now answer 503 with a sentence for the
   caller, or the status the trigger's `errors` gives them. The account's name and the command that connects it stay in the log. A step's

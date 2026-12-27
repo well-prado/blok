@@ -285,11 +285,12 @@ impl Draft {
         std::fs::remove_dir_all(&self.dir).map_err(|e| cli_io("delete the draft", &e))
     }
 
-    /// The files the project changed since the draft was made, among the ones the draft changes.
-    fn conflicts(&self, changes: &[Change]) -> Result<Vec<String>, BlokError> {
+    /// The files that are not in `root` as they were when the draft was made, among the ones it
+    /// changes.
+    fn conflicts(root: &Path, changes: &[Change]) -> Result<Vec<String>, BlokError> {
         let mut found = Vec::new();
         for change in changes {
-            let now = content(&crate::inside::guard(&self.project, &change.path)?)?;
+            let now = content(&crate::inside::guard(root, &change.path)?)?;
             if now != change.before && now != change.after {
                 found.push(change.path.clone());
             }
@@ -299,20 +300,26 @@ impl Draft {
 
     /// Brings the draft's files into the project, all or none.
     pub(super) fn apply(&self) -> Result<Vec<Change>, BlokError> {
+        self.write_to(&self.project, "the project")
+    }
+
+    /// Brings the draft's files into `root`, a checkout of the project the person knows as `place`,
+    /// all or none.
+    pub(super) fn write_to(&self, root: &Path, place: &str) -> Result<Vec<Change>, BlokError> {
         let changes = self.changes()?;
-        let conflicts = self.conflicts(&changes)?;
+        let conflicts = Self::conflicts(root, &changes)?;
         if !conflicts.is_empty() {
             return Err(refused(
                 "draft_conflict",
                 format!(
-                    "These files changed in the project since the draft was made, so nothing was applied: {}. Take what you want by hand from {}, or ask the agent for a new draft.",
+                    "These files are not in {place} as they were when the draft was made, so nothing was changed: {}. Take what you want by hand from {}, or ask the agent for a new draft.",
                     conflicts.join(", "),
                     self.app().display()
                 ),
             ));
         }
         for change in &changes {
-            let file = crate::inside::guard(&self.project, &change.path)?;
+            let file = crate::inside::guard(root, &change.path)?;
             match &change.after {
                 Some(bytes) => {
                     if let Some(parent) = file.parent() {
