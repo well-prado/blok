@@ -26,7 +26,7 @@ export function NodePage({ id }: { id: string }) {
 	const home = { text: "Blocos", link: { to: "/blocks", search: node ? shelfOf(node) : {} } } as const;
 	return (
 		<Page label="Bloco">
-			<Header path={[home]} title={node ? nodeName(node) : id} right={
+			<Header path={[home]} title={node ? nodeName(node) : id} keep right={
 					node?.add ? (
 						can.edit ? (
 							<BringNode node={node} title={nodeName(node)} />

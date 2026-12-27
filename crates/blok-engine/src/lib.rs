@@ -5,6 +5,7 @@
 
 mod ai_usage;
 pub mod budget;
+mod connection_health;
 pub mod context;
 mod deferred;
 pub mod engine;
@@ -21,12 +22,14 @@ mod plan;
 pub mod ports;
 pub mod queries;
 pub mod redact;
+pub mod releases;
 mod request_parts;
 mod response;
 pub mod rest;
 mod revocation;
 pub mod run_search;
 mod run_trace;
+pub use connection_health::{ConnectionHealth, Refusal, Spent};
 pub use run_trace::fresh_id;
 pub mod runtime;
 mod sealed;
@@ -41,6 +44,7 @@ mod stdlib_text;
 mod stdlib_tokens;
 pub mod streams;
 mod streams_admin;
+pub mod streams_move;
 pub mod streams_source;
 pub mod streams_tier;
 pub mod telling;
@@ -53,8 +57,10 @@ pub mod wake;
 pub use ai_usage::{AiDay, AiLimitState, AiSpent, AiUsage};
 pub use context::{CallOptions, NodeContext, ResolvedConnections};
 pub use engine::{
-    CODE_INPUT_NOT_KEPT, Engine, EngineBuilder, FAILURE_GAP_MS, FailedStep, MAX_WORKFLOW_DEPTH,
-    Rerun, RerunAsk, RerunPlan, SubUndos,
+    CODE_INPUT_NOT_KEPT, CODE_NEEDS_CONFIRMATION, CODE_UNKNOWN_STEP, CODE_WORKFLOW_PAUSED,
+    CRON_MARKS, Engine, EngineBuilder, FAILURE_GAP_MS, FailedStep, Given, MAX_WORKFLOW_DEPTH,
+    Outside, PAUSED_QUEUES, Pause, Rerun, RerunAsk, RerunPlan, Stop, StopWhy, SubUndos, Trial,
+    Tried, TryAsk, is_try, placeholders,
 };
 pub use freeze::{BEAT_EVERY, Freeze, Phase, Work, freeze};
 pub use kept_values::{KeepValues, StepValues};
@@ -95,7 +101,8 @@ pub use rest::{Rest, rest};
 pub use revocation::{REVOKED_CHANNEL, revoked_id_key, revoked_token_key};
 pub use run_search::{
     BATCH_TAG, DeletedRuns, KeptWhy, OpenSteps, PATH_MAX, PathStep, RunCursor, RunFacts, RunPage,
-    RunRow, RunSearch, RunState, TAG_VALUE_MAX, hidden_tag, kept_because, path_of, tag_value,
+    RunRow, RunSearch, RunState, TAG_VALUE_MAX, hidden_tag, hidden_tags, kept_because, path_of,
+    tag_value,
 };
 pub use runtime::{FakeBinaryProbe, HostBinaryProbe, RuntimeManager, RuntimePlugin};
 pub use telling::{LogLevel, Measure, MeasureKind, NodeLine, NodeOrigin};

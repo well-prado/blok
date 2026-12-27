@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Button, Mark, type Tone, cx } from "./basics";
 import type { IconName } from "./icons";
@@ -32,6 +32,8 @@ export interface Place {
 /** A floating panel at a place of the window. Escape and a press outside close it. */
 export function Popover(p: { label: string; at: Place; width?: number; role?: "menu" | "dialog"; onClose: () => void; children: ReactNode }) {
 	const box = useRef<HTMLDivElement>(null);
+	// An open dialog makes the rest of the page deaf: what opens from it stands in it.
+	const [home] = useState(() => document.querySelector("dialog[open]") ?? document.body);
 	const close = useRef(p.onClose);
 	close.current = p.onClose;
 	useEffect(() => {
@@ -43,7 +45,8 @@ export function Popover(p: { label: string; at: Place; width?: number; role?: "m
 		const key = (event: KeyboardEvent) => {
 			if (event.key === "Escape") {
 				event.stopPropagation();
-				event.preventDefault(); // or the dialog it is in would close too
+				// The dialog below it stays open.
+				event.preventDefault();
 				close.current();
 			}
 			if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -68,8 +71,7 @@ export function Popover(p: { label: string; at: Place; width?: number; role?: "m
 		<div ref={box} className="pan app over scr" role={p.role ?? "menu"} aria-label={p.label} style={{ ...p.at, width: p.width ?? 240 }}>
 			{p.children}
 		</div>,
-		// An open dialog covers whatever is outside it.
-		[...document.querySelectorAll("dialog[open]")].at(-1) ?? document.body,
+		home,
 	);
 }
 

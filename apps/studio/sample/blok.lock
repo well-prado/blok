@@ -1,0 +1,32 @@
+{
+  "version": "1",
+  "packages": {},
+  "nodes": {
+    "asaas/get-charge@1": {
+      "version": "0.6.0",
+      "source": "https://github.com/well-prado/blok-catalog",
+      "integrity": "sha256:318a4e24a629eeb54b0a0bf60ee7904800c638b08f003ac5c6236ef8ca6e610e",
+      "about": {
+        "connections": {
+          "asaas": {
+            "fields": {
+              "apiBase": "Optional. Default https://api.asaas.com/v3 (production); https://api-sandbox.asaas.com/v3 for a sandbox key.",
+              "apiKey": "The account's API key, $aact_... (secret). Sent in the access_token header.",
+              "webhookToken": "The token set on the Asaas webhook, 32 to 255 characters (secret). Only verify-webhook reads it."
+            },
+            "provider": "asaas"
+          }
+        },
+        "test": {
+          "inputs": {
+            "id": "pay_0000000000000000"
+          },
+          "node": "asaas/get-charge@1",
+          "passes": [
+            "not_found"
+          ]
+        }
+      }
+    }
+  }
+}

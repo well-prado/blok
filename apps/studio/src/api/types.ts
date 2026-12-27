@@ -7,6 +7,8 @@ export interface About {
 	app?: string;
 	signIn: boolean;
 	signedIn?: boolean;
+	/** Who is in: null in `dev`, where nobody signs in. */
+	who?: { name: string; keyId: string | null; expiresAtMs: number | null } | null;
 	can?: Partial<Record<"see" | "operate" | "edit" | "seeValues" | "keys" | "test" | "try", boolean>>;
 	keeps?: { history: boolean; stepOutputs: string; stepValues: string };
 }
@@ -130,6 +132,8 @@ export interface WorkflowInfo {
 	hash?: string;
 	editable?: boolean;
 	paused?: { by: string | null; reason: string | null; sinceMs: number };
+	/** Nobody saved it yet: it is only a draft of the Studio. */
+	draft?: boolean;
 	/** Its blocks as letters; an older app does not say it. */
 	shape?: string;
 }

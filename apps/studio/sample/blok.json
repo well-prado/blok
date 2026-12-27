@@ -5,7 +5,26 @@
   "blok": "3.0.0-beta.42",
   "runtimes": {
     "enabled": {
-      "runtime.nodejs": {}
+      "runtime.nodejs": {},
+      "runtime.bun": {}
+    }
+  },
+  "connections": {
+    "accounts": {
+      "planilhas": {
+        "client": "planilhas-app",
+        "authorizeUrl": "http://localhost:3999/entrar",
+        "tokenUrl": "http://localhost:3999/token",
+        "scopes": [
+          "planilhas"
+        ]
+      }
+    }
+  },
+  "budgets": {
+    "asaas": {
+      "limit": 25000,
+      "per": "24h"
     }
   },
   "observability": {

@@ -131,6 +131,7 @@ function Workbench({ node, contract, code, test }: { node: NodeDetail; contract:
 					{ text: "Blocos", link: { to: "/blocks" } },
 				]}
 				title={nodeName(node)}
+				keep
 				right={
 					<>
 						<Button onClick={() => go({ to: "/blocks/node/$", params: { _splat: node.id } })}>Ver ficha</Button>

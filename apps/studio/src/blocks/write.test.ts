@@ -47,7 +47,7 @@ it("offers the languages there are, and how to install the others", () => {
 });
 
 describe("a plan", () => {
-	const file = (name: string, change: "added" | "changed" = "added") => ({ file: name, change, lines: { added: 1, removed: 0 } });
+	const file = (name: string, change: "added" | "changed" = "added") => ({ file: name, change, conflict: false, lines: { added: 1, removed: 0 } });
 	it("counts a block once and a test never", () => {
 		const all = groups([file("nodes/v1/a/a.contract.json"), file("nodes/v1/a/a.mjs"), file("workflows/v1/b/b.json"), file("workflows/v1/b/b.test.json"), file("blok.json", "changed")]);
 		expect(all.map(([kind, files]) => [kind, files.length])).toEqual([

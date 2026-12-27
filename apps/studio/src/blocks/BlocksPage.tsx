@@ -5,7 +5,7 @@ import { useCan } from "@/api/hooks";
 import { type NodeKind, failing, nodeQueries } from "@/api/nodes";
 import type { NodeRow } from "@/api/types";
 import { iconFor, iconOf } from "@/canvas/graph";
-import { Button, Cap, Caps, Chip, Empty, Mono, Search, Skeleton, Tabs } from "@/ds";
+import { Button, Cap, CapGrid, Chip, Empty, Mono, Search, Skeleton, Tabs } from "@/ds";
 import { count } from "@/lib/format";
 import { Header, Page, Trouble } from "@/shell/Page";
 import { Command } from "@/shell/copy";
@@ -108,7 +108,7 @@ function Found({ at, nodes, search }: { at: Shelf; nodes: NodeRow[]; search: Blo
 	}
 	if (groups.length) {
 		return (
-			<Caps>
+			<CapGrid>
 				{groups.map((one) => (
 					<Cap
 						key={one.name}
@@ -119,11 +119,11 @@ function Found({ at, nodes, search }: { at: Shelf; nodes: NodeRow[]; search: Blo
 						link={{ to: "/blocks", search: { from: "catalog", of: one.name, q: search.q } }}
 					/>
 				))}
-			</Caps>
+			</CapGrid>
 		);
 	}
 	return (
-		<Caps>
+		<CapGrid>
 			{found.map((node) => {
 				const bad = broken.has(node.id);
 				const mine = at === "app";
@@ -140,7 +140,7 @@ function Found({ at, nodes, search }: { at: Shelf; nodes: NodeRow[]; search: Blo
 					/>
 				);
 			})}
-		</Caps>
+		</CapGrid>
 	);
 }
 

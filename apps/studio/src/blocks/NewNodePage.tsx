@@ -3,7 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { ApiError } from "@/api/client";
 import { useAbout, useCan } from "@/api/hooks";
-import { planQueries, plans, refusal } from "@/api/plans";
+import { applyPlan, dropPlan, makePlan, planQueries, planText, refusal, writePlanFile } from "@/api/plans";
 import type { NodeContract, Schema } from "@/api/types";
 import { Button, Input, Mark, Mono, Panel, Skeleton, cx } from "@/ds";
 import { Header, Page, Trouble } from "@/shell/Page";
@@ -23,28 +23,28 @@ interface Wish {
 
 /** The terminal's own new node, with the contract that was asked for, a first answer that fits it and a first test. */
 async function create(wish: Wish): Promise<string> {
-	const plan = await plans.make({ do: "newNode", node: wish.id, runtime: wish.runtime });
+	const plan = await makePlan({ do: "newNode", node: wish.id, runtime: wish.runtime });
 	try {
 		let last = plan;
 		for (const { file } of plan.files) {
-			const after = (await plans.file(plan.id, file)).after ?? "";
+			const after = (await planText(plan.id, file)).after ?? "";
 			if (file.endsWith(".contract.json")) {
 				const contract = readJson<NodeContract & { reuse?: object }>(after) ?? ({} as NodeContract);
 				const { input, output, errors, why } = wish;
-				last = await plans.edit(plan.id, file, pretty({ ...closed({ ...contract, input, output, errors }), reuse: { checked: [], why } }));
+				last = await writePlanFile(plan.id, file, pretty({ ...closed({ ...contract, input, output, errors }), reuse: { checked: [], why } }));
 			} else if (file.endsWith(".test.json")) {
 				const test = readJson<object>(after) ?? {};
-				last = await plans.edit(plan.id, file, pretty({ ...test, cases: [{ name: "responde", input: sample(wish.input), expect: { output: {} } }] }));
+				last = await writePlanFile(plan.id, file, pretty({ ...test, cases: [{ name: "responde", input: sample(wish.input), expect: { output: {} } }] }));
 			} else if (/^nodes\//.test(file)) {
-				last = await plans.edit(plan.id, file, firstCode(file, after, wish.output));
+				last = await writePlanFile(plan.id, file, firstCode(file, after, wish.output));
 			}
 		}
 		const wrong = refusal(last);
 		if (wrong) throw new ApiError(422, wrong.code, wrong.message);
-		await plans.apply(plan.id);
+		await applyPlan(plan.id);
 		return wish.id;
 	} catch (error) {
-		plans.drop(plan.id);
+		dropPlan(plan.id);
 		throw error;
 	}
 }

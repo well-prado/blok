@@ -14,7 +14,7 @@ enum Line<'a> {
 }
 
 /// The unified diff of one file; empty when nothing changed.
-pub(super) fn unified(path: &str, before: Option<&str>, after: Option<&str>) -> String {
+pub(crate) fn unified(path: &str, before: Option<&str>, after: Option<&str>) -> String {
     if before == after {
         return String::new();
     }

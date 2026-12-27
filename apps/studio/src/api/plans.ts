@@ -1,22 +1,17 @@
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ApiError, idPath, v1 } from "./client";
 
-/** What can be brought into the project, or changed in it. Each is a plan first: nothing is written until it is applied. */
+/** What a plan is asked to do (docs/guides/studio-api.md, "Bringing something new into the project"). */
 export type PlanAsk =
 	| { do: "newNode"; node: string; runtime: string }
 	| { do: "addNode"; node: string }
 	| { do: "addConnector"; name: string }
 	| { do: "addRecipe"; name: string; access?: string }
 	| { do: "addBlock"; name: string; adapter?: string; with?: string[]; access?: string }
-	| { do: "write"; files: Record<string, { text: string; base?: string } | null> };
-
-export interface PlanFile {
-	file: string;
-	change: "added" | "changed" | "removed";
-	lines: { added: number; removed: number };
-	from?: string | null;
-	conflict?: boolean;
-}
+	| { do: "write"; files: Record<string, { text: string; base?: string } | null> }
+	| { do: "settings"; set: Record<string, unknown> }
+	| { do: "upgrade"; to?: string }
+	| { do: "addAccount"; name: string; connector: string; client?: string };
 
 export interface Problem {
 	code: string;
@@ -28,15 +23,35 @@ export interface Problem {
 	node?: string | null;
 }
 
+export interface PlanFile {
+	file: string;
+	change: "added" | "changed" | "removed";
+	/** The person and the release changed the same lines. */
+	conflict: boolean;
+	lines: { added: number; removed: number };
+}
+
 export interface Plan {
 	id: string;
 	state: string;
 	files: PlanFile[];
+	said: string;
+	release?: string | null;
 	check?: { ok: boolean; problems: Problem[] } | null;
-	said?: string;
+}
+
+export interface Applied extends Plan {
+	/** What counts only once `blokctl dev` starts again. */
 	restart?: string[];
 	resetDatabase?: boolean;
-	installPackages?: boolean;
+	blokctl?: { installed: boolean; why?: string };
+}
+
+export interface PlanText {
+	before: string | null;
+	after: string | null;
+	diff: string;
+	conflict: { mine: string; theirs: string } | null;
 }
 
 export interface Pack {
@@ -70,15 +85,15 @@ export interface Source {
 	hash: string;
 }
 
-export const plans = {
-	make: (ask: PlanAsk) => v1<Plan>("/plans", { method: "POST", body: ask }),
-	file: (plan: string, file: string) => v1<{ diff: string | null; after: string | null }>(`/plans/${plan}/files/${idPath(file)}`),
-	edit: (plan: string, file: string, text: string) => v1<Plan>(`/plans/${plan}/files/${idPath(file)}`, { method: "PUT", body: { text } }),
-	apply: (plan: string) => v1<Plan>(`/plans/${plan}/apply`, { method: "POST" }),
-	undo: (plan: string) => v1<Plan>(`/plans/${plan}/undo`, { method: "POST" }),
-	/** An answer nobody waits for: the app forgets old plans by itself too. */
-	drop: (plan: string) => v1(`/plans/${plan}`, { method: "DELETE" }).catch(() => undefined),
-};
+const at = (id: string) => `/plans/${encodeURIComponent(id)}`;
+
+export const makePlan = (ask: PlanAsk) => v1<Plan>("/plans", { method: "POST", body: ask });
+export const applyPlan = (id: string) => v1<Applied>(`${at(id)}/apply`, { method: "POST" });
+export const undoPlan = (id: string) => v1<Applied>(`${at(id)}/undo`, { method: "POST" });
+/** An answer nobody waits for: the app forgets old plans by itself too. */
+export const dropPlan = (id: string) => v1(at(id), { method: "DELETE" }).catch(() => undefined);
+export const planText = (id: string, file: string) => v1<PlanText>(`${at(id)}/files/${idPath(file)}`);
+export const writePlanFile = (id: string, file: string, text: string) => v1<Plan>(`${at(id)}/files/${idPath(file)}`, { method: "PUT", body: { text } });
 
 export const planQueries = {
 	shelf: () =>
@@ -89,7 +104,7 @@ export const planQueries = {
 			refetchInterval: (query) => (query.state.data?.catalog === "loading" ? 1_000 : false),
 		}),
 	languages: () => queryOptions({ queryKey: ["languages"], queryFn: async () => (await v1<{ languages: Language[] }>("/languages")).languages, staleTime: 60_000 }),
-	file: (plan: string, file: string) => queryOptions({ queryKey: ["plan", plan, file], queryFn: () => plans.file(plan, file), staleTime: Number.POSITIVE_INFINITY }),
+	file: (plan: string, file: string) => queryOptions({ queryKey: ["plan", plan, file], queryFn: () => planText(plan, file), staleTime: Number.POSITIVE_INFINITY }),
 	/** Nothing, when there is no such file yet. */
 	source: (file: string | undefined) =>
 		queryOptions({
@@ -113,17 +128,22 @@ function useFresh() {
 	};
 }
 
+/** One change of the project's files; every screen then reads the project again. */
+export function useProjectChange<Given, Answer>(change: (given: Given) => Promise<Answer>) {
+	return useMutation<Answer, ApiError, Given>({ mutationFn: change, onSuccess: useFresh() });
+}
+
 /** The first thing the project would not load with, in the check of a plan. */
 export const refusal = (plan: Plan) => plan.check?.problems.find((one) => one.severity === "error");
 
 export function useApply() {
 	const fresh = useFresh();
-	return useMutation({ mutationFn: plans.apply, onSuccess: fresh });
+	return useMutation({ mutationFn: applyPlan, onSuccess: fresh });
 }
 
 export function useUndo() {
 	const fresh = useFresh();
-	return useMutation({ mutationFn: plans.undo, onSuccess: fresh });
+	return useMutation({ mutationFn: undoPlan, onSuccess: fresh });
 }
 
 /**
@@ -134,13 +154,13 @@ export function useWrite() {
 	const fresh = useFresh();
 	return useMutation({
 		mutationFn: async ({ files, force }: { files: Record<string, { text: string; base?: string } | null>; force?: boolean }) => {
-			const plan = await plans.make({ do: "write", files });
+			const plan = await makePlan({ do: "write", files });
 			const wrong = refusal(plan);
 			if (wrong && !force) {
-				await plans.drop(plan.id);
+				await dropPlan(plan.id);
 				throw new ApiError(422, wrong.code, wrong.message, { suggestion: wrong.suggestion });
 			}
-			return plans.apply(plan.id);
+			return applyPlan(plan.id);
 		},
 		onSuccess: fresh,
 	});

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { ApiError } from "@/api/client";
-import { type Plan, type PlanAsk, type PlanFile, planQueries, plans, refusal, useApply } from "@/api/plans";
+import { type Plan, type PlanAsk, type PlanFile, dropPlan, makePlan, planQueries, refusal, useApply } from "@/api/plans";
 import { connectorName } from "@/blocks/words";
 import { Button, Code, Dialog, Icon, Input, Mark, Mono, Select, Skeleton, Tick } from "@/ds";
 import { useSay } from "@/shell/Toasts";
@@ -48,17 +48,17 @@ export function PlanDialog({ title, ask, choices = {}, onClose, onDone }: { titl
 		let made: string | undefined;
 		setPlan(undefined);
 		setError(undefined);
-		plans.make(JSON.parse(whole)).then(
+		makePlan(JSON.parse(whole)).then(
 			(next) => {
 				made = next.id;
-				if (over) plans.drop(next.id);
+				if (over) dropPlan(next.id);
 				else setPlan(next);
 			},
 			(failed) => !over && setError(failed instanceof ApiError ? failed : new ApiError(0, "unknown", String(failed))),
 		);
 		return () => {
 			over = true;
-			if (made && !kept.current) plans.drop(made);
+			if (made && !kept.current) dropPlan(made);
 		};
 	}, [whole]);
 

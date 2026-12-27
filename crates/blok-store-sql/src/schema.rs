@@ -440,6 +440,60 @@ pub const HOST_MIGRATIONS: &[Migration] = &[
         ],
         postgres: &[],
     },
+    // BLOK-496: how many times a stream's group was moved back, so its records run anew.
+    Migration {
+        version: 34,
+        name: "stream_replays",
+        statements: &[
+            "ALTER TABLE blok_stream_offsets ADD COLUMN replays BIGINT NOT NULL DEFAULT 0",
+        ],
+        postgres: &[],
+    },
+    // BLOK-447: the steps whose connection a service refused, until one gets through with it.
+    Migration {
+        version: 35,
+        name: "connection_refusals",
+        statements: &["CREATE TABLE IF NOT EXISTS blok_connection_refusals (
+                connection TEXT NOT NULL,
+                workflow TEXT NOT NULL,
+                step TEXT NOT NULL,
+                node TEXT NOT NULL,
+                code TEXT NOT NULL,
+                run_id TEXT,
+                since_ms BIGINT NOT NULL,
+                last_ms BIGINT NOT NULL,
+                PRIMARY KEY (connection, workflow, step)
+            )"],
+        postgres: &[],
+    },
+    // BLOK-449: what the project was at each release, as what changed since the one before.
+    Migration {
+        version: 36,
+        name: "releases",
+        statements: &[
+            "CREATE TABLE IF NOT EXISTS blok_releases (
+                number BIGINT PRIMARY KEY,
+                hash TEXT NOT NULL,
+                at_ms BIGINT NOT NULL,
+                about TEXT NOT NULL
+            )",
+            "CREATE TABLE IF NOT EXISTS blok_release_items (
+                kind TEXT NOT NULL,
+                id TEXT NOT NULL,
+                number BIGINT NOT NULL,
+                change TEXT NOT NULL,
+                hash TEXT NOT NULL,
+                about TEXT NOT NULL,
+                PRIMARY KEY (kind, id, number)
+            )",
+            "CREATE INDEX IF NOT EXISTS blok_release_items_number ON blok_release_items (number)",
+            "CREATE TABLE IF NOT EXISTS blok_release_parts (
+                hash TEXT PRIMARY KEY,
+                body TEXT NOT NULL
+            )",
+        ],
+        postgres: &[],
+    },
 ];
 
 /// Version 32 (BLOK-423, BLOK-435): who started a run, what it is about and its number among the

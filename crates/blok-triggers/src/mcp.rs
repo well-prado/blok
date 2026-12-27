@@ -311,6 +311,9 @@ impl McpServer {
             body,
             ..caller.request.clone()
         };
+        if let Err(paused) = self.engine.refuse_paused(&tool.workflow_id).await {
+            return Ok(tool_result(id, Err(paused), None));
+        }
         let run_id = tool
             .idempotent
             .then(|| idempotent_run_id(tool, principal.as_ref(), &request));
