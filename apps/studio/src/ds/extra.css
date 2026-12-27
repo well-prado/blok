@@ -271,3 +271,42 @@ button.fault-cell:hover { background: var(--mb); }
 .tr.pick:hover { background: var(--card2); }
 .tests-two { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 16px; align-items: start; }
 @media (max-width: 1180px) { .tests-two { grid-template-columns: minmax(0, 1fr); } }
+
+/* A phone: the page fills it, the areas stand at the foot, the sidebar is a drawer. */
+.phone { height: 100dvh; }
+.phone .page-body { padding: 8px 16px calc(104px + env(safe-area-inset-bottom)); gap: 12px; }
+.phone-top { order: -1; position: relative; z-index: 6; flex: none; background: var(--bg); padding: 0 8px 0 16px; }
+.phone-top > div:first-child { display: flex; align-items: center; gap: 12px; height: 60px; }
+.phone-top h1 { flex: 1; min-width: 0; font-size: 17px; line-height: 24px; font-weight: 500; }
+.phone-top > div:first-child > .b { width: 44px; height: 44px; padding: 0; }
+.phone-top > div:first-child > .b:first-child { margin-left: -12px; }
+.phone-top > :nth-child(2) { margin: 0 8px 8px 0; }
+.phone-logo { display: flex; padding: 12px 0; }
+.phone-dock { position: absolute; z-index: 6; left: 16px; right: 16px; bottom: calc(20px + env(safe-area-inset-bottom)); display: flex; gap: 4px; padding: 6px; border-radius: 16px; }
+.phone-dock > .b { flex: 1; height: 44px; padding: 0; }
+.phone .toast-at { bottom: calc(92px + env(safe-area-inset-bottom)) !important; width: max-content; max-width: calc(100% - 32px); }
+.phone-row { grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; padding: 0 16px; }
+.phone-run { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 36px; }
+.phone-run > .bar { flex-wrap: wrap !important; margin-left: auto; }
+.drawer { position: absolute; inset: 0; z-index: 20; }
+.drawer-back { position: absolute; inset: 0; width: 100%; background: color-mix(in srgb, var(--bg) 60%, transparent); }
+.drawer .sd { height: calc(100dvh - 24px); max-width: calc(100vw - 24px); }
+.run-cards { display: flex; flex-direction: column; gap: 12px; }
+.run-card { border-radius: 16px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; font-size: 14px; line-height: 20px; }
+.run-card > span { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.run-card b { font-weight: 500; }
+
+/* The blocks one under the other. */
+.flow { list-style: none; margin: 0; padding: 2px; display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.flow > li { position: relative; }
+.flow > li:not(:last-child)::after { content: ""; position: absolute; left: 50%; top: 100%; width: 3px; height: 18px; margin-left: -1px; background: var(--wire); }
+.flow .bk { border-radius: 14px; }
+.flow-step { width: 100%; padding: 12px; display: flex; align-items: center; gap: 12px; text-align: left; font-size: 15px; line-height: 20px; font-weight: 500; color: var(--t1); }
+.flow-step:disabled { cursor: default; opacity: 1; }
+.flow-step .cut { display: block; }
+.flow-step .m.cut { font-size: 12px; font-weight: 400; color: var(--t3); }
+.flow-facts { padding: 0 12px 12px; display: flex; flex-direction: column; gap: 10px; }
+.flow-facts pre { margin: 4px 0 0; padding: 8px 10px; border-radius: 9px; background: var(--well); font-size: 12px; line-height: 18px; max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.flow-fork { display: flex; flex-direction: column; gap: 14px; margin-left: 10px; padding-left: 12px; border-left: 2px solid var(--wire); }
+.flow-inside { margin: 14px 0 0 24px; }
+.flow-lane { font-size: 12px; line-height: 16px; color: var(--t3); padding: 0 2px 8px; }

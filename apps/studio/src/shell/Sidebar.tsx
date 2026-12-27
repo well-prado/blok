@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { idPath, v1 } from "@/api/client";
 import { queries, useAbout, useCan } from "@/api/hooks";
 import type { WorkflowInfo } from "@/api/types";
@@ -10,11 +10,12 @@ import { drafted, folderOf } from "@/edit/names";
 import { useFiles } from "@/edit/useFiles";
 import { title } from "@/lib/format";
 import { type Folder, split, tree } from "@/lib/names";
-import { type Theme, useStored } from "@/lib/stored";
+import { useStored } from "@/lib/stored";
 import { type StartShape, lookOf } from "@/lib/triggers";
 import { type News, newsOf } from "./news";
 import { AREAS } from "./areas";
 import { useSay } from "./Toasts";
+import { useNarrow, useTheme } from "./phone";
 import { useSignOut } from "./SignIn";
 
 /** From this many workflows on, the list has a search of its own. */
@@ -60,23 +61,19 @@ function NewsMark({ news }: { news: News }) {
 	);
 }
 
-export function Sidebar() {
+/** `onClose`: it is the drawer of a phone. */
+export function Sidebar({ onClose }: { onClose?: () => void }) {
 	const path = useRouterState({ select: (state) => state.location.pathname });
 	const about = useAbout().data;
 	const [small, setMin] = useStored<boolean>("sidebar-small", false);
-	const min = useNarrow() || small;
-	const [theme, setTheme] = useStored<Theme>("theme", "dark");
+	const min = (useNarrow() || small) && !onClose;
+	const { theme, turn } = useTheme();
 	const [account, setAccount] = useState<Place | null>(null);
 	const stuck = useQuery(queries.count({ status: "stuck" })).data?.total ?? 0;
 	const signOut = useSignOut();
 	const name = about?.app ?? "Studio";
-	const turn = () => {
-		const next = theme === "dark" ? "light" : "dark";
-		document.documentElement.dataset.theme = next;
-		setTheme(next);
-	};
 	return (
-		<aside className={cx("sd gp", min && "min")} aria-label="Barra lateral">
+		<aside className={cx("sd gp", min && "min", onClose && "tc")} aria-label="Barra lateral">
 			<div className="sd-top">
 				{min ? (
 					<button type="button" className="sn" aria-label="Abrir a barra" onClick={() => setMin(false)}>
@@ -88,7 +85,7 @@ export function Sidebar() {
 							<Logo width={34} />
 							<span className="cut">{name}</span>
 						</Link>
-						<SideButton icon="side" label="Recolher a barra" onClick={() => setMin(true)} />
+						{onClose ? <SideButton icon="x" label="Fechar a barra" onClick={onClose} /> : <SideButton icon="side" label="Recolher a barra" onClick={() => setMin(true)} />}
 					</>
 				)}
 			</div>
@@ -130,14 +127,6 @@ export function Sidebar() {
 		</aside>
 	);
 }
-
-const NARROW = matchMedia("(max-width: 760px)");
-const hearNarrow = (tell: () => void) => {
-	NARROW.addEventListener("change", tell);
-	return () => NARROW.removeEventListener("change", tell);
-};
-/** A window with no room for the whole bar. */
-const useNarrow = () => useSyncExternalStore(hearNarrow, () => NARROW.matches);
 
 function SideButton(p: { icon: Parameters<typeof Icon>[0]["name"]; label: string; className?: string; onClick: (event: React.MouseEvent<HTMLButtonElement>) => void }) {
 	return (

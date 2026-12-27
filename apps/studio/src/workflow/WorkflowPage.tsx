@@ -4,6 +4,7 @@ import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { useLiveRun, useLiveWorkflow } from "@/api/live";
 import { queries, useCan } from "@/api/hooks";
 import type { RunDetail, RunRow, WorkflowDetail } from "@/api/types";
+import { BlockList } from "@/canvas/BlockList";
 import { Canvas, type CanvasHandle, type Insets } from "@/canvas/Canvas";
 import { entriesOf, infoOf } from "@/canvas/entries";
 import { type Block, buildGraph } from "@/canvas/graph";
@@ -21,6 +22,7 @@ import { RunActions, runName } from "@/runs/Actions";
 import { Timeline } from "@/runs/Timeline";
 import { useFilm } from "@/runs/useFilm";
 import { Header, Page, Trouble } from "@/shell/Page";
+import { usePhone } from "@/shell/phone";
 import { TestsView } from "@/tests/TestsView";
 import { CODE_WIDTH, CodePanel } from "./CodePanel";
 
@@ -50,6 +52,7 @@ export function WorkflowPage({ id, search }: { id: string; search: WorkflowSearc
 	const go = useNavigate();
 	const { folders, name } = split(id);
 	const can = useCan();
+	const phone = usePhone();
 
 	const change = useCallback(
 		(next: Partial<WorkflowSearch>, replace = false) => go({ to: "/w/$", params: { _splat: id }, search: (old: WorkflowSearch) => ({ ...old, ...next }), replace }),
@@ -63,7 +66,7 @@ export function WorkflowPage({ id, search }: { id: string; search: WorkflowSearc
 		<Tabs
 			label="Partes do workflow"
 			items={[
-				{ value: "canvas", text: can.edit ? "Editar" : "Canvas" },
+				{ value: "canvas", text: phone ? "Blocos" : can.edit ? "Editar" : "Canvas" },
 				{ value: "runs", text: "Execuções" },
 				...(can.edit ? [{ value: "tests", text: "Testes" }] : []),
 			]}
@@ -92,7 +95,8 @@ export function WorkflowPage({ id, search }: { id: string; search: WorkflowSearc
 			</Page>
 		);
 	}
-	if (editable && !watching) return <EditPage id={id} file={detail.data?.workflow.file ?? fileOf(id)} last={run.data ?? null} tabs={tabs} search={search} change={change} />;
+	// A phone shows the blocks; one that is only a draft yet has nowhere else to show.
+	if (editable && !watching && !(phone && detail.data)) return <EditPage id={id} file={detail.data?.workflow.file ?? fileOf(id)} last={run.data ?? null} tabs={tabs} search={search} change={change} />;
 	if (!detail.data && !gone && !(editable && !runId)) {
 		if (watching && search.run && run.isPending) return <Page label={name}>{header}</Page>;
 		return (
@@ -140,6 +144,7 @@ interface BoardProps {
 
 function Board({ loaded, run, watching, runs, search, change }: BoardProps) {
 	const go = useNavigate();
+	const phone = usePhone();
 	const [hovered, setHovered] = useState<string | null>(null);
 	const [zoom, setZoom] = useState(100);
 	const handle = useRef<CanvasHandle | null>(null);
@@ -185,6 +190,19 @@ function Board({ loaded, run, watching, runs, search, change }: BoardProps) {
 		[play, watching, graph, go, playFrom],
 	);
 	const blocks = useMemo(() => [...graph.blocks.values()], [graph]);
+	if (phone) {
+		return (
+			<div className="page-body scr">
+				{watching && run && (
+					<div className="phone-run">
+						<RunName run={run} now={now} old={!!old} />
+						<RunActions key={run.run.id} run={run.run} steps={run.steps} />
+					</div>
+				)}
+				<BlockList graph={graph} play={watching ? play : null} openId={openId} opened={opened} onOpen={onOpen} />
+			</div>
+		);
+	}
 
 	return (
 		<>

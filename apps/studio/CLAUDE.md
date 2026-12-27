@@ -39,5 +39,6 @@ A new area: its folder, its routes in `src/routes.tsx`, and its line in `src/she
 - **The API leads.** A field that is not there yet is optional in `types.ts` and the screen does without it. Ask for a missing
   route instead of working around it.
 - **Every screen has its states**: reading (a skeleton, not a spinner), empty, nothing found, refused, broken with one way on.
+- **A phone (640px and less) looks and acts, it does not edit**: `usePhone()` gives lists in the place of canvases (`BlockList`, the groups of the map, the cards of the runs), `Dock` the areas, and the sidebar is a drawer.
 - Buttons that act show only when `useCan()` says so. An action that cannot be taken back asks for a reason.
 - Motion respects `prefers-reduced-motion`, and everything a mouse does a keyboard does too.

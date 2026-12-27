@@ -1,9 +1,12 @@
-import { type ErrorComponentProps, useRouter } from "@tanstack/react-router";
+import { type ErrorComponentProps, useCanGoBack, useRouter } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { ApiError } from "@/api/client";
-import { Button, Empty, type Shape } from "@/ds";
+import { Button, Empty, Logo, type Shape } from "@/ds";
+import { useDrawer, usePhone, useTheme } from "./phone";
 
 export function Header({ path, title, middle, right }: { path?: string[]; title: string; middle?: ReactNode; right?: ReactNode }) {
+	const phone = usePhone();
+	if (phone) return <PhoneHeader inside={!!path} title={title} middle={middle} />;
 	return (
 		<header className="page-top">
 			<div className="page-side">
@@ -20,6 +23,30 @@ export function Header({ path, title, middle, right }: { path?: string[]; title:
 			<div className="page-side" style={{ justifyContent: "flex-end" }}>
 				{right}
 			</div>
+		</header>
+	);
+}
+
+/** On a phone: the way back or the sidebar, where one is, and the theme. */
+function PhoneHeader({ inside, title, middle }: { inside: boolean; title: string; middle?: ReactNode }) {
+	const router = useRouter();
+	const back = useCanGoBack();
+	const drawer = useDrawer();
+	const { theme, turn } = useTheme();
+	return (
+		<header className="phone-top">
+			<div>
+				{inside ? (
+					<Button icon="left" label="Voltar" onClick={() => (back ? router.history.back() : router.navigate({ to: "/map" }))} />
+				) : (
+					<button type="button" className="phone-logo" aria-label="Abrir a barra" onClick={drawer}>
+						<Logo width={40} />
+					</button>
+				)}
+				<h1 className="cut">{title}</h1>
+				<Button icon="sun" label={theme === "dark" ? "Usar o tema claro" : "Usar o tema escuro"} onClick={turn} />
+			</div>
+			{middle}
 		</header>
 	);
 }
