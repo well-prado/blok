@@ -15,6 +15,36 @@
         "href": "/docs/concepts",
         "slug": "concepts",
         "title": "Concepts"
+      },
+      {
+        "href": "/docs/guides-workflows",
+        "slug": "guides-workflows",
+        "title": "Writing a workflow"
+      },
+      {
+        "href": "/docs/guides-catalog",
+        "slug": "guides-catalog",
+        "title": "Ready parts"
+      },
+      {
+        "href": "/docs/guides-testing",
+        "slug": "guides-testing",
+        "title": "Testing an app"
+      },
+      {
+        "href": "/docs/guides",
+        "slug": "guides",
+        "title": "All guides"
+      },
+      {
+        "href": "/docs/guides-languages",
+        "slug": "guides-languages",
+        "title": "Writing nodes in 13 languages"
+      },
+      {
+        "href": "/docs/guides-modular-projects",
+        "slug": "guides-modular-projects",
+        "title": "A modular project"
       }
     ],
     "section": "Start"
@@ -22,54 +52,29 @@
   {
     "pages": [
       {
-        "href": "/docs/guides",
-        "slug": "guides",
-        "title": "BLOK guides"
-      },
-      {
-        "href": "/docs/guides-auth",
-        "slug": "guides-auth",
-        "title": "Auth: sign-up, login and protected routes"
-      },
-      {
-        "href": "/docs/guides-oidc-provider",
-        "slug": "guides-oidc-provider",
-        "title": "One sign-in for all your apps: `@blok/auth` as an OpenID Connect provider"
-      },
-      {
         "href": "/docs/guides-database",
         "slug": "guides-database",
-        "title": "The project database: migrations, queries, `ctx.sql` and transactions"
-      },
-      {
-        "href": "/docs/guides-realtime",
-        "slug": "guides-realtime",
-        "title": "Realtime: channels, presence and who may use them"
+        "title": "The project database"
       },
       {
         "href": "/docs/guides-query-builders",
         "slug": "guides-query-builders",
-        "title": "Your own query builder, through `ctx.sql`"
+        "title": "Your own query builder, through ctx.sql"
       },
       {
-        "href": "/docs/guides-queues",
-        "slug": "guides-queues",
-        "title": "Queues, background jobs and crons"
+        "href": "/docs/guides-auth",
+        "slug": "guides-auth",
+        "title": "Auth"
       },
       {
-        "href": "/docs/guides-mail",
-        "slug": "guides-mail",
-        "title": "Sending e-mail"
+        "href": "/docs/guides-auth-tenants",
+        "slug": "guides-auth-tenants",
+        "title": "Users per tenant"
       },
       {
-        "href": "/docs/guides-storage",
-        "slug": "guides-storage",
-        "title": "File uploads and storage"
-      },
-      {
-        "href": "/docs/guides-webhooks",
-        "slug": "guides-webhooks",
-        "title": "Webhooks: receiving and sending"
+        "href": "/docs/guides-oidc-provider",
+        "slug": "guides-oidc-provider",
+        "title": "One sign-in for all your apps"
       },
       {
         "href": "/docs/guides-teams",
@@ -82,29 +87,194 @@
         "title": "Billing and money"
       },
       {
-        "href": "/docs/guides-deploy",
-        "slug": "guides-deploy",
-        "title": "Deploying an app"
+        "href": "/docs/guides-mail",
+        "slug": "guides-mail",
+        "title": "Sending e-mail"
       },
       {
-        "href": "/docs/guides-vps",
-        "slug": "guides-vps",
-        "title": "One server: systemd, Postgres and backups"
+        "href": "/docs/guides-storage",
+        "slug": "guides-storage",
+        "title": "File uploads and storage"
       },
       {
-        "href": "/docs/guides-edge",
-        "slug": "guides-edge",
-        "title": "BLOK's edge: HTTPS in front of your apps"
+        "href": "/docs/guides-forms",
+        "slug": "guides-forms",
+        "title": "Forms"
+      }
+    ],
+    "section": "Build"
+  },
+  {
+    "pages": [
+      {
+        "href": "/docs/guides-connections",
+        "slug": "guides-connections",
+        "title": "Connections and secrets"
       },
       {
-        "href": "/docs/guides-observability",
-        "slug": "guides-observability",
-        "title": "Observability: metrics, logs, traces and alerts"
+        "href": "/docs/guides-connected-accounts",
+        "slug": "guides-connected-accounts",
+        "title": "Connected accounts"
       },
       {
-        "href": "/docs/guides-own-observability",
-        "slug": "guides-own-observability",
-        "title": "Metrics, logs and alerts kept by the app"
+        "href": "/docs/guides-customer-connections",
+        "slug": "guides-customer-connections",
+        "title": "A connection for each customer"
+      },
+      {
+        "href": "/docs/guides-outside-services",
+        "slug": "guides-outside-services",
+        "title": "Calling an outside service"
+      },
+      {
+        "href": "/docs/guides-webhooks",
+        "slug": "guides-webhooks",
+        "title": "Webhooks"
+      },
+      {
+        "href": "/docs/guides-import-n8n",
+        "slug": "guides-import-n8n",
+        "title": "Bringing workflows from n8n"
+      }
+    ],
+    "section": "Connect"
+  },
+  {
+    "pages": [
+      {
+        "href": "/docs/guides-queues",
+        "slug": "guides-queues",
+        "title": "Queues, background jobs and crons"
+      },
+      {
+        "href": "/docs/guides-channel-triggers",
+        "slug": "guides-channel-triggers",
+        "title": "Background work that starts at once"
+      },
+      {
+        "href": "/docs/guides-releases",
+        "slug": "guides-releases",
+        "title": "Something to do once per published version"
+      },
+      {
+        "href": "/docs/guides-approvals",
+        "slug": "guides-approvals",
+        "title": "Asking a person"
+      },
+      {
+        "href": "/docs/guides-failed-runs",
+        "slug": "guides-failed-runs",
+        "title": "When a run fails"
+      },
+      {
+        "href": "/docs/guides-time-limits",
+        "slug": "guides-time-limits",
+        "title": "Time limits"
+      },
+      {
+        "href": "/docs/guides-stopping-runs",
+        "slug": "guides-stopping-runs",
+        "title": "Stopping a run"
+      },
+      {
+        "href": "/docs/guides-pausing",
+        "slug": "guides-pausing",
+        "title": "Pausing a workflow, and turning a step off"
+      },
+      {
+        "href": "/docs/guides-running-again",
+        "slug": "guides-running-again",
+        "title": "Running a run again"
+      },
+      {
+        "href": "/docs/guides-finding-runs",
+        "slug": "guides-finding-runs",
+        "title": "Finding a run"
+      }
+    ],
+    "section": "Background work"
+  },
+  {
+    "pages": [
+      {
+        "href": "/docs/guides-request-limits",
+        "slug": "guides-request-limits",
+        "title": "One limit for a whole API"
+      },
+      {
+        "href": "/docs/guides-realtime",
+        "slug": "guides-realtime",
+        "title": "Realtime"
+      },
+      {
+        "href": "/docs/guides-live-routes",
+        "slug": "guides-live-routes",
+        "title": "Routes that answer as things happen"
+      },
+      {
+        "href": "/docs/guides-streamed-answers",
+        "slug": "guides-streamed-answers",
+        "title": "Answers that arrive in pieces"
+      },
+      {
+        "href": "/docs/guides-streaming",
+        "slug": "guides-streaming",
+        "title": "Long and binary bodies"
+      },
+      {
+        "href": "/docs/guides-two-way-requests",
+        "slug": "guides-two-way-requests",
+        "title": "Requests that talk both ways"
+      },
+      {
+        "href": "/docs/guides-socketio",
+        "slug": "guides-socketio",
+        "title": "Answer Socket.IO clients"
+      }
+    ],
+    "section": "HTTP and realtime"
+  },
+  {
+    "pages": [
+      {
+        "href": "/docs/guides-agents",
+        "slug": "guides-agents",
+        "title": "An AI agent"
+      },
+      {
+        "href": "/docs/guides-mcp",
+        "slug": "guides-mcp",
+        "title": "MCP"
+      },
+      {
+        "href": "/docs/guides-building-with-agents",
+        "slug": "guides-building-with-agents",
+        "title": "Building with an AI agent"
+      },
+      {
+        "href": "/docs/guides-ai-costs",
+        "slug": "guides-ai-costs",
+        "title": "What AI costs"
+      },
+      {
+        "href": "/docs/guides-evaluating-ai",
+        "slug": "guides-evaluating-ai",
+        "title": "Is the AI step any good?"
+      }
+    ],
+    "section": "AI"
+  },
+  {
+    "pages": [
+      {
+        "href": "/docs/guides-studio",
+        "slug": "guides-studio",
+        "title": "Studio on your computer"
+      },
+      {
+        "href": "/docs/guides-studio-workflows",
+        "slug": "guides-studio-workflows",
+        "title": "Working on a workflow in Studio"
       },
       {
         "href": "/docs/guides-studio-dashboards",
@@ -112,27 +282,52 @@
         "title": "Dashboards in Studio"
       },
       {
-        "href": "/docs/guides-languages",
-        "slug": "guides-languages",
-        "title": "Writing nodes in 13 languages"
-      },
-      {
-        "href": "/docs/guides-mcp",
-        "slug": "guides-mcp",
-        "title": "MCP: workflows as tools for AI agents"
+        "href": "/docs/guides-studio-api",
+        "slug": "guides-studio-api",
+        "title": "The Studio API"
       }
     ],
-    "section": "Guides"
+    "section": "Studio"
   },
   {
     "pages": [
       {
+        "href": "/docs/guides-blok-cloud",
+        "slug": "guides-blok-cloud",
+        "title": "BLOK Cloud"
+      },
+      {
+        "href": "/docs/guides-deploy",
+        "slug": "guides-deploy",
+        "title": "Deploying an app"
+      },
+      {
+        "href": "/docs/guides-vps",
+        "slug": "guides-vps",
+        "title": "One server"
+      },
+      {
+        "href": "/docs/guides-edge",
+        "slug": "guides-edge",
+        "title": "BLOK's edge"
+      },
+      {
         "href": "/docs/guides-objects",
         "slug": "guides-objects",
-        "title": "BLOK's object storage: an S3 server in `blokctl`"
+        "title": "BLOK's object storage"
+      },
+      {
+        "href": "/docs/guides-observability",
+        "slug": "guides-observability",
+        "title": "Observability"
+      },
+      {
+        "href": "/docs/guides-own-observability",
+        "slug": "guides-own-observability",
+        "title": "Metrics, logs and alerts kept by the app"
       }
     ],
-    "section": "Object storage"
+    "section": "Run in production"
   },
   {
     "pages": [
@@ -162,26 +357,26 @@
         "title": "BLOK node test (<name>.test.json), schema v1"
       },
       {
+        "href": "/docs/reference-dashboard",
+        "slug": "reference-dashboard",
+        "title": "BLOK dashboard (dashboards/<name>.json), schema v1"
+      },
+      {
+        "href": "/docs/reference-edge",
+        "slug": "reference-edge",
+        "title": "BLOK edge configuration (edge.json), schema v1"
+      },
+      {
         "href": "/docs/reference-schemas",
         "slug": "reference-schemas",
         "title": "BLOK file schemas, v1"
-      }
-    ],
-    "section": "Reference"
-  },
-  {
-    "pages": [
+      },
       {
         "href": "/docs/versioning",
         "slug": "versioning",
         "title": "Versioning and support policy"
-      },
-      {
-        "href": "/docs/upgrade-guide-template",
-        "slug": "upgrade-guide-template",
-        "title": "Upgrading to BLOK <X.Y.0>"
       }
     ],
-    "section": "Releases"
+    "section": "Reference"
   }
 ]

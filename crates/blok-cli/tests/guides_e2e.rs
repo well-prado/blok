@@ -21,6 +21,9 @@ const GUIDE_TIMEOUT: Duration = Duration::from_mins(6);
 
 /// Every guide, by file stem. `guides_are_all_tested` fails when a guide is missing here.
 const GUIDES: &[&str] = &[
+    "workflows",
+    "catalog",
+    "testing",
     "auth",
     "auth-tenants",
     "database",
@@ -30,12 +33,14 @@ const GUIDES: &[&str] = &[
     "webhooks",
     "teams",
     "billing",
+    "blok-cloud",
     "deploy",
     "observability",
     "own-observability",
     "languages",
     "streaming",
     "two-way-requests",
+    "connections",
     "customer-connections",
     "connected-accounts",
     "live-routes",
@@ -333,6 +338,11 @@ macro_rules! guide_tests {
 }
 
 guide_tests! {
+    guide_workflows => "workflows",
+    guide_catalog => "catalog",
+    guide_testing => "testing",
+    guide_connections => "connections",
+    guide_blok_cloud => "blok-cloud",
     guide_auth => "auth",
     guide_auth_tenants => "auth-tenants",
     guide_database => "database",

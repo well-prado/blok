@@ -66,6 +66,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Files that n8n kept on its disk, and its S3 steps, go to a bucket (BLOK-542)**, with the catalog's `s3/*` Nodes.
 - **A question to a whole Slack channel or Telegram group (BLOK-540).** An approver's address may be the channel's id: anybody in it answers, and the trail
   keeps who pressed. It needs the recipes `approvals-slack` or `approvals-telegram` 1.1.0.
+- **Guides for what had none (BLOK-649)**: writing a workflow, testing, ready parts and upgrades, connections and secrets, and BLOK Cloud. The
+  documentation site has a search, a menu by subject, a dark mode, a layout for phones and links to each section.
 
 ### Fixed
 
@@ -81,6 +83,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   an address in `JAVA_TOOL_OPTIONS` for the version of Java.
 - **Two MCP servers of one app may each have a tool with the same name (BLOK-597).** `blokctl check` refused it, though each server lists only its own.
 - **What n8n's Extract from File gives (BLOK-542):** the file's content alone, unless the step keeps the item it came with.
+- **`.xml`, `.webmanifest` and `.pdf` files of `public/` are served with their own type (BLOK-651)**, not as a download.
 - **A cron that only reads no longer loses its turn when a deploy stops its worker (BLOK-603).** A platform may stop every process of a container at
   once. The tick then ended as `worker_lost`, was logged as a failure and nothing ran it again. It now runs once more, on a fresh worker. A cron
   with effects is a durable run, which was already handed to the next replica.

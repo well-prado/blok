@@ -12,12 +12,19 @@ its own language, and serves it in production.
 
 ## Guides
 
-One per topic, each with an example CI runs: [auth](guides/auth.md), [the project database
-(`ctx.sql`)](guides/database.md), [queues](guides/queues.md), [mail](guides/mail.md),
-[storage](guides/storage.md), [webhooks](guides/webhooks.md), [teams](guides/teams.md),
-[billing](guides/billing.md), [deploy](guides/deploy.md),
-[observability](guides/observability.md), [the 13 languages](guides/languages.md) and
-[MCP and agents](guides/mcp.md). [All guides](guides/README.md).
+One per topic, each with an example CI runs. The ones to begin with:
+
+- **Build**: [writing a workflow](guides/workflows.md), [ready parts](guides/catalog.md), [testing](guides/testing.md),
+  [the project database](guides/database.md), [auth](guides/auth.md), [queues and crons](guides/queues.md),
+  [mail](guides/mail.md), [forms](guides/forms.md), [the 13 languages](guides/languages.md).
+- **Connect**: [connections and secrets](guides/connections.md), [accounts people sign in to](guides/connected-accounts.md),
+  [webhooks](guides/webhooks.md), [bringing workflows from n8n](guides/import-n8n.md).
+- **AI**: [an AI agent as a step](guides/agents.md), [workflows as tools (MCP)](guides/mcp.md),
+  [building with a coding agent](guides/building-with-agents.md).
+- **Look and publish**: [Studio](guides/studio.md), [BLOK Cloud](guides/blok-cloud.md), [deploying anywhere else](guides/deploy.md),
+  [observability](guides/observability.md).
+
+[All guides](guides/README.md).
 
 ## Reference
 
