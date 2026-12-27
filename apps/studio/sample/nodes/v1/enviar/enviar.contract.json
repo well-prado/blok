@@ -1,0 +1,47 @@
+{
+  "id": "avisos/enviar@1",
+  "description": "Sends a message.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "para": {
+        "type": "string"
+      },
+      "texto": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "para",
+      "texto"
+    ]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "para": {
+        "type": "string"
+      },
+      "texto": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "para",
+      "texto"
+    ],
+    "additionalProperties": false
+  },
+  "effects": [
+    "email"
+  ],
+  "errors": [
+    "sem_caixa"
+  ],
+  "reuse": {
+    "checked": [
+      "http/request@1"
+    ],
+    "why": "Plays an outside service for the Studio's sample app, with no network."
+  }
+}

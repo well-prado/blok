@@ -159,5 +159,5 @@ Use `rg` / `rg --files` for repo searches.
 
 ## Blok Studio
 
-Studio lives in `apps/studio` and is served at `/__blok` by `blokctl dev`. It
-shows runs, step inputs/outputs, errors, logs and metrics.
+Studio lives in `apps/studio` (read its `CLAUDE.md` first) and is built to be served at
+`/__blok/studio/`. It draws an app's workflows, the map between them, and each run block by block.
