@@ -203,5 +203,7 @@ and the host answers `{"id": 7, "ok": true, "value": …}` or `{"ok": false, "co
 the frame's top level, beside `statements`, so a response frame is still read in one pass.
 `EngineBuilder::kv` adds `KvCapabilityLayer`, which lends the store only to those nodes, as
 `SqlCapabilityLayer` does for `db`; `blok-store-sql`'s `SqlKv` keeps the values in `blok_kv`.
-Node.js, Bun and Python have the helper (`ctx.kv.get(..)`, `ctx["kv"].get(..)`); the other
-eleven languages do not yet.
+Every language has the helper (Node.js, Bun and Python since CLOUD-17, the other ten since BLOK-681):
+`get`, `set`, `delete`, `incr` and `publish`, in the forms of the
+[languages guide](../guides/languages.md#the-key-value-store-in-each-language). A field a handler gave
+in the wrong shape (`ttlMs: 1.5`) is refused with `kv_invalid`. `polyglot_kv.rs` tests the 13 languages.

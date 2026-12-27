@@ -147,7 +147,7 @@ pub(super) fn free(base: &str, taken: &mut BTreeSet<String>) -> String {
 
 /// Names the workflow language keeps for itself.
 const RESERVED: &[&str] = &[
-    "request", "env", "prev", "item", "error", "auth", "access", "answer", "lib",
+    "request", "env", "prev", "item", "error", "auth", "access", "answer", "lib", "address",
 ];
 
 /// Reads an exported workflow: the file itself, or what holds it under `workflow`.
@@ -317,6 +317,18 @@ fn targets(outputs: &Value) -> impl Iterator<Item = (usize, &Value)> {
 }
 
 impl Workflow {
+    /// It starts when another calls it, at the start a person's run would have.
+    pub(super) fn is_called(&mut self) {
+        const CALLED: &str = "executeWorkflowTrigger";
+        if self.nodes.iter().any(|n| n.kind == CALLED && !n.disabled) {
+            return;
+        }
+        let by_hand = |n: &&mut Node| matches!(n.kind.as_str(), "manualTrigger" | "start");
+        if let Some(start) = self.nodes.iter_mut().find(by_hand) {
+            CALLED.clone_into(&mut start.kind);
+        }
+    }
+
     /// A workflow with no trigger starts at the nodes nothing leads to, when a person runs it.
     fn give_a_start(&mut self) {
         if self.nodes.iter().any(|n| n.is_trigger() && !n.disabled) {
@@ -357,6 +369,14 @@ impl Workflow {
             open.extend(self.links.iter().filter(|l| l.from == at).map(|l| l.to));
         }
         seen
+    }
+
+    /// The names of the nodes that can run before one.
+    pub(super) fn before(&self, node: usize) -> Vec<String> {
+        let leads =
+            |from: &usize| *from != node && self.reach(&[*from], &BTreeSet::new()).contains(&node);
+        let all = (0..self.nodes.len()).filter(leads);
+        all.map(|at| self.nodes[at].name.clone()).collect()
     }
 
     /// The nodes a model, a memory or a tool hangs from.

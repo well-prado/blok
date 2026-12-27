@@ -1,4 +1,4 @@
-//! `blokctl cloud hosts add|ls|drain|rm` and `blokctl cloud scale`: the `hosts` provider of BLOK
+//! `blokctl cloud hosts add|ls|drain|reboot|rm` and `blokctl cloud scale`: the `hosts` provider of BLOK
 //! Cloud (well-prado/blok-cloud `docs/hosts.md`), where apps run on VMs and machines you own.
 //!
 //! The control plane does the work: `POST /v1/hosts` pins the host key, installs Podman,
@@ -155,23 +155,39 @@ fn text(v: &Value, key: &str) -> String {
     }
 }
 
+/// The state, and what it says of a reboot: one under way, asked for or due.
+fn state_of(host: &Value) -> String {
+    let state = text(host, "state");
+    match host["reboot"]["state"].as_str() {
+        Some("waiting") => format!("{state}, reboots next"),
+        Some("rebooting") => "rebooting".to_owned(),
+        Some(_) => format!("{state} to reboot"),
+        None if waits_for_reboot(host) => format!("{state}, needs reboot"),
+        None => state,
+    }
+}
+
+fn waits_for_reboot(host: &Value) -> bool {
+    host["reboot"]["required"].as_bool() == Some(true) && host["reboot"]["state"].is_null()
+}
+
 /// One line per host: id, name, address, state, roles.
 pub fn hosts_table(hosts: &[Value]) -> String {
     if hosts.is_empty() {
         return "No hosts yet. Add one: blokctl cloud hosts add <name> --address <ip>\n".to_owned();
     }
     let mut out = format!(
-        "{:<16} {:<16} {:<20} {:<14} ROLES\n",
+        "{:<16} {:<16} {:<20} {:<21} ROLES\n",
         "ID", "NAME", "ADDRESS", "STATE"
     );
     for h in hosts {
         let _ = writeln!(
             out,
-            "{:<16} {:<16} {:<20} {:<14} {}",
+            "{:<16} {:<16} {:<20} {:<21} {}",
             text(h, "id"),
             text(h, "name"),
             text(h, "address"),
-            text(h, "state"),
+            state_of(h),
             text(h, "roles")
         );
     }
@@ -226,6 +242,63 @@ pub async fn drain_host(api: &mut Api, id: &str) -> Result<Value, BlokError> {
         "drain the host",
     )
     .await
+}
+
+/// What `hosts reboot` asks.
+#[derive(Debug, Clone, Copy)]
+pub enum Reboot {
+    Ask { allow_downtime: bool },
+    Cancel,
+}
+
+/// The hosts to ask: the one named, or every ready one that waits for a reboot.
+async fn to_reboot(api: &mut Api, id: Option<&str>) -> Result<Vec<String>, BlokError> {
+    if let Some(id) = id {
+        return Ok(vec![id.to_owned()]);
+    }
+    let answer = api.get("/v1/hosts", "list the hosts").await?;
+    Ok(host_list(&answer)
+        .iter()
+        .filter(|h| h["state"] == "ready" && waits_for_reboot(h))
+        .map(|h| text(h, "id"))
+        .collect())
+}
+
+pub async fn reboot_host(api: &mut Api, id: &str, ask: Reboot) -> Result<Value, BlokError> {
+    let path = format!("/v1/hosts/{}/reboot", segment(id)?);
+    match ask {
+        Reboot::Ask { allow_downtime } => {
+            let body = json!({ "allow_downtime": allow_downtime });
+            api.post(&path, &body, "reboot the host").await
+        }
+        Reboot::Cancel => api.delete(&path, "call off the reboot").await,
+    }
+}
+
+/// `blokctl cloud hosts reboot <id> | --waiting`: the control plane reboots a team's hosts one at a time.
+pub async fn cmd_hosts_reboot(
+    id: Option<&str>,
+    ask: Reboot,
+    as_json: bool,
+) -> Result<String, BlokError> {
+    let mut api = Api::signed_in().await?;
+    let ids = to_reboot(&mut api, id).await?;
+    let mut hosts = Vec::new();
+    for id in &ids {
+        hosts.push(reboot_host(&mut api, id, ask).await?["host"].take());
+    }
+    if as_json {
+        return Ok(pretty(&json!({ "hosts": hosts })));
+    }
+    Ok(match ask {
+        _ if ids.is_empty() => "No ready host waits for a reboot.\n".to_owned(),
+        Reboot::Cancel => format!("Called off the reboot of {}.\n", ids.join(", ")),
+        Reboot::Ask { .. } => format!(
+            "Will reboot {}: one at a time, its instances moved away first.\n\
+             Follow it with: blokctl cloud hosts ls\n",
+            ids.join(", ")
+        ),
+    })
 }
 
 /// `blokctl cloud hosts rm <id>`: revokes its agent token and forgets it.

@@ -354,11 +354,14 @@ pub fn render_node_template(canonical_rt: &str, node_id: &str, stem: &str) -> No
         .unwrap_or(SPECS[0]);
     let domain = node_id.split('/').next().unwrap_or_default();
     let cls = pascal_case(stem);
+    // One BEAM has one module of each name: `pay@2` beside `pay@1` needs its own.
+    let major = node_id.rsplit('@').next().filter(|major| *major != "1");
+    let version = major.map_or_else(String::new, |major| format!("V{major}"));
     let source = template
         .replace("{ID}", node_id)
         .replace("{RT}", runtime_id)
         .replace("{CLS}", &cls)
-        .replace("{MOD}", &format!("{}.{cls}", pascal_case(domain)));
+        .replace("{MOD}", &format!("{}.{cls}{version}", pascal_case(domain)));
     NodeTemplate {
         runtime_id,
         ext,
@@ -420,6 +423,11 @@ mod tests {
         assert!(java.compiled);
         let ex = render_node_template(RUNTIME_ELIXIR, "billing/send-invoice@1", "send-invoice");
         assert!(ex.source.contains("defmodule Nodes.Billing.SendInvoice do"));
+        let next = render_node_template(RUNTIME_ELIXIR, "billing/send-invoice@2", "send-invoice");
+        assert!(
+            next.source
+                .contains("defmodule Nodes.Billing.SendInvoiceV2 do")
+        );
         let fallback = render_node_template("runtime.unknown", "a/b@1", "b");
         assert_eq!(fallback.runtime_id, RUNTIME_NODEJS);
         for spec in SPECS {

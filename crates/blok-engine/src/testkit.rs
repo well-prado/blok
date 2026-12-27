@@ -446,19 +446,46 @@ fn in_undo(options: &CallOptions) -> bool {
         .is_some_and(|prefix| prefix.split(':').any(|part| part.starts_with("undo")))
 }
 
+/// Gives the engine each run of a fault test starts on. One that gives a new engine on a fresh
+/// database each time keeps what a run wrote from the next one: a workflow that inserts an id of
+/// its input would find it taken (BLOK-652).
+#[async_trait]
+pub trait FaultStage: Send + Sync {
+    /// The engine for one more run, once the run before it was checked.
+    async fn next(&self) -> Result<Arc<Engine>, BlokError>;
+}
+
+/// [`run_with_faults_on`] with every run on the same engine and what it writes to.
+pub async fn run_with_faults(
+    kit: &FaultKit,
+    engine: &Arc<Engine>,
+    workflow: &str,
+    input: &Value,
+    run_prefix: &str,
+) -> Result<FaultReport, BlokError> {
+    struct Same(Arc<Engine>);
+    #[async_trait]
+    impl FaultStage for Same {
+        async fn next(&self) -> Result<Arc<Engine>, BlokError> {
+            Ok(Arc::clone(&self.0))
+        }
+    }
+    run_with_faults_on(kit, &Same(Arc::clone(engine)), workflow, input, run_prefix).await
+}
+
 /// Runs `workflow` with `input` cleanly, then under every fault plan its clean run allows, each as
 /// its own run (`<prefix>-<n>`), and reports what each found. A clean run that fails ends the
 /// test there ([`FaultReport::clean_ok`]).
-pub async fn run_with_faults(
+pub async fn run_with_faults_on(
     kit: &FaultKit,
-    engine: &Engine,
+    stage: &dyn FaultStage,
     workflow: &str,
     input: &Value,
     run_prefix: &str,
 ) -> Result<FaultReport, BlokError> {
     kit.arm(None);
     let base_id = format!("{run_prefix}-clean");
-    let refused = drive(kit, engine, workflow, input, &base_id).await?;
+    let refused = drive(kit, &*stage.next().await?, workflow, input, &base_id).await?;
     let base = kit.journal.get_run(&base_id).await?;
     let clean_error = match &base {
         Some(run) => run.error.clone(),
@@ -482,7 +509,7 @@ pub async fn run_with_faults(
     // How many undo steps a failure of the last step unwinds.
     kit.arm(Some(FaultPlan::Fail(report.steps.max(1))));
     let undo_probe = format!("{run_prefix}-undos");
-    drive(kit, engine, workflow, input, &undo_probe).await?;
+    drive(kit, &*stage.next().await?, workflow, input, &undo_probe).await?;
     report.undos = kit.state().undos_reached.len();
     let plans = plans(report.steps, report.undos);
     let total = plans.len();
@@ -490,13 +517,14 @@ pub async fn run_with_faults(
         let run_id = format!("{run_prefix}-{n}");
         kit.arm(Some(plan));
         kit.state().last = report.steps;
-        drive(kit, engine, workflow, input, &run_id).await?;
+        let engine = stage.next().await?;
+        drive(kit, &engine, workflow, input, &run_id).await?;
         let expected = match plan {
             FaultPlan::Fail(_) | FaultPlan::UndoTwice(_) => None,
             FaultPlan::Cancel(_) if kit.state().stopped => Some((Some(RunStatus::Cancelled), None)),
             _ => Some((base_status, base_output.clone())),
         };
-        let outcome = check(kit, engine, plan, &run_id, expected).await?;
+        let outcome = check(kit, &engine, plan, &run_id, expected).await?;
         if let Some(told) = &kit.told {
             told(total, &outcome);
         }
@@ -632,11 +660,14 @@ async fn check(
     if let (Some((want, output)), Some(run)) = (&expected, &run)
         && (Some(run.status) != *want || shape(run.output.as_ref()) != shape(output.as_ref()))
     {
+        let got = match &run.error {
+            Some(error) => format!("the error {error}"),
+            None => json!(run.output).to_string(),
+        };
         problems.push(format!(
-            "it ended {} with {}, not {:?} with {}",
+            "it ended {} with {got}, not {} with {}",
             run.status.as_str(),
-            json!(run.output),
-            want.map(RunStatus::as_str),
+            want.map_or("missing", RunStatus::as_str),
             json!(output)
         ));
     }

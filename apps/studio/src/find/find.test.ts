@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { WorkflowInfo } from "@/api/types";
 import type { Found } from "./api";
-import { rowsOf } from "./rows";
+import { askRow, rowsOf } from "./rows";
 
 const pay = { id: "workflows/pedidos/pagar@1", name: "pedidos/pagar", triggers: [] } as unknown as WorkflowInfo;
 const found: Found = {
@@ -33,6 +33,10 @@ describe("the search box", () => {
 	it("opens a node of the project or of BLOK", () => {
 		const row = rowsOf("email", { nodes: { hits: [{ id: "email/send@1", title: "Send" }], total: 1 } }, [], [])[0];
 		expect(row).toMatchObject({ note: "email/send@1", link: { to: "/blocks/node/$", params: { _splat: "email/send@1" } } });
+	});
+	it("offers to ask with the words as they were typed, and says of which workflow", () => {
+		expect(askRow("  Avise no Slack ", pay.id)).toMatchObject({ text: "Pedir em palavras: “Avise no Slack”", note: "pagar" });
+		expect(askRow("", undefined)).toMatchObject({ text: "Pedir em palavras", note: undefined });
 	});
 	it("finds a place typed without its accent", () => {
 		expect(rowsOf("execucoes", undefined, [], []).map((row) => row.text)).toContain("Execuções");

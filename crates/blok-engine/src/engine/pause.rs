@@ -4,7 +4,9 @@
 //!
 //! A pause is one row of the host's metadata store. Each process remembers the rows it read for
 //! [`FRESH`], so a pause holds everywhere within that time and a request reads the database at
-//! most once in it.
+//! most once in it. A process that hears of every change ([`StudioMetadataStore::pauses_heard`])
+//! goes on with what it read until it hears of one, and no request waits for the database: it reads
+//! them again behind a request, in case what it listens on went away in silence.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -24,7 +26,8 @@ use crate::wake::wakeups;
 pub const CODE_WORKFLOW_PAUSED: &str = "workflow_paused";
 /// Where each cron's last handled tick is kept, by workflow id.
 pub const CRON_MARKS: &str = "blok.cron";
-const PAUSES: &str = "blok.pauses";
+/// Where the pauses are kept, by workflow id.
+pub const PAUSES: &str = "blok.pauses";
 /// The queues nobody takes jobs from, as all their workflows are paused: their jobs wake no
 /// sleeping app (`SqlStore::next_wake_ms` reads it).
 pub const PAUSED_QUEUES: &str = "blok.pauses.queues";
@@ -32,6 +35,8 @@ pub const PAUSED_QUEUES: &str = "blok.pauses.queues";
 const FRESH: Duration = Duration::from_secs(2);
 /// What is older is not served while somebody else reads.
 const TOO_OLD: Duration = Duration::from_secs(10);
+/// Nor is what is older than this, though no change was heard of.
+const UNHEARD: Duration = Duration::from_mins(5);
 /// A database that does not answer holds no request for longer.
 const READ_TIME: Duration = Duration::from_secs(1);
 
@@ -55,6 +60,23 @@ struct Seen {
     /// When they were read, and the thaw that was after: another replica may have changed any
     /// while this process was frozen.
     read: Option<(Instant, u64)>,
+    /// What [`StudioMetadataStore::pauses_heard`] said before they were read.
+    heard: Option<u64>,
+}
+
+/// What is known of the pauses without asking the database.
+struct Known {
+    pauses: ById,
+    /// How long ago they were read; `None` when that no longer counts.
+    age: Option<Duration>,
+    /// Whether a change since then would have been heard of, and none was.
+    unchanged: bool,
+}
+
+impl Known {
+    fn is_fresh(&self) -> bool {
+        self.age.is_some_and(|age| age < FRESH)
+    }
 }
 
 /// The pauses of one engine's workflows.
@@ -73,44 +95,80 @@ impl Pauses {
         }
     }
 
-    fn seen(&self) -> (ById, Option<Duration>) {
+    fn seen(&self) -> Known {
         let seen = self.seen.read().unwrap_or_else(PoisonError::into_inner);
         let thaws = freeze().thaws();
-        let age = seen.read.filter(|(_, thaw)| *thaw == thaws);
-        (Arc::clone(&seen.pauses), age.map(|(at, _)| at.elapsed()))
+        let read = seen.read.filter(|(_, thaw)| *thaw == thaws);
+        let heard = self.store.pauses_heard();
+        // A change heard of makes them old at once.
+        let changed = heard.is_some() && seen.heard.is_some() && heard != seen.heard;
+        Known {
+            pauses: Arc::clone(&seen.pauses),
+            age: read.filter(|_| !changed).map(|(at, _)| at.elapsed()),
+            unchanged: heard.is_some() && heard == seen.heard,
+        }
     }
 
-    /// The pauses now. A database left alone is not asked: only this process is on it then.
-    async fn now(&self) -> ById {
-        let (pauses, age) = self.seen();
-        let rested = age.is_some() && rest().is_resting();
-        if rested || age.is_some_and(|age| age < FRESH) {
-            return pauses;
+    /// The pauses now. A database left alone is not asked, unless others may be on it meanwhile.
+    async fn now(self: &Arc<Self>) -> ById {
+        let known = self.seen();
+        let rested = known.age.is_some() && rest().is_resting() && !rest().is_shared();
+        if rested || known.is_fresh() {
+            return known.pauses;
         }
-        let _reading = if age.is_some_and(|age| age < TOO_OLD) {
+        if known.unchanged && known.age.is_some_and(|age| age < UNHEARD) {
+            self.read_behind();
+            return known.pauses;
+        }
+        let _reading = if known.age.is_some_and(|age| age < TOO_OLD) {
             match self.reading.try_lock() {
                 Ok(held) => held,
-                Err(_) => return pauses,
+                Err(_) => return known.pauses,
             }
         } else {
             self.reading.lock().await
         };
-        let (pauses, age) = self.seen();
-        if age.is_some_and(|age| age < FRESH) {
-            return pauses;
+        let known = self.seen();
+        if known.is_fresh() {
+            return known.pauses;
         }
+        self.read_in_time().await.unwrap_or(known.pauses)
+    }
+
+    /// Reads them again while the request that asked goes on, unless somebody does already.
+    fn read_behind(self: &Arc<Self>) {
+        if self.reading.try_lock().is_err() {
+            return;
+        }
+        let this = Arc::clone(self);
+        // The request may end first: the process is not to be frozen meanwhile.
+        let work = freeze().work();
+        tokio::spawn(async move {
+            let _work = work;
+            if let Ok(_reading) = this.reading.try_lock()
+                && !this.seen().is_fresh()
+            {
+                this.read_in_time().await;
+            }
+        });
+    }
+
+    /// Reads them, or says why it could not and keeps what it had for [`FRESH`] more.
+    async fn read_in_time(&self) -> Option<ById> {
         let read = tokio::time::timeout(READ_TIME, rest().looking(self.read())).await;
         let why = match read {
-            Ok(Ok(pauses)) => return pauses,
+            Ok(Ok(pauses)) => return Some(pauses),
             Ok(Err(err)) => err.message,
             Err(_) => "the database did not answer in time".to_owned(),
         };
         eprintln!("[blok] paused workflows not read: {why}. The last ones read still hold.");
-        self.keep(Arc::clone(&pauses));
-        pauses
+        self.keep(self.seen().pauses, None);
+        None
     }
 
     async fn read(&self) -> Result<ById, BlokError> {
+        // Before the read: a change heard of while it runs may not be in it.
+        let heard = self.store.pauses_heard();
         let records = self.store.list(PAUSES).await?;
         let pauses = records.into_iter().map(|record| {
             let text = |key: &str| record.value[key].as_str().map(str::to_owned);
@@ -123,14 +181,15 @@ impl Pauses {
             (pause.workflow.clone(), pause)
         });
         let pauses: ById = Arc::new(pauses.collect());
-        self.keep(Arc::clone(&pauses));
+        self.keep(Arc::clone(&pauses), heard);
         Ok(pauses)
     }
 
-    fn keep(&self, pauses: ById) {
+    fn keep(&self, pauses: ById, heard: Option<u64>) {
         let mut seen = self.seen.write().unwrap_or_else(PoisonError::into_inner);
         seen.pauses = pauses;
         seen.read = Some((Instant::now(), freeze().thaws()));
+        seen.heard = heard;
     }
 
     async fn put(

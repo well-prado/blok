@@ -22,6 +22,10 @@ const LONG_TEXT: usize = 200;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HttpForm {
     pub title: String,
+    /// The node that says what to ask each time the page opens or is sent, in place of the
+    /// trigger's `body`: a form whose questions a run or a table decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
     /// A paragraph under the title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intro: Option<String>,
@@ -44,6 +48,44 @@ pub struct HttpForm {
     /// A picture above the title: a path of the app or an `https://` address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logo: Option<String>,
+}
+
+/// What the node of `form.from` answers: a form and the schema of what it sends, or why there is
+/// none now.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AskedForm {
+    /// The keys of a `form` that this page has for itself, over the trigger's own.
+    #[serde(default)]
+    pub form: Option<serde_json::Map<String, Value>>,
+    /// The schema of what is sent.
+    #[serde(default)]
+    pub body: Option<JsonSchema>,
+    /// The next form is not known yet: the page says so and looks again by itself for a while.
+    #[serde(default)]
+    pub wait: bool,
+    /// Goes to this path of the app instead.
+    #[serde(default)]
+    pub go_to: Option<String>,
+    /// Nothing is asked: the page says this.
+    #[serde(default)]
+    pub said: Option<FormDonePage>,
+}
+
+impl HttpForm {
+    /// This form with the keys `own` gives it, or what is wrong with them.
+    pub fn with(&self, own: serde_json::Map<String, Value>) -> Result<Self, String> {
+        let mut whole = serde_json::to_value(self).map_err(|e| e.to_string())?;
+        if let Value::Object(whole) = &mut whole {
+            whole.remove("from");
+            whole.extend(own.into_iter().filter(|(_, value)| !value.is_null()));
+        }
+        let form: Self = serde_json::from_value(whole).map_err(|e| e.to_string())?;
+        match form.look_problems().into_iter().next() {
+            Some(why) => Err(why),
+            None => Ok(form),
+        }
+    }
 }
 
 /// What a form looks like; blok.json `defaults.form` says it for all of them.
@@ -395,7 +437,11 @@ pub(crate) fn problems(workflow: &Workflow, http: &HttpTrigger) -> Vec<String> {
     }
     let empty = JsonSchema::any();
     let body = http.body.as_ref().unwrap_or(&empty);
-    out.extend(form.questions(body).err().unwrap_or_default());
+    if form.from.is_none() {
+        out.extend(form.questions(body).err().unwrap_or_default());
+    } else if http.body.is_some() || !form.fields.is_empty() {
+        out.push("The trigger's form has from, whose node gives the fields and their schema, and a body or fields of its own. Take one out.".to_owned());
+    }
     if let Some(FormDone::Page(done)) = &form.done
         && let Some(to) = done.go_to.as_deref().filter(|to| !is_local_path(to))
     {

@@ -220,6 +220,50 @@ fn a_verify_node_takes_the_callers_address_when_the_trigger_asks() {
     );
 }
 
+/// BLOK-664: the node of `form.from` takes the page's address and only reads.
+#[test]
+fn a_node_that_says_a_form_fits_its_place() {
+    let mut contracts = contracts();
+    let object = json!({ "type": "object" });
+    let input = json!({ "type": "object", "required": ["params"],
+        "properties": { "params": object, "query": object } });
+    for (id, effects) in [
+        ("k/page@1", json!(["db.read"])),
+        ("k/keeps@1", json!(["db"])),
+    ] {
+        let page = json!({ "id": id, "input": input, "output": object, "effects": effects });
+        contracts.insert(id.into(), serde_json::from_value(page).unwrap());
+    }
+    let found = |form: Value, body: Option<Value>| {
+        let mut http = json!({ "method": "POST", "path": "/r/:run", "form": form });
+        if let Some(body) = body {
+            http["body"] = body;
+        }
+        let wf = workflow(json!({ "name": "route", "trigger": { "http": http },
+            "steps": [{ "name": "s", "node": "a/exact@1", "inputs": {} }] }));
+        check_workflows(&[("workflows/route@1".to_owned(), wf)], &contracts).0
+    };
+    let from = |node: &str| found(json!({ "title": "T", "from": node }), None);
+    assert_eq!(from("k/page@1"), Vec::<String>::new());
+    for (node, why) in [
+        ("k/none@1", "is not a known node"),
+        ("k/keeps@1", "only read"),
+        ("k/verify@1", "{ params, query }"),
+    ] {
+        let problems = from(node);
+        assert!(
+            problems.len() == 1 && problems[0].contains(why),
+            "{node}: {problems:?}"
+        );
+    }
+    let body = json!({ "type": "object", "properties": { "a": { "type": "string" } } });
+    let both = found(json!({ "title": "T", "from": "k/page@1" }), Some(body));
+    assert!(
+        both.len() == 1 && both[0].contains("Take one out"),
+        "{both:?}"
+    );
+}
+
 /// BLOK-303: `auth.header` names a header of its own, whose credential a node checks.
 #[test]
 fn a_credential_header_is_checked_by_a_node_and_is_a_header_name() {

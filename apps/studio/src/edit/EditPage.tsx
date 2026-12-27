@@ -1,10 +1,11 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useMutation, useQueries, useQuery } from "@tanstack/react-query";
+import { useLocation, useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "@/api/client";
 import { useCan } from "@/api/hooks";
 import type { RunDetail } from "@/api/types";
 import { AskView } from "@/ask/AskView";
+import { type Asking, type Picking, wordsAt } from "@/ask/door";
 import { Canvas, type CanvasHandle, type Insets, type Sign, type Tools } from "@/canvas/Canvas";
 import { entriesOf, infoOf } from "@/canvas/entries";
 import { type Block, buildGraph } from "@/canvas/graph";
@@ -22,7 +23,8 @@ import { useSay } from "@/shell/Toasts";
 import { CODE_WIDTH, CodePanel } from "@/workflow/CodePanel";
 import type { Wrong } from "@/workflow/WorkflowPage";
 import type { WorkflowSearch } from "@/workflow/WorkflowPage";
-import { PICKER, Picker } from "./Picker";
+import { type Made, PICKER, Picker } from "./Picker";
+import { nodeOf, withStatuses } from "./statuses";
 import { START_BLOCK, StartBlock, startOf } from "./StartBlock";
 import { StartChoice } from "./StartChoice";
 import { type Problem, type Tried, edits, tryDraft } from "./api";
@@ -34,12 +36,9 @@ import { linesOf } from "./lines";
 import { QUERY_BLOCK, QueryBlock } from "./QueryBlock";
 import { queryOf } from "./sql";
 import { runOn } from "./runOn";
-import { TryPanel, type With } from "./TryPanel";
+import { TryPanel, type Typed, type With } from "./TryPanel";
 import { useDraft, wrongLine } from "./useDraft";
 import { fixOf, say as inWords } from "./words";
-
-/** What the choice of a block is for. */
-type Picking = { place: Place } | { swap: string } | { undoOf: string };
 
 const COPIED = "blok-studio:copied";
 const MAC = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -68,14 +67,15 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 	const [dialog, setDialog] = useState<"save" | "blocked" | null>(null);
 	const can = useCan();
 	const [running, setRunning] = useState(!!search.try);
-	const [inWordsOpen, setInWordsOpen] = useState(false);
+	const askingNow = useLocation({ select: (location) => location.state.asking });
+	const inWordsOpen = can.ask ? askingNow : undefined;
 	const [hovered, setHovered] = useState<string | null>(null);
 	const [zoom, setZoom] = useState(100);
 	const [seen, setSeen] = useState<number | null>(null);
 	const handle = useRef<CanvasHandle | null>(null);
 	const [tried, setTried] = useState<{ run: Tried; of: string } | null>(null);
-	/** The body typed in "Rodar com": the blocks read it, and the next try sends it again. */
-	const [typed, setTyped] = useState<{ body: unknown } | null>(null);
+	/** The request typed in "Rodar com": the blocks read it, and the next try sends it again. */
+	const [typed, setTyped] = useState<Typed | null>(null);
 	const [asking, setAsking] = useState<{ effects: { step: string; node: string; effects: string[] }[]; again: () => void } | null>(null);
 
 	// The empty place of a block still being chosen is on the canvas, not in the workflow.
@@ -138,7 +138,7 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 			const why = answer.stopped?.why;
 			if (why === "event") say({ text: t("Parou esperando {value}", { value: answer.stopped?.at.split(":").pop() }) });
 			if (why === "secret") say({ text: t("Parou: um passo lê um segredo que o pedido não tem mais"), color: "amber" });
-			if (answer.run.status === "failed" || answer.run.status === "compensated") say({ text: answer.run.error ?? t("Falhou"), color: "red" });
+			if (answer.run.status === "failed" || answer.run.status === "compensated") say({ text: answer.run.message ?? answer.run.error ?? t("Falhou"), color: "red" });
 		},
 		onError: (error, what) => {
 			if (error.code === "needs_confirmation") {
@@ -169,6 +169,9 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 	};
 
 	const { problems } = work;
+	const unanswered = [...new Set(definition ? problems.flatMap((one) => (one.code === "missing-status" ? (nodeOf(definition, one.step) ?? []) : [])) : [])].filter((one) => !one.startsWith("workflows/"));
+	const contracts = useQueries({ queries: unanswered.map((one) => edits.node(one)) });
+	const contractOf = (one: string) => contracts[unanswered.indexOf(one)]?.data?.contract;
 	const errors = problems.filter((problem) => problem.severity === "error");
 	const placeOf = useCallback((problem: Problem): string => {
 		if (!graph || !problem.at) return "start:0";
@@ -309,11 +312,12 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 	}
 	if (!definition || !graph) return <Page label={name}>{header}</Page>;
 	const askInWords = can.ask
-		? () => {
-				open(null);
-				setInWordsOpen(true);
+		? (asking: Asking) => {
+				setPicking(null);
+				go({ to: "/w/$", params: { _splat: id }, search: { ...search, block: undefined }, state: { asking }, replace: true });
 			}
 		: undefined;
+	const askHere = askInWords && (() => askInWords({}));
 	if (inWordsOpen) {
 		return (
 			<AskView
@@ -322,11 +326,9 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 				file={file}
 				definition={definition}
 				header={<Header path={folders.map(title)} title={name} />}
-				onClose={() => setInWordsOpen(false)}
-				onTake={(next) => {
-					put({ definition: next, at: null }, false);
-					setInWordsOpen(false);
-				}}
+				asking={inWordsOpen}
+				onClose={() => open(null)}
+				onTake={(next) => put({ definition: next, at: null }, false)}
 			/>
 		);
 	}
@@ -335,7 +337,7 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 			<Page label={name}>
 				{header}
 				<StartChoice
-					onAsk={askInWords}
+					onAsk={askHere}
 					name={id.replace(/^workflows\//, "").split("@")[0] ?? name}
 					onChoose={(trigger, more) => {
 						work.change({ ...definition, ...more, trigger });
@@ -348,9 +350,10 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 
 	const openedOf = (block: Block): Opened => {
 		if (block.kind === "new") {
-			const choose = (entry: Written) => {
+			const choose = ({ entry, contract }: Made) => {
 				if (!picking) return;
-				if ("place" in picking) return put(insert(definition, picking.place, entry));
+				const answering = (made: Changed): Changed => ({ ...made, definition: withStatuses(made.definition, entry, contract) });
+				if ("place" in picking) return put(answering(insert(definition, picking.place, entry)));
 				if ("undoOf" in picking) {
 					const step = entryAt(definition, picking.undoOf);
 					const made = { ...entry, name: t("desfazer-{name}", { name: String(step.name ?? t("passo")) }) };
@@ -358,9 +361,9 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 				}
 				const old = entryAt(definition, picking.swap);
 				const kept = entry.node && old.node ? { ...old, name: nameAfter(definition, old, entry), node: entry.node, inputs: { ...(entry.inputs as Written), ...sameFields(old.inputs, entry.inputs) } } : entry;
-				put({ definition: edit(definition, (one) => Object.assign(clear(entryAt(one, picking.swap)), kept)), at: picking.swap });
+				put(answering({ definition: edit(definition, (one) => Object.assign(clear(entryAt(one, picking.swap)), kept)), at: picking.swap }));
 			};
-			return { facts: [], form: { ...PICKER, body: <Picker definition={definition} own={id} only={picking && "undoOf" in picking ? "step" : undefined} onChoose={choose} onClose={() => setPicking(null)} /> } };
+			return { facts: [], form: { ...PICKER, body: <Picker definition={definition} own={id} only={picking && "undoOf" in picking ? "step" : undefined} onChoose={choose} onAsk={askInWords && picking ? (words) => askInWords({ words: wordsAt(definition, picking, words) }) : undefined} onClose={() => setPicking(null)} /> } };
 		}
 		if (block.kind === "step" && queryOf(entryAt(definition, entryOf(block.id))) !== undefined) {
 			const body = (
@@ -421,12 +424,12 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 		setSeen(index);
 		if (problem) open(placeOf(problem));
 	};
-	const fix = current && fixOf(current, definition);
+	const fix = current && fixOf(current, definition, contractOf);
 	/** One press mends all the problems of a kind: ten errors with no answer are one question. */
 	const mend = () => {
 		if (!current) return;
 		let mended = definition;
-		for (const problem of problems) if (problem.code === current.code) mended = fixOf(problem, mended)?.definition ?? mended;
+		for (const problem of problems) if (problem.code === current.code) mended = fixOf(problem, mended, contractOf)?.definition ?? mended;
 		work.change(mended);
 		setSeen(null);
 	};
@@ -456,10 +459,11 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 					<TryPanel
 						workflow={id}
 						last={last}
+						definition={definition}
 						typed={typed}
 						onClose={() => setRunning(false)}
 						onRun={(what) => {
-							setTyped(what.request ? { body: what.request.body } : null);
+							setTyped(what.request ?? null);
 							trying.mutate(what);
 						}}
 					/>
@@ -495,8 +499,8 @@ export function EditPage({ id, file, last, tabs, search, change, served }: EditP
 					<Button icon="code" selected={code} onClick={() => change({ code: code ? undefined : true }, true)}>
 						{t("Código")}
 					</Button>
-					{askInWords && (
-						<Button icon="pen" onClick={askInWords}>
+					{askHere && (
+						<Button icon="pen" onClick={askHere}>
 							{t("Pedir")}
 						</Button>
 					)}

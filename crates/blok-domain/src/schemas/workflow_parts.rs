@@ -78,6 +78,7 @@ pub(crate) fn http_trigger_props() -> Value {
 fn form_props() -> Value {
     let mut props = json!({
         "title": string("The page's title."),
+        "from": string("A node that says what to ask each time the page opens or is sent, in place of the trigger's body (forms/page@1). It gets { params, query } and only reads. It returns { form: { title?, intro?, submit?, fields?, done? }, body: the schema }, or { wait: true } while the next form is not known (the page looks again by itself), { goTo: \"/path\" }, or { said: { title?, text? } } when there is nothing to ask."),
         "intro": string("A paragraph under the title."),
         "submit": string("The button's text (\"Send\" when absent, in the page's language)."),
         "done": {
@@ -187,7 +188,7 @@ pub(crate) fn cors_props() -> Value {
 pub(crate) fn error_body_props() -> Value {
     let body = "Any JSON, with ${code}, ${message}, ${status}, ${details} (the error's own data), ${fields} (the body schema's problems by field), ${problems} (the same as a list of sentences), ${path} (as it was asked for, with its query), ${timestamp} (ISO 8601), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }";
     let headers = "Header name to a template as body has ({ \"x-should-retry\": \"false\" }); one that renders to nothing sends no header. They go";
-    let kind = "The error's content type instead of application/json (application/problem+json).";
+    let kind = "The error's content type instead of application/json (application/problem+json). With one that is not JSON (text/html; charset=utf-8) a body that is a text goes out as it is.";
     json!({
         "body": { "description": body },
         "contentType": string(kind),
@@ -197,7 +198,7 @@ pub(crate) fn error_body_props() -> Value {
                 "body": { "description": body },
                 "contentType": string(kind),
                 "headers": map_of(json!({ "type": "string" }), &format!("{headers} on this error, over those of every error.")),
-                "status": { "type": "integer", "minimum": 400, "maximum": 599, "description": "The status it answers with." }
+                "status": { "type": "integer", "anyOf": [{ "minimum": 400, "maximum": 599 }, { "enum": [301, 302, 303, 307, 308] }], "description": "The status it answers with; one that sends a browser on (303) needs the header location, where ${path} and the others go percent-encoded: /login?returnTo=${path}." }
             }), &[]),
             "An error code (invalid_request, unauthenticated, rate_limited, one of your own) to its own body, status or headers. More precise ones come first: invalid_json (a body that is not JSON, else invalid_request), body_required (none sent to a route with requireBody, else invalid_request) and the code of the error your auth.verify node refused the credential with (else unauthenticated), whose message ${message} then is.",
         )

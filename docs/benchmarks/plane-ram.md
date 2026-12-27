@@ -76,6 +76,24 @@ At rest, by container:
 | Postgres | 54 | | |
 | Proxy, web, admin, Redis | 58 | | |
 
+## On 3.0.0-beta.43, 2026-12-27
+
+The port as of 2026-12-27 (plane-on-blok `260200f`), the same official images, load and method, on another cloud container with 4 vCPUs
+(Xeon 2.30 GHz) and 15 GB. One run of each:
+
+| | Official, 1 worker | Official, 4 workers | Official, 9 workers | Port, beta.42 | Port, beta.43 |
+|---|---|---|---|---|---|
+| Memory at rest (MiB) | 1413 | 1393 | 1704 | 351 | **374** |
+| Peak under load (MiB) | 1484 | 1762 | 2020 | 606 | 614 |
+| Requests per second | 19 | 33 | 32 | 138 | **161** |
+| p50 (ms) | 851 | 238 | 485 | 86 | **75** |
+| p99 (ms) | 2986 | 1401 | 1012 | 346 | **280** |
+| Failed requests | 3 of 1,111 | 0 | 0 | 0 | 0 |
+
+Against the official API's best run, the port answers 4.9 times the requests with about a third of the memory at the peak. **The port now takes more memory
+than on 2026-12-23** (374 against 291 at rest): the app is 178 MiB of it, it was 109. It gained routes since, and BLOK itself grew.
+With one run each, the difference between beta.42 and beta.43 in speed is within what a run varies.
+
 ## Repeat it
 
 ```sh

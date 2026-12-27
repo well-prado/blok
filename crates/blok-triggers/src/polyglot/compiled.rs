@@ -9,7 +9,7 @@ use blok_domain::BlokError;
 
 use super::build::{self, Job, Step, Tree, path_str, quoted, read_handler};
 use super::deps::{self, Wanted};
-use super::{PolyHandler, PolyLang, set_package, tool, types};
+use super::{PolyHandler, PolyLang, parts, set_package, tool, types};
 use crate::local_worker::WorkerLaunch;
 
 const GO_MAIN: &str = include_str!("shims/go_main.go");
@@ -26,7 +26,7 @@ pub(super) async fn go(
     handlers: &[&PolyHandler],
 ) -> Result<WorkerLaunch, BlokError> {
     let lang = PolyLang::Go;
-    let tree = go_tree(handlers)?;
+    let tree = go_tree(build_dir, handlers)?;
     let job = Job {
         lang,
         build_dir,
@@ -43,7 +43,7 @@ pub(super) async fn go(
 }
 
 /// The generated Go worker: one package per handler, the `blok` package and `main.go`.
-pub(super) fn go_tree(handlers: &[&PolyHandler]) -> Result<Tree, BlokError> {
+pub(super) fn go_tree(build_dir: &Path, handlers: &[&PolyHandler]) -> Result<Tree, BlokError> {
     let lang = PolyLang::Go;
     let mut tree = Tree::default();
     let mut imports = String::new();
@@ -51,7 +51,11 @@ pub(super) fn go_tree(handlers: &[&PolyHandler]) -> Result<Tree, BlokError> {
     for (i, handler) in handlers.iter().enumerate() {
         let source = read_handler(handler)?;
         let package = format!("h{i}");
-        if let Some(types) = types::for_build(handler, &source) {
+        let clause = format!("package {package}");
+        let beside = parts::of(build_dir, handler)?;
+        let rel = |stem: &str| format!("handlers/{package}/own_{stem}.go");
+        parts::copy_into(&mut tree, &beside, rel, |src| set_package(src, &clause));
+        if let Some(types) = types::for_build(handler, &parts::joined(&source, &beside)) {
             for (name, text) in types::type_files(lang, types, Some(&package)) {
                 tree.file(format!("handlers/{package}/{name}"), text);
             }
@@ -60,7 +64,7 @@ pub(super) fn go_tree(handlers: &[&PolyHandler]) -> Result<Tree, BlokError> {
             format!("handlers/{package}/blok_entry.go"),
             types::go_entry(&package),
         );
-        let source = set_package(&source, &format!("package {package}"));
+        let source = set_package(&source, &clause);
         tree.handler_copy(
             format!("handlers/{package}/handler.go"),
             source,
@@ -114,6 +118,7 @@ pub(super) async fn rust(
             .replace("//{{MODULES}}", &modules)
             .replace("//{{REGISTRY}}", &registry),
     );
+    tree.read = parts::read_by_path(build_dir, lang, handlers);
     let job = Job {
         lang,
         build_dir,
@@ -132,6 +137,15 @@ pub(super) async fn rust(
     ))
 }
 
+/// The executable's target calls `execute`, so it has to be public.
+fn public_execute(source: String) -> String {
+    if source.contains("public func execute(") {
+        source
+    } else {
+        source.replacen("func execute(", "public func execute(", 1)
+    }
+}
+
 /// One `SwiftPM` target per handler (each file defines its own `execute`), each depending on the
 /// `Blok` module (`import Blok`), plus the executable.
 pub(super) async fn swift(
@@ -148,21 +162,16 @@ pub(super) async fn swift(
     let mut registry = String::new();
     for (i, handler) in handlers.iter().enumerate() {
         let source = read_handler(handler)?;
-        if let Some(types) = types::for_build(handler, &source) {
+        let beside = parts::of(build_dir, handler)?;
+        let rel = |stem: &str| format!("Handlers/H{i}/Own_{stem}.swift");
+        parts::copy_into(&mut tree, &beside, rel, str::to_owned);
+        if let Some(types) = types::for_build(handler, &parts::joined(&source, &beside)) {
             for (name, text) in types::type_files(lang, types, None) {
                 tree.file(format!("Handlers/H{i}/{name}"), text);
             }
         }
-        let source = if source.contains("public func execute(") {
-            source
-        } else {
-            source.replacen("func execute(", "public func execute(", 1)
-        };
-        tree.handler_copy(
-            format!("Handlers/H{i}/Handler.swift"),
-            source,
-            &handler.path,
-        );
+        let rel = format!("Handlers/H{i}/Handler.swift");
+        tree.handler_copy(rel, public_execute(source), &handler.path);
         targets.push_str(&swift_target(i, uses.get(&handler.node_id)));
         exe_deps.push(format!("\"H{i}\""));
         let _ = writeln!(imports, "import H{i}");
@@ -272,12 +281,18 @@ pub(super) async fn csharp(
     let mut registry = String::new();
     for (i, handler) in handlers.iter().enumerate() {
         let source = read_handler(handler)?;
-        if let Some(types) = types::for_build(handler, &source) {
-            for (name, text) in types::type_files(lang, types, Some(&format!("H{i}"))) {
+        let namespace = format!("H{i}");
+        let beside = parts::of(build_dir, handler)?;
+        let rel = |stem: &str| format!("Handlers/H{i}/Own_{stem}.cs");
+        parts::copy_into(&mut tree, &beside, rel, |src| {
+            csharp_namespace(src, &namespace)
+        });
+        if let Some(types) = types::for_build(handler, &parts::joined(&source, &beside)) {
+            for (name, text) in types::type_files(lang, types, Some(&namespace)) {
                 tree.file(format!("Handlers/H{i}/{name}"), text);
             }
         }
-        let source = csharp_namespace(&source, &format!("H{i}"));
+        let source = csharp_namespace(&source, &namespace);
         tree.handler_copy(format!("Handlers/H{i}/Handler.cs"), source, &handler.path);
         let _ = writeln!(
             registry,
@@ -365,32 +380,64 @@ fn recorded_tfm(build_dir: &Path) -> Option<String> {
     (!tfm.is_empty()).then(|| tfm.to_owned())
 }
 
-/// Inserts `namespace <ns>;` after the leading `using` directives (comments and blank lines allowed).
+/// Puts the source in `namespace <ns>;`: in the place of its own file-scoped one, else after the
+/// leading `using` directives (comments, `#nullable` and blank lines allowed), on the line of the
+/// last one, so the compiler counts the lines of the user's file.
 fn csharp_namespace(source: &str, ns: &str) -> String {
-    let lines: Vec<&str> = source.lines().collect();
-    let mut insert_at = 0;
+    let mut lines: Vec<String> = source.lines().map(str::to_owned).collect();
+    let mut last_using = None;
+    let mut first_code = lines.len();
     for (idx, line) in lines.iter().enumerate() {
         let t = line.trim();
-        if t.starts_with("using ") && t.ends_with(';') && !t.contains('(') {
-            insert_at = idx + 1;
-        } else if !(t.is_empty() || t.starts_with("//")) {
+        if t.starts_with("namespace ") {
+            if t.ends_with(';') {
+                lines[idx] = format!("namespace {ns};");
+            }
+            return lines.join("\n") + "\n";
+        }
+        if is_using(t) {
+            last_using = Some(idx);
+        } else if !(t.is_empty() || t.starts_with("//") || t.starts_with('#')) {
+            first_code = idx;
             break;
         }
     }
-    let mut out = lines[..insert_at].join("\n");
-    if !out.is_empty() {
-        out.push('\n');
+    match last_using {
+        Some(idx) => {
+            let _ = write!(lines[idx], " namespace {ns};");
+        }
+        None if first_code < lines.len() => {
+            lines[first_code] = format!("namespace {ns}; {}", lines[first_code]);
+        }
+        None => lines.push(format!("namespace {ns};")),
     }
-    let _ = writeln!(out, "namespace {ns};");
-    out.push_str(&lines[insert_at..].join("\n"));
-    out.push('\n');
-    out
+    lines.join("\n") + "\n"
+}
+
+fn is_using(line: &str) -> bool {
+    line.starts_with("using ") && line.ends_with(';') && !line.contains('(')
 }
 
 #[cfg(test)]
 mod tests {
-    use super::recorded_tfm;
+    use super::{csharp_namespace, recorded_tfm};
     use crate::polyglot::deps::csharp::project;
+
+    #[test]
+    fn a_csharp_source_gets_its_namespace_without_moving_a_line() {
+        let ns = |source| csharp_namespace(source, "H0");
+        assert_eq!(
+            ns("#nullable enable\nusing System;\n\nclass A {}\n"),
+            "#nullable enable\nusing System; namespace H0;\n\nclass A {}\n"
+        );
+        assert_eq!(ns("// a\nclass A {}"), "// a\nnamespace H0; class A {}\n");
+        assert_eq!(
+            ns("using System;\nnamespace Mine;\nclass A {}"),
+            "using System;\nnamespace H0;\nclass A {}\n"
+        );
+        let block = "using System;\nnamespace Mine\n{\n    class A {}\n}\n";
+        assert_eq!(ns(block), block);
+    }
 
     #[test]
     fn recorded_tfm_reads_the_framework_of_the_previous_build() {

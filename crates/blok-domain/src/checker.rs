@@ -915,6 +915,7 @@ impl<'a> WorkflowChecker<'a> {
         self.check_http_trigger();
         self.check_non_http_triggers();
         self.check_verify(lookup);
+        self.check_form(lookup);
         self.check_stream_source(lookup);
     }
 
@@ -1012,6 +1013,34 @@ impl<'a> WorkflowChecker<'a> {
                 Code::WrongType,
                 &place.on("inputs"),
                 format!("stream.source: the inputs do not fit \"{node}\": {why}."),
+            );
+        }
+    }
+
+    /// `form.from` names a node that takes the page's address and only reads.
+    fn check_form<F: Fn(&str) -> Option<NodeShape>>(&mut self, lookup: &F) {
+        let http = self.workflow.trigger.as_ref().and_then(|t| t.http.as_ref());
+        let form = http.and_then(|h| h.form.as_ref());
+        let Some(node) = form.and_then(|f| f.from.as_ref()) else {
+            return;
+        };
+        let given = ["params", "query"].map(|k| (k.to_owned(), JsonSchema::kind("object")));
+        let names = given.iter().map(|(name, _)| name.clone()).collect();
+        let given = JsonSchema::object(given.into_iter().collect(), names).closed();
+        let why = lookup(node).map_or_else(
+            || Some("is not a known node".to_owned()),
+            |shape| {
+                let taken = misfit(Some(&given), shape.input.as_ref(), "").map(|why| {
+                    format!("is called with {{ params, query }}, and its input does not take that: {why}")
+                });
+                taken.or_else(|| unfit_guard(&shape, &BTreeMap::new(), "a form's node"))
+            },
+        );
+        if let Some(why) = why {
+            self.tell(
+                Code::UnfitNode,
+                &At::field("trigger.http.form.from"),
+                format!("form.from: \"{node}\" {why}."),
             );
         }
     }

@@ -4,13 +4,13 @@
 // with a single-use 60-second code (PKCE S256 required, `plain` refused), the same URI with an
 // OAuth error, or this app's sign-in page when nobody is signed in. It never makes a user: only a
 // person already signed in to this app gets a code.
-import { fail, nowSeconds, sha256, userById } from "../lib/lib.mjs";
+import { fail, isLocalPath, nowSeconds, sha256, userById } from "../lib/lib.mjs";
 import { CODE_TTL_SECONDS, clientById, isPkceText, knownScopes, newCode, oauthConfig } from "../lib/oauth.mjs";
 
 /** A path of this site to send a visitor who must sign in (/login), never another origin. */
 function localPath(value) {
   const path = String(value || "/login");
-  if (!path.startsWith("/") || path.startsWith("//") || path.startsWith("/\\")) fail("invalid_input", "loginPath must be a path of this site.");
+  if (!isLocalPath(path)) fail("invalid_input", "loginPath must be a path of this site.");
   return path;
 }
 

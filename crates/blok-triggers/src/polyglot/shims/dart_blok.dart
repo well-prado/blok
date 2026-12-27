@@ -89,6 +89,42 @@ class Metrics {
       {'call': 'metric', 'kind': kind, 'name': name, 'value': value.isFinite ? value : null, 'labels': labels});
 }
 
+/// The host's key-value store (ADR 0050), for a node whose contract declares `effects: ["kv"]`
+/// (`["kv.read"]`: `get` only): `await Kv(ctx).set('seen', {'n': 1}, ttlMs: 60000)`. A refused call
+/// throws a [BlokError] with the host's code.
+class Kv {
+  final Map<String, dynamic> _ctx;
+  Kv(this._ctx);
+
+  /// The value of [key], null when it is absent or expired; [fresh] reads the table, never the cache.
+  Future<Object?> get(String key, {bool fresh = false}) => _op({'op': 'get', 'key': key, 'fresh': fresh});
+
+  /// Stores [value], any JSON; with [ttlMs] it expires that many milliseconds from now.
+  Future<void> set(String key, Object? value, {int? ttlMs}) =>
+      _op({'op': 'set', 'key': key, 'value': value}, ttlMs);
+
+  /// Removes [key], present or not.
+  Future<void> delete(String key) => _op({'op': 'del', 'key': key});
+
+  /// Adds [by] to the whole number at [key] (0 when absent) and returns the new one; [ttlMs] starts
+  /// with the counter.
+  Future<int> incr(String key, {int by = 1, int? ttlMs}) async =>
+      await _op({'op': 'incr', 'key': key, 'by': by}, ttlMs) as int? ?? 0;
+
+  /// Sends [payload] to the realtime subscribers of [channel]; returns how many this replica has.
+  Future<int> publish(String channel, [Object? payload]) async =>
+      await _op({'op': 'publish', 'channel': channel, 'payload': payload}) as int? ?? 0;
+
+  Future<Object?> _op(Map<String, Object?> fields, [int? ttlMs]) async {
+    final call = _ctx['kv'];
+    if (call is! Function) throw BlokError('kv_unavailable', 'ctx has no kv: pass the ctx the handler received');
+    if (ttlMs != null && ttlMs < 1) {
+      throw BlokError('kv_invalid', 'a time to live is at least 1 ms; leave it out for no expiry');
+    }
+    return await call({...fields, if (ttlMs != null) 'ttlMs': ttlMs});
+  }
+}
+
 /// One statement's answer.
 class SqlResult {
   final List<Map<String, dynamic>> rows;

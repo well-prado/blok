@@ -509,6 +509,23 @@ pub async fn answer(
 ) -> HttpAnswer {
     let hidden = binding.from_any_site.then(|| without_ambient(request));
     let request = hidden.as_ref().unwrap_or(request);
+    let now;
+    let binding = match asked_now(binding, engine, request).await {
+        None => binding,
+        Some(Ok(own)) => {
+            now = own;
+            &now
+        }
+        // Nothing to take now, such as a page answered before: its page says why.
+        Some(Err(form)) if form::by_browser(&request.headers) => {
+            return Box::pin(form_to_fill(binding, form, engine, request, options)).await;
+        }
+        Some(Err(_)) => {
+            let body = json!({ "error": "no_form", "message": "Nothing is asked here now." });
+            let ans = HttpAnswer::json(409, body);
+            return finish_counted(binding, &request.headers, ans, Asked::of(options, None));
+        }
+    };
     match &binding.form {
         // Boxed: a plain request does not carry the room of what it does not use.
         Some(form) if form::asks_page(request) => {
@@ -520,6 +537,27 @@ pub async fn answer(
         }
         _ => answer_shown(binding, engine, request, options, None).await,
     }
+}
+
+/// This binding with the form its node gives for a request that is sent (`form.from`), and the
+/// schema of what it takes. The page that opens asks for itself, once it knows who opens it.
+async fn asked_now<'a>(
+    binding: &'a HttpBinding,
+    engine: &Engine,
+    request: &HttpRequest,
+) -> Option<Result<HttpBinding, &'a FormBinding>> {
+    let form = binding.form.as_ref()?;
+    if form::asks_page(request) {
+        return None;
+    }
+    let Ok((now, body)) = Box::pin(form.ask_now(engine, request)).await? else {
+        return Some(Err(form));
+    };
+    Some(Ok(HttpBinding {
+        form: Some(Box::new(now)),
+        body: Some(body),
+        ..binding.clone()
+    }))
 }
 
 /// [`answer`], as the page a browser that filled `form` shows.
@@ -585,7 +623,11 @@ async fn form_to_fill(
             crate::guard_metrics::count(binding, "rate_limited");
             form::no_form(form, limited)
         }
-        (None, Ok(_)) => form::blank(form),
+        (None, Ok(_)) => match Box::pin(form.ask_now(engine, request)).await {
+            None => form::blank(form),
+            Some(Ok((now, _))) => form::blank(&now),
+            Some(Err(instead)) => form.instead(instead, request),
+        },
         (None, Err(why)) => {
             let ans = refused(why, binding, request, options).await;
             if ans.raw_body.is_some() || (300..400).contains(&ans.status) {
@@ -743,6 +785,7 @@ pub(crate) fn reshape(shape: &ErrorBody, mut ans: HttpAnswer, asked: Asked<'_>) 
         now_ms: asked.now_ms,
     };
     let out = shape.render(ans.status, &ans.body, facts);
+    ans.raw_body = out.text().map(|text| text.as_bytes().to_vec());
     (ans.status, ans.body) = (out.status, out.body);
     let kind = out
         .content_type

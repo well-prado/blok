@@ -43,6 +43,10 @@ pub(super) struct Flow<'a> {
     pub(super) cut: Vec<Line>,
 }
 
+/// The run's own address in a loop's file, which the one around it gives.
+pub(super) const ADDRESS_IN: &str = "${request.body.address}";
+const ADDRESS_MADE: &str = "${address.id}";
+
 /// One workflow file being written.
 #[derive(Default)]
 pub(super) struct Space {
@@ -53,10 +57,10 @@ pub(super) struct Space {
     /// What gets to an input of a node from outside the file.
     pub given: HashMap<(usize, usize), String>,
     pub in_loop: bool,
+    /// Where the run's own address is read.
+    pub address: &'static str,
     /// What the model filled, in the workflow of an agent's tool.
     pub ai: Option<Value>,
-    /// Whether the file is a turn of a loop drawn with arrows: one starts when the last ended.
-    pub in_turn: bool,
     /// The nodes of the file around it whose items it reads.
     pub needs: BTreeSet<usize>,
     pub entries: Vec<Value>,
@@ -111,6 +115,11 @@ impl<'a> Flow<'a> {
         };
         let mut space = Space {
             entries: start.before.clone(),
+            address: match start.answer {
+                // The route that started it made the address, to send the person there.
+                Answer::Page(_) => ADDRESS_IN,
+                _ => ADDRESS_MADE,
+            },
             ..Space::default()
         };
         let inputs = start.inputs.clone();
@@ -130,6 +139,11 @@ impl<'a> Flow<'a> {
             "\"{}\" from n8n, started by its step \"{}\".",
             self.wf.name, self.wf.nodes[at].name
         );
+        if json!(space.entries).to_string().contains(ADDRESS_MADE) {
+            // What nobody can guess: who has it can answer for the person.
+            let made = json!({ "name": "address", "node": "id/uuid@1", "inputs": {} });
+            space.entries.insert(0, made);
+        }
         self.write(&slug, &about, start.trigger.clone(), space.entries, result);
         for door in &start.doors {
             let own = json!(self.workflow_id(&slug));
@@ -190,6 +204,16 @@ impl<'a> Flow<'a> {
         match &start.answer {
             Answer::None => None,
             Answer::Items => Some(json!({ "items": ends })),
+            Answer::Page(options) => {
+                let name = format!("{slug}-closing");
+                let mut code = super::pages::closing(options);
+                code.about = format!("The last page of \"{slug}\".");
+                self.out.nodes.insert(name.clone(), code);
+                let answers =
+                    json!({ "answers": space.answers, "items": ends, "address": space.address });
+                space.entries.push(self.step("closing", &name, &answers));
+                None
+            }
             Answer::Http(options) => {
                 let name = format!("{slug}-answer");
                 let args = Vec::new();
@@ -459,17 +483,18 @@ impl<'a> Flow<'a> {
                     "if": format!("${{{slug}.items.0}} != null"),
                     "steps": [{ "wait": { "until": format!("${{{slug}.until}}") } }]
                 }] }));
-                if space.in_loop && !space.in_turn {
-                    let note =
-                        "inside a loop, a long wait lets the next batch start before it ends";
-                    self.made[at].review.push(note.to_owned());
-                }
+            }
+            Shape::Page { ask, .. } => {
+                let given = self.inputs(&ask, &inputs, space);
+                let all: Vec<&String> = inputs.iter().flatten().collect();
+                self.ask(&slug, &given, &json!(all), space);
             }
             Shape::Service { prepare, call, .. } => {
                 let given = self.inputs(&prepare, &inputs, space);
                 let name = format!("{slug}-in");
                 space.entries.push(self.step(&name, &name, &given));
                 let query = self.made[at].query.is_some();
+                let call = self.follow(&slug, call, &given);
                 self.call(&slug, &call, query, space);
             }
             Shape::Chain { prepare, links } => {
@@ -491,6 +516,29 @@ impl<'a> Flow<'a> {
         let sources: Vec<Vec<String>> = outputs.iter().map(of).collect();
         space.named.insert(at, json!(sources));
         space.sources.insert(at, sources);
+    }
+
+    /// The step that says what the run asks, the wait, and the step that reads what came.
+    fn ask(&self, slug: &str, given: &Value, arrived: &Value, space: &mut Space) {
+        let (name, came) = (format!("{slug}-in"), format!("{slug}-came"));
+        let of = |field: &str| format!("${{{name}.{field}}}");
+        let hear = |said: Value| {
+            self.step(
+                slug,
+                slug,
+                &json!({ "asked": format!("${{{name}}}"), "said": said, "items": arrived }),
+            )
+        };
+        space.entries.push(self.step(&name, &name, given));
+        space.entries.push(json!({
+            "conditions": [
+                { "if": format!("{} != null", of("event")), "steps": [
+                    { "name": came, "wait": { "event": of("event"), "timeout": of("timeout"), "onTimeout": "continue" } },
+                    hear(json!(format!("${{{came}}}")))
+                ] },
+                { "else": [hear(json!({}))] }
+            ]
+        }));
     }
 
     /// The step that calls the service, and the one that reads what it gave.
@@ -528,6 +576,7 @@ impl<'a> Flow<'a> {
                 fields.insert(field.clone(), json!(format!("${{item.{field}}}")));
             }
         }
+        fields.extend(call.same.clone());
         let mut step = json!({
             "name": name, "node": call.node,
             "each": format!("${{{before}.items}}"), "inputs": fields
@@ -575,6 +624,9 @@ impl<'a> Flow<'a> {
         }
         if space.in_loop && code.js.scope.contains("$runIndex") {
             given["run"] = json!("${request.body.run}");
+        }
+        if code.wants_address() {
+            given["address"] = json!(space.address);
         }
         given
     }
@@ -624,13 +676,19 @@ impl<'a> Flow<'a> {
         if body.is_some_and(|b| b.contains("${request.body.run}")) {
             inputs["run"] = json!("${item.run}");
         }
+        self.pass_address(&file, &mut inputs, space);
         if !nodes.is_empty() {
             inputs["nodes"] = Value::Object(nodes);
         }
-        space.entries.push(json!({
+        let mut turns = json!({
             "name": format!("{slug}-each"), "node": self.workflow_id(&file),
             "each": format!("${{{batches}.batches}}"), "inputs": inputs
-        }));
+        });
+        if self.waits(one) {
+            // A batch that waits lets the next one start: `until` runs them one after the other.
+            turns["until"] = json!(format!("${{{slug}-each.last}} == true"));
+        }
+        space.entries.push(turns);
         let given = json!({ "results": format!("${{{slug}-each}}") });
         space.entries.push(self.step(&slug, &slug, &given));
         self.loop_handlers(one, &batches, &slug, &read);
@@ -649,6 +707,20 @@ impl<'a> Flow<'a> {
         let sources: Vec<Vec<String>> = self.made[one.node].outputs.iter().map(of).collect();
         space.named.insert(one.node, json!(sources));
         space.sources.insert(one.node, sources);
+    }
+
+    /// Gives a loop's file the run's address, when something in it reads it.
+    pub(super) fn pass_address(&self, file: &str, inputs: &mut Value, space: &Space) {
+        let body = self.out.workflows.get(file).map(Value::to_string);
+        if body.is_some_and(|b| b.contains(ADDRESS_IN)) {
+            inputs["address"] = json!(space.address);
+        }
+    }
+
+    /// Whether a batch of the loop sleeps in the middle.
+    fn waits(&self, one: &Loop) -> bool {
+        let sleeps = |n: &usize| matches!(self.made[*n].shape, Shape::Wait(_) | Shape::Page { .. });
+        one.body.iter().any(sleeps)
     }
 
     /// The nodes of the body somebody outside it reads by name.
@@ -702,6 +774,7 @@ impl<'a> Flow<'a> {
     fn loop_file(&mut self, one: &Loop, file: &str, read: &BTreeSet<usize>) -> BTreeSet<usize> {
         let mut space = Space {
             in_loop: true,
+            address: ADDRESS_IN,
             ..Space::default()
         };
         let batch = "${request.body.items}".to_owned();
@@ -732,7 +805,10 @@ impl<'a> Flow<'a> {
                 nodes.insert(self.slug(*node).to_owned(), value.clone());
             }
         }
-        let result = json!({ "items": back, "nodes": nodes });
+        let mut result = json!({ "items": back, "nodes": nodes });
+        if self.waits(one) {
+            result["last"] = json!(false);
+        }
         let about = format!(
             "One batch of \"{}\", a loop of \"{}\" from n8n.",
             self.wf.nodes[one.node].name, self.wf.name

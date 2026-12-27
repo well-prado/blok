@@ -1,11 +1,14 @@
-import { type ReactNode, createContext, useContext, useEffect, useMemo, useState } from "react";
+import { useRouterState } from "@tanstack/react-router";
+import { type ReactNode, createContext, useCallback, useContext, useEffect, useState } from "react";
+import { NewByWords } from "@/ask/NewByWords";
+import { folderOf } from "@/edit/names";
 import { Finder } from "./Finder";
 import { Shortcuts } from "./Shortcuts";
 
-type Door = "find" | "keys";
-const Open = createContext<(door: Door) => void>(() => {});
+type Door = "find" | "keys" | "ask";
+const Open = createContext<(door: Door, words?: string) => void>(() => {});
 
-/** Opens the search or the shortcuts, from any screen. */
+/** Opens the search, the shortcuts or a new workflow asked for in words, from any screen. */
 export const useDoor = () => useContext(Open);
 
 const TYPING = "input, textarea, select, [contenteditable=true]";
@@ -28,11 +31,18 @@ export function Doors({ children }: { children: ReactNode }) {
 		addEventListener("keydown", press);
 		return () => removeEventListener("keydown", press);
 	}, []);
+	const path = useRouterState({ select: (state) => state.location.pathname });
+	const [words, setWords] = useState<string>();
+	const open = useCallback((next: Door, said?: string) => {
+		setWords(said);
+		setDoor(next);
+	}, []);
 	const close = () => setDoor(null);
 	return (
-		<Open value={useMemo(() => setDoor, [])}>
+		<Open value={open}>
 			{children}
 			{door === "find" && <Finder onClose={close} />}
+			{door === "ask" && <NewByWords words={words} folder={path.startsWith("/w/") ? folderOf(decodeURIComponent(path.slice(3))) : ""} onClose={close} />}
 			{door === "keys" && <Shortcuts onClose={close} />}
 		</Open>
 	);

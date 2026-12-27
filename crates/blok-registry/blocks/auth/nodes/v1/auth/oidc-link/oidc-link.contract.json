@@ -1,6 +1,6 @@
 {
   "id": "auth/oidc-link@1",
-  "description": "Maps the claims of an id_token jwt/verify@1 accepted to a user: the one its identity (issuer, sub) was linked to, else the user of its e-mail when email_verified is true (linked from then on), else a new passwordless user unless allowSignup is false. The nonce must be the one auth/oidc-start@1 sent. Answers userId for auth/issue-session@1.",
+  "description": "Maps the claims of an id_token jwt/verify@1 accepted to a user: the one its identity (issuer, sub) was linked to, else the user of its e-mail when email_verified is true (linked from then on; the first time, on an account a password sign-up opened and nobody proved, it ends that password, its sessions, API keys and passkeys), else a new passwordless user unless allowSignup is false. The nonce must be the one auth/oidc-start@1 sent. Answers userId for auth/issue-session@1.",
   "input": {
     "type": "object",
     "properties": {

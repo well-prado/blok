@@ -11,6 +11,7 @@ mod coerce;
 mod compiled;
 pub mod deps;
 mod jvm;
+mod parts;
 mod scripted;
 mod types;
 mod workers;
@@ -309,10 +310,11 @@ async fn prepare_lang(
 /// (Go's `go mod tidy` keeps only the modules the handlers import). `None` for the others.
 fn resolve_sources(
     lang: PolyLang,
+    build_dir: &Path,
     handlers: &[&PolyHandler],
 ) -> Result<Option<build::Tree>, BlokError> {
     match lang {
-        PolyLang::Go => compiled::go_tree(handlers).map(Some),
+        PolyLang::Go => compiled::go_tree(build_dir, handlers).map(Some),
         _ => Ok(None),
     }
 }
@@ -337,7 +339,8 @@ pub(crate) fn tool(name: &str) -> String {
     crate::probe::tool_binary(name)
 }
 
-/// Replaces the first `package ...` clause of a Go/Java/Kotlin source (or prepends one).
+/// Replaces the first `package ...` clause of a Go/Java/Kotlin source, or puts one before the first
+/// line, on that line: a compiler then counts the lines of the user's file.
 pub(crate) fn set_package(source: &str, clause: &str) -> String {
     let mut replaced = false;
     let mut out = String::with_capacity(source.len() + clause.len() + 1);
@@ -353,6 +356,6 @@ pub(crate) fn set_package(source: &str, clause: &str) -> String {
     if replaced {
         out
     } else {
-        format!("{clause}\n{source}")
+        format!("{}; {source}", clause.trim_end_matches(';'))
     }
 }

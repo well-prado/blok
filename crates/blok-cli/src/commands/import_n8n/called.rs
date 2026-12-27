@@ -1,9 +1,9 @@
 //! Execute Workflow: a workflow that calls another one of the same import.
 use std::collections::BTreeMap;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::export::{Node, Workflow};
+use super::export::{Node, Workflow, slug};
 use super::js::{Js, key, literal, wrap};
 use super::made::{Arg, Call, Code, Made};
 use super::service::{given, results, service};
@@ -25,6 +25,37 @@ impl Index {
         }
         index.remove("");
         Self(index)
+    }
+}
+
+/// A workflow written inside the node that calls it becomes one of the import.
+pub(super) fn take_out(all: &mut Vec<Workflow>) {
+    let mut at = 0;
+    while at < all.len() {
+        let mut inner = Vec::new();
+        let (name, id) = (all[at].name.clone(), all[at].id.clone());
+        for node in &mut all[at].nodes {
+            let calls = matches!(node.kind.as_str(), "executeWorkflow" | "toolWorkflow");
+            if !calls || node.word("source") != "parameter" {
+                continue;
+            }
+            let written = node.word("workflowJson").trim_start_matches('=');
+            let Ok(file) = serde_json::from_str::<Value>(written) else {
+                continue;
+            };
+            let Ok(mut one) = super::export::read(&file, "") else {
+                continue;
+            };
+            one.name = format!("{name} {}", node.name);
+            one.slug = slug(&node.name, "workflow");
+            one.id = format!("{id}/{name}/{}", node.slug);
+            one.is_called();
+            node.params["source"] = Value::Null;
+            node.params["workflowId"] = json!({ "value": one.id });
+            inner.push(one);
+        }
+        all.append(&mut inner);
+        at += 1;
     }
 }
 
@@ -126,6 +157,7 @@ pub(super) fn translate(wf: &Workflow, node: &Node, index: &Index) -> Result<Mad
             connect: Vec::new(),
             retries: node.retries,
             catches: false,
+            ..Call::default()
         },
         after,
     );

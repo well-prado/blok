@@ -80,25 +80,40 @@ func tellFor(_ id: Any?) -> ([String: Any]) -> Void {
     }
 }
 
+/// A call to the host: its frame out, one reply line in, while this request holds the worker.
+/// `failed` is the code of an answer that never came, `invalid` of a call JSON cannot hold.
+func ask(_ call: [String: Any], failed: String, invalid: String) throws -> [String: Any] {
+    let what = "ctx[\"\(call["call"] ?? "")\"]"
+    // Checked here: writeFrame's fallback failure frame would read as this request's answer.
+    guard JSONSerialization.isValidJSONObject(call) else {
+        throw BlokError(invalid, "what \(what) was given is not JSON-encodable")
+    }
+    writeFrame(call)
+    guard let line = readLine(strippingNewline: true) else {
+        throw BlokError(failed, "the Blok host closed the worker during \(what)")
+    }
+    let reply = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] ?? [:]
+    guard reply["ok"] as? Bool == true else {
+        throw BlokError(reply["code"] as? String ?? failed, reply["message"] as? String ?? "")
+    }
+    return reply
+}
+
+/// ctx["kv"] (ADR 0050): one call of the key-value store and its value. `Kv(ctx)` calls it.
+let kvCall: ([String: Any]) throws -> Any = { fields in
+    let call = fields.merging(["call": "kv"]) { _, new in new }
+    return try ask(call, failed: "kv_unavailable", invalid: "kv_invalid")["value"] ?? NSNull()
+}
+
 /// ctx["sql"] (ADR 0020): a call frame out, one reply line in, while this request holds the worker.
 /// `try sql("SELECT ... $1", [v])` returns ["rows", "rowsAffected"]; an array of
 /// ["sql": ..., "params": [...]] (second argument ignored) runs in one transaction, one result each.
 /// `Blok.sql(ctx, ...)` and `Blok.sqlBatch` call it.
 let sqlCall: (Any, [Any]) throws -> Any = { query, params in
     let statements = query as? [[String: Any]] ?? [["sql": query, "params": params]]
-    let call: [String: Any] = ["call": "sql", "statements": statements]
-    // Checked here: writeFrame's fallback failure frame would read as this request's answer.
-    guard JSONSerialization.isValidJSONObject(call) else {
-        throw BlokError("sql_error", "ctx[\"sql\"] params are not JSON-encodable")
-    }
-    writeFrame(call)
-    guard let line = readLine(strippingNewline: true) else {
-        throw BlokError("sql_error", "the Blok host closed the worker during ctx[\"sql\"]")
-    }
-    let reply = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any] ?? [:]
-    // A refused call carries a code and no results.
+    let reply = try ask(["call": "sql", "statements": statements], failed: "sql_error", invalid: "sql_error")
     guard let results = reply["results"] as? [Any], !results.isEmpty else {
-        throw BlokError(reply["code"] as? String ?? "sql_error", reply["message"] as? String ?? "")
+        throw BlokError("sql_error", "the Blok host sent no result")
     }
     return query is [[String: Any]] ? results : results[0]
 }
@@ -123,6 +138,7 @@ func handle(_ line: String, _ handlers: [String: BlokHandler]) -> [String: Any] 
     do {
         var ctx = req["ctx"] as? [String: Any] ?? [:]
         ctx["sql"] = sqlCall
+        ctx["kv"] = kvCall
         ctx["stopped"] = stoppedCall
         ctx["tell"] = tellFor(req["id"])
         let out = try handler(req["input"] as? [String: Any] ?? [:], ctx)

@@ -82,6 +82,7 @@ impl RealtimeHub {
 
     /// Hears `channel` without joining it.
     pub(super) fn listen(&self, channel: &str) -> Receiver<RealtimeEvent> {
+        super::hears_others();
         self.write_rooms()
             .entry(channel.to_owned())
             .or_insert_with(RoomState::new)

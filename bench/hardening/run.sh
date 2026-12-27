@@ -12,7 +12,8 @@
 # Needs: a release blokctl (BLOKCTL, default $CARGO_TARGET_DIR/release/blokctl, else target/release),
 # bun and node on PATH, and for pool/big a Postgres URL in BLOK_BENCH_PG (an empty database the
 # scenario may fill; each scenario drops BLOK's and the project's tables first).
-# Knobs: BLOK_BENCH_SECONDS (per load, default 10), BLOK_BENCH_OUT (logs, default /tmp/blok-bench).
+# Knobs: BLOK_BENCH_SECONDS (per load, default 10), BLOK_BENCH_OUT (logs, default /tmp/blok-bench),
+# DEPTH (of big's sub-workflows, default 15: BLOK refuses more than 16 calls, one in another).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 target="${CARGO_TARGET_DIR:-$here/../../target}"
@@ -168,9 +169,9 @@ scenario_pool() {
 
 # One request at a time: wall time, the replica's peak RSS and the journal it left.
 big_one() {
-  local label=$1 path=$2 body=$3 pid=$4 peak=0 t0 t1 code
-  t0=$(date +%s%N)
-  curl -s -o "$out/big-answer.json" -w '%{http_code}' -X POST -H 'content-type: application/json' \
+  local label=$1 path=$2 body=$3 pid=$4 peak=0 code secs_taken
+  # curl times it: the loop below only looks at the memory every 50 ms.
+  curl -s -o "$out/big-answer.json" -w '%{http_code} %{time_total}' -X POST -H 'content-type: application/json' \
     --data "$body" "http://127.0.0.1:3320$path" >"$out/big-code" &
   local cpid=$!
   while kill -0 "$cpid" 2>/dev/null; do
@@ -179,17 +180,16 @@ big_one() {
     [ "$now" -gt "$peak" ] && peak=$now
     sleep 0.05
   done
-  t1=$(date +%s%N)
-  code=$(cat "$out/big-code")
+  read -r code secs_taken <"$out/big-code" || true
   local journal
   journal=$(psql_pg "SELECT COUNT(*) || ' rows ' || COALESCE(SUM(LENGTH(s.output_json)), 0) || ' bytes' FROM blok_run_steps s JOIN blok_runs r USING (run_id) WHERE r.input_json LIKE '%$label%'")
-  echo "{\"label\":\"$label\",\"status\":$code,\"ms\":$(((t1 - t0) / 1000000)),\"peak_rss_kb\":$peak,\"journal\":\"$journal\",\"answer\":$(head -c 300 "$out/big-answer.json" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')}"
+  echo "{\"label\":\"$label\",\"status\":$code,\"ms\":$(awk -v s="$secs_taken" 'BEGIN { printf "%.1f", s * 1000 }'),\"peak_rss_kb\":$peak,\"journal\":\"$journal\",\"answer\":$(head -c 300 "$out/big-answer.json" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')}"
 }
 
 scenario_big() {
   [ -n "$pg" ] || { echo "big needs BLOK_BENCH_PG" >&2; exit 2; }
   local dir
-  dir=$(project big "${DEPTH:-20}")
+  dir=$(project big "${DEPTH:-15}")
   reset_pg
   serve "$dir" 3320 "$pg"
   local pid=${pids[-1]}
@@ -200,7 +200,7 @@ scenario_big() {
   for kb in 1024 5120; do
     big_one "blob-$kb" /blob "{\"id\":\"blob-$kb\",\"kb\":$kb}" "$pid"
   done
-  big_one "deep-${DEPTH:-20}" /deep "{\"id\":\"deep-${DEPTH:-20}\",\"kb\":64}" "$pid"
+  big_one "deep-${DEPTH:-15}" /deep "{\"id\":\"deep-${DEPTH:-15}\",\"kb\":64}" "$pid"
   echo "{\"label\":\"after\",\"rss_kb\":$(rss_tree "$pid"),\"journal_mb\":$(psql_pg "SELECT pg_total_relation_size('blok_run_steps') / 1048576")}"
   stop_all
 }

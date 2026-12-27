@@ -26,6 +26,7 @@ mod eval;
 mod inside;
 pub mod isolation;
 mod isolation_imports;
+mod isolation_names;
 mod journal_key;
 mod json_lines;
 mod json_merge;
@@ -1035,9 +1036,11 @@ pub enum CloudAction {
         argv: Vec<String>,
     },
     /// The project's own domains, like `vercel domains`: `add` prints the DNS records to create
-    /// (CNAME, or A for an apex such as example.com, and a TXT), the panel checks them every few
-    /// minutes and issues the HTTPS certificate by itself. An apex needs Always-on; a subdomain works
-    /// on Hibernate too where the panel's edge serves customer domains. Needs `blokctl cloud login`.
+    /// (a CNAME, or an A record for some root domains, and a TXT), the panel checks them every few
+    /// minutes and issues the HTTPS certificate by itself. Any plan takes one, and a visit to it
+    /// wakes an app that sleeps. A root domain (`example.com`) opens the app when its DNS is at
+    /// Cloudflare; anywhere else it sends visitors to its `www`, which is added with it (`ls` shows
+    /// the records of both). Needs `blokctl cloud login`.
     Domains {
         #[command(subcommand)]
         action: Option<DomainsAction>,
@@ -1173,6 +1176,24 @@ pub enum HostsAction {
         #[arg(long)]
         json: bool,
     },
+    /// Reboot a host whose update waits for it, such as a new kernel: its instances move away first, and
+    /// a team's hosts go one at a time.
+    Reboot {
+        /// The host's id.
+        #[arg(required_unless_present = "waiting")]
+        id: Option<String>,
+        /// Every ready host that waits for a reboot.
+        #[arg(long, conflicts_with_all = ["id", "cancel"])]
+        waiting: bool,
+        /// Reboot even if no other host can take its apps: they stop until it is back.
+        #[arg(long, conflicts_with = "cancel")]
+        allow_downtime: bool,
+        /// Call off a reboot that has not begun.
+        #[arg(long)]
+        cancel: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Remove the host (revokes its agent).
     #[command(alias = "remove")]
     Rm {
@@ -1186,7 +1207,7 @@ pub enum HostsAction {
 pub enum DomainsAction {
     /// List the project's domains, with the records of those not live yet (the default).
     Ls,
-    /// Add a domain (`app.example.com`, or an apex such as `example.com`) and print its DNS records.
+    /// Add a domain (`app.example.com`, or a root domain such as `example.com`) and print its DNS records.
     Add { host: String },
     /// Check the domain's DNS records now (the panel also checks them every few minutes).
     Verify {
@@ -1906,6 +1927,20 @@ async fn dispatch_hosts(action: HostsAction) -> Result<String, BlokError> {
         }
         HostsAction::Ls { json } => hosts::cmd_hosts_list(json).await,
         HostsAction::Drain { id, json } => hosts::cmd_hosts_drain(&id, json).await,
+        HostsAction::Reboot {
+            id,
+            allow_downtime,
+            cancel,
+            json,
+            ..
+        } => {
+            let ask = if cancel {
+                hosts::Reboot::Cancel
+            } else {
+                hosts::Reboot::Ask { allow_downtime }
+            };
+            hosts::cmd_hosts_reboot(id.as_deref(), ask, json).await
+        }
         HostsAction::Rm { id, json } => hosts::cmd_hosts_remove(&id, json).await,
     }
 }

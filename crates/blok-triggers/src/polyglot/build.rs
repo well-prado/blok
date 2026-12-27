@@ -1,5 +1,6 @@
 //! Content-hashed build cache shared by the compiled polyglot workers.
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -20,6 +21,8 @@ pub(super) struct Tree {
     pub files: Vec<(String, String)>,
     /// `(generated relative path, original handler path)` used to point build errors at user files.
     pub origins: Vec<(String, PathBuf)>,
+    /// User files the build reads by their own path, so they are not in `files` (Rust, Dart).
+    pub read: BTreeSet<PathBuf>,
 }
 
 impl Tree {
@@ -74,7 +77,8 @@ pub(super) fn quoted_no_interp(raw: &str) -> String {
 }
 
 /// Fingerprint of everything that shapes a worker build: language, every generated file, and
-/// every handler's path and contents (Rust includes handlers by path, so the tree alone is not enough).
+/// every handler's path and contents (Rust includes handlers by path, so the tree alone is not enough),
+/// and the files beside them it reads by path.
 pub(super) fn fingerprint(
     lang: PolyLang,
     tree: &Tree,
@@ -93,6 +97,12 @@ pub(super) fn fingerprint(
         hasher.update(path_str(lang, &handler.path)?.as_bytes());
         hasher.update([3u8]);
         hasher.update(read_handler(handler)?.as_bytes());
+    }
+    for path in &tree.read {
+        hasher.update([4u8]);
+        hasher.update(path.as_os_str().as_encoded_bytes());
+        hasher.update([5u8]);
+        hasher.update(std::fs::read(path).unwrap_or_default());
     }
     Ok(hex(&hasher.finalize()))
 }
@@ -205,7 +215,9 @@ pub(super) async fn run_env(
     (program, args): (&str, &[&str]),
     env: &[(String, String)],
 ) -> Result<String, BlokError> {
-    let output = Command::new(program)
+    let mut command = Command::new(program);
+    crate::local_worker::speak_utf8(&mut command);
+    let output = command
         .args(args)
         .envs(env.iter().map(|(k, v)| (k, v)))
         .current_dir(build_dir)
@@ -306,6 +318,15 @@ impl Job<'_> {
             let args: Vec<&str> = step.args.iter().map(String::as_str).collect();
             let command = (step.program.as_str(), args.as_slice());
             run_env(self.lang, self.build_dir, tree, command, &env).await?;
+        }
+        // `dart compile` writes into the file it is given, which the system refuses while a worker
+        // runs it: it builds a file beside it, which takes its place.
+        let next = self.artifact.with_added_extension("next");
+        if next.exists() {
+            std::fs::rename(&next, &self.artifact).map_err(|e| {
+                let why = format!("move {}: {e}", next.display());
+                error(self.lang, "node_build_failed", why)
+            })?;
         }
         if !self.artifact.exists() {
             return Err(error(

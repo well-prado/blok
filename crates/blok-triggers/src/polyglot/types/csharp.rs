@@ -68,7 +68,9 @@ fn record(name: &str, props: &[Prop], strings: bool) -> String {
             let key = quoted(&prop.key);
             if prop.optional() {
                 let nullable = if ty.ends_with('?') { String::new() } else { "?".to_owned() };
-                format!("    [property: JsonPropertyName({key}), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] {ty}{nullable} {ident} = null")
+                // A required field is written even when it is null: leaving it out fails the contract.
+                let left_out = if prop.required { "" } else { ", JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)" };
+                format!("    [property: JsonPropertyName({key}){left_out}] {ty}{nullable} {ident} = null")
             } else {
                 format!("    [property: JsonPropertyName({key})] {ty} {ident}")
             }
@@ -95,8 +97,20 @@ fn cs_ty(ty: &Ty) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Model, tests::sample};
+    use super::super::{
+        Model,
+        tests::{required_or_null, sample},
+    };
     use super::*;
+
+    #[test]
+    fn a_required_field_that_may_be_null_is_written_as_null() {
+        let text = record("Output", &[required_or_null("nickname")], false);
+        assert!(
+            text.contains("    [property: JsonPropertyName(\"nickname\")] string? Nickname = null"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn each_object_is_a_record_named_after_its_json_keys() {

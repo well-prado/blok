@@ -433,6 +433,7 @@ details.plan-note { display: block; }
 .picker { display: flex; flex-direction: column; gap: 14px; height: 100%; box-sizing: border-box; padding: 16px; }
 .picker-list { flex: 1; min-height: 0; overflow-y: auto; display: grid; grid-template-columns: 1fr 1fr; align-content: start; gap: 14px 24px; padding: 4px 6px 6px 12px; margin-right: -8px; }
 .picker { border-radius: 20px; }
+.picker-ask { flex: none; min-height: 44px; }
 .node .choice { height: 60px; border-radius: 12px; }
 .choice { position: relative; display: flex; align-items: center; gap: 10px; min-width: 0; height: 60px; padding: 0 12px; border-radius: 12px; text-align: left; }
 .choice .pt { left: -6px; top: 24px; }

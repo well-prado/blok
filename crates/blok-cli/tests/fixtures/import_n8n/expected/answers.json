@@ -909,5 +909,152 @@
   "status": 201,
   "answer": "Paid: 12.50\nThank you, São Paulo!",
   "calls": []
+ },
+ {
+  "workflow": "31-count-words",
+  "body": {
+   "lines": [
+    "Two words",
+    "",
+    "And three more"
+   ]
+  },
+  "status": 200,
+  "answer": [
+   {
+    "total": 5,
+    "average": 2.5
+   },
+   {
+    "longest": [
+     "words",
+     "three"
+    ]
+   }
+  ],
+  "calls": []
+ },
+ {
+  "workflow": "32-all-the-stock",
+  "body": {
+   "shops": [
+    "north"
+   ]
+  },
+  "status": 200,
+  "answer": [
+   {
+    "boxes": 32,
+    "kinds": 4,
+    "news": [
+     "news 1",
+     "news 2",
+     "news 3"
+    ],
+    "moves": [
+     {
+      "move": 1,
+      "next": 1
+     },
+     {
+      "move": 2,
+      "next": 2
+     },
+     {
+      "message": "no more moves"
+     }
+    ]
+   }
+  ],
+  "calls": [
+   {
+    "method": "GET",
+    "path": "/stock/north?page=1",
+    "body": null
+   },
+   {
+    "method": "GET",
+    "path": "/stock/north?page=2",
+    "body": null
+   },
+   {
+    "method": "GET",
+    "path": "/stock/north?page=3",
+    "body": null
+   },
+   {
+    "method": "GET",
+    "path": "/news?after=",
+    "body": null
+   },
+   {
+    "method": "GET",
+    "path": "/news?after=1",
+    "body": null
+   },
+   {
+    "method": "GET",
+    "path": "/news?after=2",
+    "body": null
+   },
+   {
+    "method": "POST",
+    "path": "/moves",
+    "body": {
+     "shop": "north",
+     "seen": 1
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/moves",
+    "body": {
+     "shop": "north",
+     "seen": 1,
+     "from": 1
+    }
+   },
+   {
+    "method": "POST",
+    "path": "/moves",
+    "body": {
+     "shop": "north",
+     "seen": 1,
+     "from": 2
+    }
+   }
+  ]
+ },
+ {
+  "workflow": "33-sign-the-orders",
+  "body": {
+   "secret": "made-up",
+   "orders": [
+    {
+     "id": "o1",
+     "weight": 4
+    },
+    {
+     "id": "o2",
+     "weight": 12.5
+    }
+   ]
+  },
+  "status": 200,
+  "answer": [
+   {
+    "id": "o1",
+    "heavy": false,
+    "signature": "0e0b54de98045fe32e27b08ce24167dc48889bff219305eaad1189d3515a4c73",
+    "seal": "836e9394ee232d746e965bbda5f95149f205235cf1a0b7f76f0c494a96d91046"
+   },
+   {
+    "id": "o2",
+    "heavy": true,
+    "signature": "8ee7bf5e06bf8dac9f6ae6f324398df9db3b8fadb9333fbd627fce193c3ff6b2",
+    "seal": "4f790bc811d3cb9debc311ec2c4816f4aed1d8f73d616e749f64c20ebb3f5e5b"
+   }
+  ],
+  "calls": []
  }
 ]

@@ -117,7 +117,7 @@ fn auto_lock() -> bool {
 }
 
 /// The contract beside a handler file: `<dir>/<stem>.contract.json`.
-fn contract_of(handler: &Path) -> Option<PathBuf> {
+pub(super) fn contract_of(handler: &Path) -> Option<PathBuf> {
     let stem = handler.file_stem()?.to_str()?;
     Some(handler.with_file_name(format!("{stem}.contract.json")))
 }
@@ -313,7 +313,7 @@ pub async fn lock(
             format!("create {}: {e}", dir.display()),
         )
     })?;
-    if let Some(tree) = super::resolve_sources(lang, handlers)? {
+    if let Some(tree) = super::resolve_sources(lang, &dir, handlers)? {
         super::build::write_tree(lang, &dir, &[], &tree)?;
     }
     let (owned_dir, owned) = (dir.clone(), wanted.to_vec());

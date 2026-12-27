@@ -7,6 +7,11 @@ files, your workflows read and write them with the built-in `db/query@1` and
 `db/write@1` nodes, and a node of your own reaches the same database through
 `ctx.sql`. Handlers never open a database driver or a SQLite file themselves.
 
+To change a row by hand while `blokctl dev` runs, tell the `sqlite3` program to
+wait its turn: `sqlite3 -cmd '.timeout 5000' .blok/dev.sqlite "UPDATE ..."`. By
+itself it does not wait: when the app is writing at that moment it answers
+`database is locked`, changes nothing, and the app goes on reading the old row.
+
 ## Commands
 
 ```bash

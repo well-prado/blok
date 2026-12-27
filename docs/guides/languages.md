@@ -9,7 +9,7 @@ and a Python node the same way, and you can mix languages in one app.
 Each language runs in a **persistent worker**: a small pool of long-lived
 processes per language, started once and reused for every step, never a process
 per call. Compiled languages are built once into `.blok/build/<lang>/` and
-rebuilt only when a handler changes.
+rebuilt only when a handler, a file beside it or a module it uses changes.
 
 ## The languages
 
@@ -204,6 +204,121 @@ func Execute(input map[string]any, ctx map[string]any) (any, error) {
 		return nil, blok.NewError("empty_name", "a name is required")
 	}
 	return map[string]any{"greeting": "Hello, " + name + "!"}, nil
+}
+```
+
+```bash guide-test requires=go
+blokctl test greet/name@1
+```
+
+## The database and a connection, in each language
+
+A node that declares `"effects": ["db"]` runs SQL on the project's database, and
+one that lists `"connections": { "psp": {} }` reads that connection's fields.
+Here is the number of orders of a customer, and the field `apiKey` of `psp`:
+
+| Language | Rows of the database | A connection's field |
+|---|---|---|
+| Node.js, Bun | `const { rows } = await ctx.sql("SELECT .. $1", [id])` | `ctx.connections.psp.apiKey` |
+| Python | `ctx["sql"]("SELECT .. $1", [id])["rows"]` | `ctx["connections"]["psp"]["apiKey"]` |
+| Ruby | `ctx["sql"].call("SELECT .. $1", [id])["rows"]` | `ctx["connections"]["psp"]["apiKey"]` |
+| PHP | `$ctx['sql']('SELECT .. $1', [$id])['rows']` | `$ctx['connections']['psp']['apiKey']` |
+| Elixir | `Blok.sql(ctx, "SELECT .. $1", [id])["rows"]` | `ctx["connections"]["psp"]["apiKey"]` |
+| Go | `res, err := blok.Sql(ctx, "SELECT .. $1", id)`, then `res.Rows` | `blok.CtxOf(ctx).Connections["psp"]["apiKey"]` |
+| Rust | `sql_rows::<Order>("SELECT .. $1", json!([id]))?` | `ctx.connections["psp"]["apiKey"]` |
+| Swift | `try sql(ctx, "SELECT .. $1", [id]).rows` | `Ctx(ctx).connections["psp"]?["apiKey"]` |
+| Java, Kotlin | `Blok.sql(ctx, "SELECT .. $1", id).rows()` | `Blok.ctx(ctx).connections().get("psp").get("apiKey")` |
+| C# | `Blok.Sql("SELECT .. $1", id)["rows"]` | `ctx["connections"]!["psp"]!["apiKey"]` |
+| Dart | `(await sql(ctx, r'SELECT .. $1', [id])).rows` | `Ctx(ctx).connections['psp']?['apiKey']` |
+
+In Kotlin and Dart a `$` inside a text starts a variable: write `\$1` in Kotlin
+and a raw text, `r'..'`, in Dart.
+
+**Whole numbers.** JavaScript rounds a whole number past 2^53
+(9,007,199,254,740,992); every other language keeps it. In Go a number of
+`input`, `ctx` or a row is a `float64`, and an `int64` only past 2^53:
+`cents, ok := blok.Int(input["cents"])` reads both.
+
+## The key-value store, in each language
+
+A node that declares `"effects": ["kv"]` (`["kv.read"]` when it only reads) keeps
+values, counters and flags between requests, on every replica. Here it counts a
+visit in a window of one minute, and reads a value:
+
+| Language | Count, for one minute | Read |
+|---|---|---|
+| Node.js, Bun | `await ctx.kv.incr("hits", 1, { ttlMs: 60000 })` | `await ctx.kv.get("plan")` |
+| Python | `ctx["kv"].incr("hits", 1, ttl_ms=60000)` | `ctx["kv"].get("plan")` |
+| Ruby | `ctx["kv"].incr("hits", 1, ttl_ms: 60_000)` | `ctx["kv"].get("plan")` |
+| PHP | `$ctx['kv']->incr('hits', 1, ttlMs: 60000)` | `$ctx['kv']->get('plan')` |
+| Elixir | `Blok.Kv.incr(ctx, "hits", 1, ttl_ms: 60_000)` | `Blok.Kv.get(ctx, "plan")` |
+| Go | `n, err := blok.Kv(ctx).Incr("hits", 1, 60_000)` | `plan, err := blok.Kv(ctx).Get("plan")` |
+| Rust | `kv().incr_for("hits", 1, 60_000)?` | `kv().get("plan")?` |
+| Swift | `try Kv(ctx).incr("hits", 1, ttlMs: 60_000)` | `try Kv(ctx).get("plan")` |
+| Java, Kotlin | `Blok.kv(ctx).incr("hits", 1, 60_000)` | `Blok.kv(ctx).get("plan")` |
+| C# | `Blok.Kv.Incr("hits", 1, ttlMs: 60_000)` | `Blok.Kv.Get("plan")` |
+| Dart | `await Kv(ctx).incr('hits', ttlMs: 60000)` | `await Kv(ctx).get('plan')` |
+
+Each has `set` (key, value and the same optional time to live), `delete` (`del` in
+JavaScript) and `publish` (channel, payload) too. A key that is absent or expired
+reads as the language's null. A value is any JSON up to 64 KiB, and a refused call
+is a business error with the code `kv_invalid`, `kv_not_a_number`,
+`kv_unavailable` or `capability_denied` (the contract has no `kv` effect;
+`blokctl check` says so first).
+
+## More than one file in a node
+
+Put the other files beside the handler, in the node's folder. They belong to that
+node alone: two nodes may each have a `helper` with the same names in it.
+
+| Language | How the handler uses `helper` beside it |
+|---|---|
+| Node.js, Bun | `import { rate } from "./helper.mjs"` |
+| Python | `from helper import rate` or `from .helper import rate` |
+| Ruby | `require_relative "helper"` |
+| Go, Java, Kotlin, Swift, C# | nothing to write: every file of the language in the folder is compiled with the handler, in its package or namespace |
+| Rust | `#[path = "helper.rs"] mod helper;` |
+| Dart | `import 'helper.dart';` |
+| PHP | `require_once __DIR__ . '/helper.php';`, with a `namespace` of the node's own at the top of both files |
+| Elixir | `Code.require_file("helper.ex", __DIR__)`, with the module named after the node |
+
+PHP and Elixir have one table of names for the whole worker, so two files that
+declare the same function, class or module cannot both load. `blokctl check`
+names the two files, and the second one answers `invalid_handler`. In a PHP file
+with a `namespace`, write `\BlokError`.
+
+A file whose name ends in `_test`, `.test`, `Test` or `Tests` is left out of the
+build. Code that several nodes share is a
+[module](../architecture/node-isolation.md): a folder in `lib/` with a
+`module.json`, listed in each contract's `"uses": { "modules": [..] }`. Go, Java,
+Kotlin, Swift and C# then compile its files with each handler that lists it; the
+others import it by its path (Python: `from ....lib.rates.rates import rate`, one
+dot more than the folders to go up).
+
+The greeting above, with its text in a second Go file:
+
+```go file=nodes/v1/name/text.go requires=go
+package handler
+
+func hello(name string) string { return "Hello, " + name + "!" }
+```
+
+```go file=nodes/v1/name/name.go requires=go
+package handler
+
+import (
+	"strings"
+
+	"blokworker/blok"
+)
+
+func Execute(input map[string]any, ctx map[string]any) (any, error) {
+	name, _ := input["name"].(string)
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, blok.NewError("empty_name", "a name is required")
+	}
+	return map[string]any{"greeting": hello(name)}, nil
 }
 ```
 

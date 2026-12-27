@@ -172,22 +172,80 @@ function blok_load(array &$cache, string $path): callable
     return $cache[$path];
 }
 
+/** A call to the host: its frame out, one reply line in, while this request holds the worker. */
+function blok_ask($proto, array $call, string $failed): array
+{
+    // Encoded here, not by blok_frame: its fallback failure frame would read as this request's answer.
+    $flags = JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR;
+    fwrite($proto, "\x1e" . json_encode($call, $flags) . "\n");
+    fflush($proto);
+    $line = fgets(STDIN);
+    if ($line === false) {
+        throw new BlokError($failed, "the Blok host closed the worker during \$ctx['{$call['call']}']");
+    }
+    $reply = json_decode($line, true, 512, JSON_THROW_ON_ERROR);
+    if (empty($reply['ok'])) {
+        throw new BlokError((string) ($reply['code'] ?? $failed), (string) ($reply['message'] ?? ''));
+    }
+    return $reply;
+}
+
+/**
+ * $ctx['kv'] (ADR 0050): the host's key-value store, for effects ["kv"] (["kv.read"]: get only).
+ * `$ctx['kv']->set('seen', ['n' => 1], ttlMs: 60000)`, `$ctx['kv']->incr('hits')` -> 1
+ */
+final class BlokKv
+{
+    public function __construct(private $proto)
+    {
+    }
+
+    public function get(string $key, bool $fresh = false): mixed
+    {
+        return $this->op(['op' => 'get', 'key' => $key, 'fresh' => $fresh]);
+    }
+
+    public function set(string $key, mixed $value, ?int $ttlMs = null): void
+    {
+        $this->op(['op' => 'set', 'key' => $key, 'value' => $value, 'ttlMs' => $ttlMs]);
+    }
+
+    public function delete(string $key): void
+    {
+        $this->op(['op' => 'del', 'key' => $key]);
+    }
+
+    public function del(string $key): void
+    {
+        $this->delete($key);
+    }
+
+    public function incr(string $key, int $by = 1, ?int $ttlMs = null): int
+    {
+        return $this->op(['op' => 'incr', 'key' => $key, 'by' => $by, 'ttlMs' => $ttlMs]);
+    }
+
+    public function publish(string $channel, mixed $payload = null): int
+    {
+        return $this->op(['op' => 'publish', 'channel' => $channel, 'payload' => $payload]);
+    }
+
+    private function op(array $fields): mixed
+    {
+        try {
+            return blok_ask($this->proto, ['call' => 'kv'] + $fields, 'kv_unavailable')['value'] ?? null;
+        } catch (\JsonException $e) {
+            throw new BlokError('kv_invalid', 'the value is not JSON-encodable: ' . $e->getMessage(), $e);
+        }
+    }
+}
+
 // $ctx['sql'] (ADR 0020): a call frame out, one reply line in, while this request holds the worker.
 // $ctx['sql']($text, $params) -> ['rows' => ..., 'rowsAffected' => ...]; a list of ['sql' => ..., 'params' => [...]] is one transaction.
 $blokSql = static function ($query, ?array $params = []) use ($blokProto) {
     $batch = is_array($query);
-    // Encoded here, not by blok_frame: its fallback failure frame would read as this request's answer.
-    $call = ['call' => 'sql', 'statements' => $batch ? $query : [['sql' => $query, 'params' => $params ?? []]]];
-    fwrite($blokProto, "\x1e" . json_encode($call, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n");
-    fflush($blokProto);
-    $line = fgets(STDIN);
-    if ($line === false) {
-        throw new BlokError('sql_error', "the Blok host closed the worker during \$ctx['sql']");
-    }
-    $reply = json_decode($line, true, 512, JSON_THROW_ON_ERROR);
-    if (empty($reply['ok'])) {
-        throw new BlokError((string) ($reply['code'] ?? 'sql_error'), (string) ($reply['message'] ?? ''));
-    }
+    $statements = $batch ? $query : [['sql' => $query, 'params' => $params ?? []]];
+    $reply = blok_ask($blokProto, ['call' => 'sql', 'statements' => $statements], 'sql_error');
     return $batch ? $reply['results'] : $reply['results'][0];
 };
 
@@ -199,6 +257,24 @@ $blokStopped = static function () use ($blokProto): bool {
     return empty($reply['ok']) || ($reply['value'] ?? true) === true;
 };
 
+// A fatal error ends the process without an exception. One of the code itself (a function or class two
+// files declare, since every PHP node shares the worker) comes back at each try: the request gets it
+// as its answer instead of `worker_lost`, which a durable run tries again (BLOK-658).
+$blokLoading = false;
+register_shutdown_function(static function () use ($blokProto, $blokSaying, &$blokLoading): void {
+    $error = error_get_last();
+    $fatal = $blokLoading ? E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR : E_COMPILE_ERROR;
+    if ($blokSaying->request === null || $error === null || ($error['type'] & $fatal) === 0) {
+        return;
+    }
+    $message = strtok($error['message'], "\n") . " in {$error['file']}:{$error['line']}";
+    if (preg_match('/^Cannot (re)?declare/', $message)) {
+        $message .= '. Every PHP node of the project shares one worker: give each its own namespace.';
+    }
+    blok_frame($blokProto, ['ok' => false, 'code' => 'invalid_handler', 'message' => $message]);
+});
+
+$blokKv = new BlokKv($blokProto);
 $blokHandlers = [];
 while (($line = fgets(STDIN)) !== false) {
     $line = trim($line);
@@ -208,13 +284,16 @@ while (($line = fgets(STDIN)) !== false) {
     try {
         $req = json_decode($line, true, 512, JSON_THROW_ON_ERROR);
         $blokSaying->request = is_int($req['id'] ?? null) ? $req['id'] : null;
+        $blokLoading = true;
         $handler = blok_load($blokHandlers, (string) ($req['module'] ?? ''));
-        $out = $handler($req['input'] ?? [], ['sql' => $blokSql, 'stopped' => $blokStopped] + $blokSaid + ($req['ctx'] ?? []));
+        $blokLoading = false;
+        $out = $handler($req['input'] ?? [], ['sql' => $blokSql, 'kv' => $blokKv, 'stopped' => $blokStopped] + $blokSaid + ($req['ctx'] ?? []));
         if ($out === null || $out === []) {
             $out = new stdClass();
         }
         $payload = ['ok' => true, 'output' => $out];
     } catch (\Throwable $e) {
+        $blokLoading = false;
         $props = get_object_vars($e);
         $code = isset($props['code']) && is_string($props['code']) && $props['code'] !== ''
             ? $props['code']

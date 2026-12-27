@@ -77,29 +77,47 @@ void _tell(Object? id, Map<String, Object?> line) {
   stdout.write('\x1e$encoded\n');
 }
 
+/// A call to the host: its frame out, one reply line in, while this request holds the worker. Calls
+/// run one at a time, in call order. [failed] is the code of an answer that never came, [invalid]
+/// of a call JSON cannot hold.
+Future<Map<String, dynamic>> _ask(Map<String, Object?> body, String failed, String invalid) {
+  final call = _pending.then((_) async {
+    // Encoded here, not by _frame: its fallback failure frame would read as this request's answer.
+    final String encoded;
+    try {
+      encoded = jsonEncode(body);
+    } on JsonUnsupportedObjectError catch (error) {
+      throw BlokError(invalid, "what ctx['${body['call']}'] was given is not JSON-encodable: $error");
+    }
+    stdout.write('\x1e$encoded\n');
+    await stdout.flush();
+    if (!await _lines.moveNext()) {
+      throw BlokError(failed, "the Blok host closed the worker during ctx['${body['call']}']");
+    }
+    final reply = jsonDecode(_lines.current) as Map<String, dynamic>;
+    if (reply['ok'] != true) {
+      throw BlokError(reply['code'] as String? ?? failed, reply['message'] as String? ?? '');
+    }
+    return reply;
+  });
+  _pending = call.then((_) {}, onError: (_) {});
+  return call;
+}
+
+/// ctx['kv'] (ADR 0050): one call of the key-value store and its value. `Kv(ctx)` calls it.
+Future<Object?> _kv(Map<String, Object?> fields) async =>
+    (await _ask({'call': 'kv', ...fields}, 'kv_unavailable', 'kv_invalid'))['value'];
+
 /// ctx['sql'] (ADR 0020): a call frame out, one reply line in, while this request holds the worker.
 /// `await sql('SELECT ... \$1', [v])` returns {rows, rowsAffected}; a list of {'sql': ..., 'params': [...]}
 /// runs in one transaction and returns one result each. Calls run one at a time, in call order.
 /// `sql(ctx, ...)` and `sqlBatch` of `package:blok/blok.dart` call it.
-Future<Object?> _sql(Object query, [List<Object?> params = const []]) {
+Future<Object?> _sql(Object query, [List<Object?> params = const []]) async {
   final batch = query is List;
-  final call = _pending.then((_) async {
-    // Encoded here, not by _frame: its fallback failure frame would read as this request's answer.
-    final call = jsonEncode({'call': 'sql', 'statements': batch ? query : [{'sql': query, 'params': params}]});
-    stdout.write('\x1e$call\n');
-    await stdout.flush();
-    if (!await _lines.moveNext()) {
-      throw BlokError('sql_error', "the Blok host closed the worker during ctx['sql']");
-    }
-    final reply = jsonDecode(_lines.current) as Map<String, dynamic>;
-    if (reply['ok'] != true) {
-      throw BlokError(reply['code'] as String? ?? 'sql_error', reply['message'] as String? ?? '');
-    }
-    final results = reply['results'] as List;
-    return batch ? results : results.first;
-  });
-  _pending = call.then((_) {}, onError: (_) {});
-  return call;
+  final statements = batch ? query : [{'sql': query, 'params': params}];
+  final reply = await _ask({'call': 'sql', 'statements': statements}, 'sql_error', 'sql_error');
+  final results = reply['results'] as List;
+  return batch ? results : results.first;
 }
 
 /// What `stopped(ctx)` asks the host (BLOK-463), in line with the calls of `_sql`.
@@ -128,6 +146,7 @@ Future<Map<String, Object?>> _handle(String line) async {
     final id = req['id'];
     final ctx = _asMap(req['ctx'])
       ..['sql'] = _sql
+      ..['kv'] = _kv
       ..['stopped'] = _stopped
       ..['tell'] = (Map<String, Object?> line) => _tell(id, line);
     final out = await runZoned(

@@ -275,6 +275,7 @@ fn call(ready: &str, fields: &[String], connections: &[String], node: &Node) -> 
         connect: handles.collect(),
         retries: node.retries,
         catches: false,
+        ..Call::default()
     }
 }
 

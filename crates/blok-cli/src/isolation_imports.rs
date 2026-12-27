@@ -165,7 +165,7 @@ fn strip_comments(src: &str, comments: Comments, keep_strings: bool) -> String {
 }
 
 #[allow(clippy::expect_used)]
-fn regex(pattern: &str) -> Regex {
+pub(crate) fn regex(pattern: &str) -> Regex {
     Regex::new(pattern).expect("static isolation regex is valid")
 }
 
@@ -195,7 +195,7 @@ static PATH_LITERAL: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-fn line_at(src: &str, offset: usize) -> usize {
+pub(crate) fn line_at(src: &str, offset: usize) -> usize {
     src[..offset].matches('\n').count() + 1
 }
 

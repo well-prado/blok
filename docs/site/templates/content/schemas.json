@@ -624,7 +624,7 @@
                           "description": "Any JSON, with ${code}, ${message}, ${status}, ${details} (the error's own data), ${fields} (the body schema's problems by field), ${problems} (the same as a list of sentences), ${path} (as it was asked for, with its query), ${timestamp} (ISO 8601), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }"
                         },
                         "contentType": {
-                          "description": "The error's content type instead of application/json (application/problem+json).",
+                          "description": "The error's content type instead of application/json (application/problem+json). With one that is not JSON (text/html; charset=utf-8) a body that is a text goes out as it is.",
                           "type": "string"
                         },
                         "headers": {
@@ -635,9 +635,22 @@
                           "type": "object"
                         },
                         "status": {
-                          "description": "The status it answers with.",
-                          "maximum": 599,
-                          "minimum": 400,
+                          "anyOf": [
+                            {
+                              "maximum": 599,
+                              "minimum": 400
+                            },
+                            {
+                              "enum": [
+                                301,
+                                302,
+                                303,
+                                307,
+                                308
+                              ]
+                            }
+                          ],
+                          "description": "The status it answers with; one that sends a browser on (303) needs the header location, where ${path} and the others go percent-encoded: /login?returnTo=${path}.",
                           "type": "integer"
                         }
                       },
@@ -647,7 +660,7 @@
                     "type": "object"
                   },
                   "contentType": {
-                    "description": "The error's content type instead of application/json (application/problem+json).",
+                    "description": "The error's content type instead of application/json (application/problem+json). With one that is not JSON (text/html; charset=utf-8) a body that is a text goes out as it is.",
                     "type": "string"
                   },
                   "headers": {
@@ -3458,7 +3471,7 @@
                             "description": "Any JSON, with ${code}, ${message}, ${status}, ${details} (the error's own data), ${fields} (the body schema's problems by field), ${problems} (the same as a list of sentences), ${path} (as it was asked for, with its query), ${timestamp} (ISO 8601), ${retryAfter} (seconds) and, where a limit of blok.json rateLimits counted, ${limit}, ${remaining} and ${reset} (unix ms); a field whose name has no value is left out. { \"error\": \"${message}\" }"
                           },
                           "contentType": {
-                            "description": "The error's content type instead of application/json (application/problem+json).",
+                            "description": "The error's content type instead of application/json (application/problem+json). With one that is not JSON (text/html; charset=utf-8) a body that is a text goes out as it is.",
                             "type": "string"
                           },
                           "headers": {
@@ -3469,9 +3482,22 @@
                             "type": "object"
                           },
                           "status": {
-                            "description": "The status it answers with.",
-                            "maximum": 599,
-                            "minimum": 400,
+                            "anyOf": [
+                              {
+                                "maximum": 599,
+                                "minimum": 400
+                              },
+                              {
+                                "enum": [
+                                  301,
+                                  302,
+                                  303,
+                                  307,
+                                  308
+                                ]
+                              }
+                            ],
+                            "description": "The status it answers with; one that sends a browser on (303) needs the header location, where ${path} and the others go percent-encoded: /login?returnTo=${path}.",
                             "type": "integer"
                           }
                         },
@@ -3481,7 +3507,7 @@
                       "type": "object"
                     },
                     "contentType": {
-                      "description": "The error's content type instead of application/json (application/problem+json).",
+                      "description": "The error's content type instead of application/json (application/problem+json). With one that is not JSON (text/html; charset=utf-8) a body that is a text goes out as it is.",
                       "type": "string"
                     },
                     "headers": {
@@ -3602,6 +3628,10 @@
                       },
                       "minItems": 1,
                       "type": "array"
+                    },
+                    "from": {
+                      "description": "A node that says what to ask each time the page opens or is sent, in place of the trigger's body (forms/page@1). It gets { params, query } and only reads. It returns { form: { title?, intro?, submit?, fields?, done? }, body: the schema }, or { wait: true } while the next form is not known (the page looks again by itself), { goTo: \"/path\" }, or { said: { title?, text? } } when there is nothing to ask.",
+                      "type": "string"
                     },
                     "intro": {
                       "description": "A paragraph under the title.",

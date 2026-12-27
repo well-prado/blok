@@ -31,7 +31,10 @@ fn answer(method: &Method, path: &str, body: &Value, hit: usize) -> Value {
     match (method.as_str(), path) {
         ("POST", "/v1/tokens/exchange") => json!({ "token": "acc_1", "expiresIn": 900 }),
         ("GET", "/v1/hosts") => json!({ "hosts": [
-            { "id": "hst_1", "name": "edge-1", "address": "203.0.113.10", "state": "ready", "roles": ["edge", "worker"] }
+            { "id": "hst_1", "name": "edge-1", "address": "203.0.113.10", "state": "ready", "roles": ["edge", "worker"] },
+            { "id": "hst_2", "state": "ready", "reboot": { "required": true, "state": null } },
+            { "id": "hst_3", "state": "ready", "reboot": { "required": true, "state": "waiting" } },
+            { "id": "hst_4", "state": "lost", "reboot": { "required": true, "state": null } }
         ]}),
         ("POST", "/v1/hosts") => {
             json!({ "host": { "id": "hst_1", "team_id": "team_me", "name": body["name"], "state": "bootstrapping" },
@@ -232,6 +235,31 @@ fn the_table_lists_each_host() {
     assert!(table.contains("hst_1"));
     assert!(table.contains("edge,worker"));
     assert!(hosts_table(&[]).contains("No hosts yet"));
+    let says = |state: &str, reboot: Value| state_of(&json!({ "state": state, "reboot": reboot }));
+    assert_eq!(says("ready", Value::Null), "ready");
+    assert_eq!(
+        says("ready", json!({ "required": false, "state": null })),
+        "ready"
+    );
+    assert_eq!(
+        says("ready", json!({ "required": true, "state": null })),
+        "ready, needs reboot"
+    );
+    assert_eq!(
+        says("ready", json!({ "required": true, "state": "waiting" })),
+        "ready, reboots next"
+    );
+    assert_eq!(
+        says("draining", json!({ "required": true, "state": "draining" })),
+        "draining to reboot"
+    );
+    assert_eq!(
+        says(
+            "draining",
+            json!({ "required": true, "state": "rebooting" })
+        ),
+        "rebooting"
+    );
     assert_eq!(host_list(&json!([{ "id": "a" }])).len(), 1);
 }
 
@@ -244,6 +272,12 @@ async fn each_command_calls_its_route() -> Result<(), Box<dyn std::error::Error>
     let host = add_host(&mut api, &add(Some(key), &["edge"])).await?;
     assert_eq!(host["id"], "hst_1");
     drain_host(&mut api, "hst_1").await?;
+    let ask = Reboot::Ask {
+        allow_downtime: true,
+    };
+    reboot_host(&mut api, "hst_1", ask).await?;
+    reboot_host(&mut api, "hst_1", Reboot::Cancel).await?;
+    assert_eq!(to_reboot(&mut api, None).await?, ["hst_2"]);
     remove_host(&mut api, "hst_1").await?;
     let scale = Scale {
         min: 1,
@@ -262,6 +296,9 @@ async fn each_command_calls_its_route() -> Result<(), Box<dyn std::error::Error>
             ("POST", "/v1/tokens/exchange"),
             ("POST", "/v1/hosts"),
             ("POST", "/v1/hosts/hst_1/drain"),
+            ("POST", "/v1/hosts/hst_1/reboot"),
+            ("DELETE", "/v1/hosts/hst_1/reboot"),
+            ("GET", "/v1/hosts"),
             ("DELETE", "/v1/hosts/hst_1"),
             ("PATCH", "/v1/host-apps/shop"),
         ]
@@ -269,13 +306,31 @@ async fn each_command_calls_its_route() -> Result<(), Box<dyn std::error::Error>
     assert_eq!(seen[0].2, json!({ "token": "bkc_test" }));
     assert_eq!(seen[1].2["ssh_key"], KEY);
     assert_eq!(seen[1].2["roles"], json!(["edge"]));
+    assert_eq!(seen[3].2, json!({ "allow_downtime": true }));
     assert!(
         seen[1..]
             .iter()
             .all(|(_, _, _, auth)| auth == "Bearer acc_1")
     );
-    assert_eq!(seen[4].2["instances_max"], 3);
+    assert_eq!(seen[7].2["instances_max"], 3);
     Ok(())
+}
+
+#[test]
+fn a_reboot_names_one_host_or_all_that_wait() {
+    use clap::Parser as _;
+    let cloud = |args: &[&str]| {
+        crate::Cli::try_parse_from(["blokctl", "cloud"].iter().chain(args).copied())
+    };
+    assert!(cloud(&["hosts", "reboot", "hst_1", "--allow-downtime"]).is_ok());
+    assert!(cloud(&["hosts", "reboot", "--waiting"]).is_ok());
+    for bad in [
+        &["hosts", "reboot"][..],
+        &["hosts", "reboot", "hst_1", "--waiting"],
+        &["hosts", "reboot", "hst_1", "--cancel", "--allow-downtime"],
+    ] {
+        assert!(cloud(bad).is_err(), "{bad:?}");
+    }
 }
 
 #[test]
