@@ -401,8 +401,8 @@ async fn dispatch_text_frame(socket: &mut WebSocket, room: &Seat, text: &str) ->
 }
 
 /// Another replica may be older and pass on a name with a line break, on which `Event` panics.
-fn sse_event(ev: RealtimeEvent) -> Event {
-    let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_owned());
+fn sse_event(ev: &RealtimeEvent) -> Event {
+    let data = serde_json::to_string(ev).unwrap_or_else(|_| "{}".to_owned());
     let name = ev.event.replace(['\r', '\n'], " ");
     Event::default().event(name).data(data)
 }
@@ -446,7 +446,7 @@ async fn sse_handler(
                 match heard {
                     Ok(ev) => {
                         return Some((
-                            Ok::<Event, Infallible>(sse_event(ev)),
+                            Ok::<Event, Infallible>(sse_event(&ev)),
                             (rx, guard, closing, session),
                         ));
                     }
@@ -539,7 +539,7 @@ mod tests {
 
     #[test]
     fn an_event_another_replica_named_with_a_line_break_does_not_stop_the_stream() {
-        let _ = sse_event(RealtimeEvent {
+        let _ = sse_event(&RealtimeEvent {
             channel: "orders".to_owned(),
             event: "a\r\nb".to_owned(),
             sender: "ana".to_owned(),

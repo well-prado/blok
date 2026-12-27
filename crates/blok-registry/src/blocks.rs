@@ -1932,7 +1932,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("migrations")).unwrap();
         std::fs::write(dir.join("migrations/0001_app.sql"), "SELECT 1;\n").unwrap();
         let current = find_builtin_block("@blok/notifications").unwrap();
-        assert_eq!(current.version, "4.0.1");
+        assert_eq!(current.version, "4.0.2");
         let mut v3 = current.clone();
         v3.version = "3.0.0".to_owned();
         v3.files.retain(|f| V3.contains(&f.relative_path.as_str()));
