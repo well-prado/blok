@@ -26,13 +26,23 @@ pub struct CertBundle {
 }
 
 /// What a builder fetches a repository with.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 pub struct GitAuth {
     /// The HTTP header; empty when the repository has to be public.
     pub header: String,
     /// The certificate of the Git server's own authority, in PEM, when it is not a public one.
     #[serde(default)]
     pub ca: Option<String>,
+}
+
+/// Without the header: it opens the repository (BLOK-712).
+impl std::fmt::Debug for GitAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitAuth")
+            .field("header", &"[REDACTED]")
+            .field("ca", &self.ca)
+            .finish()
+    }
 }
 
 #[derive(Debug, Deserialize)]

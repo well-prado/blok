@@ -199,3 +199,12 @@ async fn a_server_of_an_internal_authority_needs_its_certificate() {
     let seen = seen.lock().unwrap();
     assert!(seen[0].ends_with("zm9ylxrlc3rz"), "{seen:?}");
 }
+
+#[test]
+fn the_access_to_a_repository_is_not_in_its_debug_text() {
+    let auth = blok_agent::control::GitAuth {
+        header: "Authorization: Basic Zm9yLXRlc3Rz".into(),
+        ca: None,
+    };
+    assert!(!format!("{auth:?}").contains("Zm9y"), "{auth:?}");
+}

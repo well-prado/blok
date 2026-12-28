@@ -138,9 +138,21 @@ impl Builder {
     }
 }
 
+/// The authorities the host trusts, in PEM, where its distribution keeps them. `GIT_SSL_CAINFO` takes
+/// their place, and a server that moves to a public certificate has to go on working.
+fn public_authorities() -> String {
+    const FILES: [&str; 3] = [
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/ca-bundle.pem",
+    ];
+    let found = FILES.iter().find_map(|f| std::fs::read_to_string(f).ok());
+    found.map_or_else(String::new, |pem| pem.trim_end().to_owned() + "\n")
+}
+
 /// `git fetch` of the ref. The header goes in git's environment, which other users of the host
 /// cannot read, and never in its arguments, the log or the checkout's config. A server's own
-/// authority is trusted for this fetch alone.
+/// authority is trusted for this fetch alone, beside the public ones.
 async fn fetch(dir: &str, git: &GitSource, auth: &GitAuth) -> Result<()> {
     let mut cmd = tokio::process::Command::new("git");
     cmd.args(["-C", dir, "fetch", "--quiet", "--depth", "1", "--"])
@@ -156,7 +168,7 @@ async fn fetch(dir: &str, git: &GitSource, auth: &GitAuth) -> Result<()> {
     // In the environment, which wins over whatever the host set there.
     if let Some(ca) = &auth.ca {
         let file = Path::new(dir).join(".git/blok-ca.pem");
-        std::fs::write(&file, ca)?;
+        std::fs::write(&file, public_authorities() + ca)?;
         cmd.env("GIT_SSL_CAINFO", file);
     }
     let failed = |why: String| AgentError::Runtime(format!("git fetch {}: {why}", git.url));
