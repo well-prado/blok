@@ -157,6 +157,11 @@ const PAGES: &[(&str, &str, &str)] = &[
         "guides/blok-cloud.md",
         "Run in production",
     ),
+    (
+        "guides-pipelines",
+        "guides/pipelines.md",
+        "Run in production",
+    ),
     ("guides-deploy", "guides/deploy.md", "Run in production"),
     ("guides-vps", "guides/vps.md", "Run in production"),
     ("guides-edge", "guides/edge.md", "Run in production"),

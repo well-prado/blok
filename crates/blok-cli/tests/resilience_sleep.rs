@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use blok_agent::control::{CertBundle, Control, LogLine};
+use blok_agent::control::{CertBundle, Control, GitAuth, LogLine};
 use blok_agent::edge::FileEdge;
 use blok_agent::history::HistoryPage;
 use blok_agent::mesh::NoopMesh;
@@ -57,7 +57,7 @@ impl Control for Env {
     async fn post_history(&self, _: &str, _: &HistoryPage) -> AgentResult<()> {
         Ok(())
     }
-    async fn git_auth(&self, _: &str) -> AgentResult<String> {
+    async fn git_auth(&self, _: &str) -> AgentResult<GitAuth> {
         Err(AgentError::Invalid("no builds here".into()))
     }
 }

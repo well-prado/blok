@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use async_trait::async_trait;
-use blok_agent::control::{CertBundle, Control, LogLine};
+use blok_agent::control::{CertBundle, Control, GitAuth, LogLine};
 use blok_agent::edge::{Edge, GateSpec, HostTraffic, UpstreamLoad};
 use blok_agent::history::HistoryPage;
 use blok_agent::render::EdgeCert;
@@ -204,6 +204,8 @@ pub struct FakeControl {
     pub pages: Mutex<Vec<(String, HistoryPage)>>,
     /// Why env and certificate requests fail now.
     pub failing: Mutex<Option<fn() -> AgentError>>,
+    /// The certificate given with every repository's access.
+    pub git_ca: Option<String>,
 }
 
 impl FakeControl {
@@ -256,8 +258,11 @@ impl Control for FakeControl {
             version: 1,
         })
     }
-    async fn git_auth(&self, _build: &str) -> Result<String> {
-        Ok("Authorization: Basic Zm9yLXRlc3Rz".into())
+    async fn git_auth(&self, _build: &str) -> Result<GitAuth> {
+        Ok(GitAuth {
+            header: "Authorization: Basic Zm9yLXRlc3Rz".into(),
+            ca: self.git_ca.clone(),
+        })
     }
     async fn post_history(&self, id: &str, page: &HistoryPage) -> Result<()> {
         let mut pages = self.pages.lock().unwrap();

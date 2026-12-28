@@ -25,9 +25,24 @@ pub struct CertBundle {
     pub version: u64,
 }
 
-#[derive(Deserialize)]
-struct GitAuthReply {
-    header: String,
+/// What a builder fetches a repository with.
+#[derive(Clone, Default, Deserialize)]
+pub struct GitAuth {
+    /// The HTTP header; empty when the repository has to be public.
+    pub header: String,
+    /// The certificate of the Git server's own authority, in PEM, when it is not a public one.
+    #[serde(default)]
+    pub ca: Option<String>,
+}
+
+/// Without the header: it opens the repository (BLOK-712).
+impl std::fmt::Debug for GitAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitAuth")
+            .field("header", &"[REDACTED]")
+            .field("ca", &self.ca)
+            .finish()
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -48,8 +63,8 @@ pub trait Control: Send + Sync {
     async fn post_logs(&self, request: &str, lines: &[LogLine]) -> Result<()>;
     /// `POST /agent/v1/logs/:id`, for a request with `history`.
     async fn post_history(&self, request: &str, page: &HistoryPage) -> Result<()>;
-    /// `GET /agent/v1/builds/:id/git-auth`: the HTTP header a private repository is fetched with.
-    async fn git_auth(&self, build: &str) -> Result<String>;
+    /// `GET /agent/v1/builds/:id/git-auth`: what a private repository is fetched with.
+    async fn git_auth(&self, build: &str) -> Result<GitAuth>;
 }
 
 /// [`Control`] over HTTPS.
@@ -154,11 +169,10 @@ impl Control for HttpControl {
         self.answer_log_request(request, page).await
     }
 
-    async fn git_auth(&self, build: &str) -> Result<String> {
+    async fn git_auth(&self, build: &str) -> Result<GitAuth> {
         check_id("build", build)?;
         let url = format!("{}/agent/v1/builds/{build}/git-auth", self.base);
-        let reply: GitAuthReply = self.send(self.http.get(url)).await?;
-        Ok(reply.header)
+        self.send(self.http.get(url)).await
     }
 }
 

@@ -79,6 +79,7 @@ The rules for a coding agent are in https://github.com/well-prado/blok/blob/main
 ## Run in production
 
 - [BLOK Cloud](https://blok-docs.tetrix.pro/docs/guides-blok-cloud): BLOK Cloud builds, releases and runs a BLOK app from one command, or from each push to GitHub.
+- [Deploying from your own pipeline](https://blok-docs.tetrix.pro/docs/guides-pipelines): blokctl cloud deploy works in any CI: GitLab CI, Bitbucket Pipelines, GitHub Actions, or a runner beside a Git server that nobody reaches from the internet.
 - [Deploying an app](https://blok-docs.tetrix.pro/docs/guides-deploy): A BLOK app runs in production as one command, blokctl serve, in a container.
 - [One server: systemd, Postgres and backups](https://blok-docs.tetrix.pro/docs/guides-vps): The simplest production there is: one Linux machine from any provider, Postgres on it, the app under systemd, and a backup every night that you have restored at least once.
 - [BLOK's edge: HTTPS in front of your apps](https://blok-docs.tetrix.pro/docs/guides-edge): BLOK ships its own edge (plan P1-7): TLS termination with a certificate per hostname (SNI), a reverse proxy by host with WebSocket and streamed (SSE) bodies, :80 redirected to https, and upgrades without dropping a request.

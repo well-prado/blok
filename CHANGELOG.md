@@ -19,6 +19,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Asking for a workflow in words also works in a published app (BLOK-697)**, in a Studio that edits through Git, alone or with `--tickets`. Each person uses their own AI
   account. The server keeps no key: it is sealed in a cookie of the person's browser, for 30 days. The AI must be at a public `https://` address, unless the
   Studio runs with `BLOK_HTTP_ALLOW_PRIVATE=1`.
+- **A build on your own hosts fetches from a Git server with a certificate of your company's authority (CLOUD-631)**: the control plane sends that authority's
+  certificate with the access, and `blokctl agent` gives it to git for that fetch alone, beside the public authorities.
+- **A guide for deploying to BLOK Cloud from your own pipeline (CLOUD-626)**: ready files for GitLab CI, Bitbucket Pipelines and GitHub Actions, and what a
+  runner in a closed network needs to reach ([docs/guides/pipelines.md](docs/guides/pipelines.md)).
 
 ## [3.0.0-beta.46] — 2026-12-28
 
