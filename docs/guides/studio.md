@@ -212,6 +212,20 @@ The other servers are in [a table below](#gitlab-bitbucket-and-github-enterprise
   Center 11 do. One that does not answers `git_unsupported`, and the repository has to be in SHA-1.
 - A rule on `blok-studio/*` keeps Studio from saving (`branch_protected`).
 
+### Asking in words
+
+Who may edit here may also [ask for a change in words](studio-workflows.md#ask-for-it-in-words), after putting the key of their own AI account in
+**Settings**. That account pays, never the app's.
+
+- **The server keeps no key.** It seals the account and gives it to the person's browser, in a cookie that no script reads. It opens only here and for that person,
+  for 30 days or until **Forget**. Another browser asks for the key again.
+- What seals it comes from the app's `BLOK_SECRETS_KEY`, else from `BLOK_JWT_SECRET`, and with `--tickets` from `BLOK_STUDIO_TICKETS_SECRET`. With none of
+  them, or when it changes, each person types the key again after a restart.
+- **The address of the AI must be on the internet, with `https://`.** For a model in your own network, start the Studio with `BLOK_HTTP_ALLOW_PRIVATE=1`; then
+  whoever edits can make it call any address in that network.
+- The key goes through this server on its way to the AI, so whoever runs the server is trusted with it.
+- An ask is in the record with who asked and about which file, without the words.
+
 ## One Studio for many projects
 
 `blokctl studio serve --tickets <panel>` is the Studio of every project of a panel that already signs people in, such as BLOK Cloud. It has no

@@ -11,6 +11,7 @@ const WORDS: Record<string, string> = {
 	ai_declined: t("A IA não quis responder isso"),
 	ai_too_long: t("Grande demais: peça menos por vez"),
 	already_asking: t("Outra janela está pedindo"),
+	studio_busy: t("Muita gente pedindo agora: tente daqui a pouco"),
 	offline: t("O app não respondeu"),
 };
 
@@ -22,6 +23,8 @@ export const isOfTheAccount = (code: string) => ["no_ai_key", "ai_key_refused", 
 
 /** `invalid_ai_account`, by what the app says of it. */
 export function wrongAccount(message: string): string {
+	if (/too long/.test(message)) return t("Grande demais para o navegador guardar");
+	if (/on the internet/.test(message)) return t("O endereço precisa ser da internet, com https://");
 	if (/model/i.test(message)) return t("Escreva o nome do modelo");
 	if (/address/i.test(message)) return t("O endereço começa com https://");
 	if (/The key has/.test(message)) return t("A chave não pode ter espaço");

@@ -16,6 +16,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Studio edits and publishes projects of GitLab, Bitbucket, Bitbucket Data Center and GitHub Enterprise (CLOUD-627)**, as it does those of GitHub: blok.json
   `"studio": { "git": { "server": "gitlab", "url"?, .. } }`, or what a panel gives in `git_server`. A save is a commit on `blok-studio/<branch>`, and publishing
   opens a pull request or joins it. A server that a panel's customer names is never one inside Studio's own network.
+- **Asking for a workflow in words also works in a published app (BLOK-697)**, in a Studio that edits through Git, alone or with `--tickets`. Each person uses their own AI
+  account. The server keeps no key: it is sealed in a cookie of the person's browser, for 30 days. The AI must be at a public `https://` address, unless the
+  Studio runs with `BLOK_HTTP_ALLOW_PRIVATE=1`.
 
 ## [3.0.0-beta.46] — 2026-12-28
 

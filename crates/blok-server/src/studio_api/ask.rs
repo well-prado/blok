@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use blok_domain::{BlokError, NodeContract};
+use futures::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -56,8 +57,47 @@ pub struct Callable {
     pub input: Option<Value>,
 }
 
-/// What `POST /check` answers for a text of the asked file.
-pub type Check = Arc<dyn Fn(&str) -> Value + Send + Sync>;
+/// What `POST /check` answers for a text of the asked file; `None` when it stopped halfway.
+pub type Check = Arc<dyn Fn(String) -> BoxFuture<'static, Option<Value>> + Send + Sync>;
+
+/// Who asks, and what their browser keeps of their account.
+#[derive(Clone, Default)]
+pub struct Person {
+    /// Nobody signs in to `blokctl dev`: whoever has its key is the person at this computer.
+    pub id: Option<String>,
+    /// What [`Browser::Keep`] gave it.
+    pub kept: Option<String>,
+}
+
+/// Without what the browser keeps, sealed as it is.
+impl std::fmt::Debug for Person {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut shown = f.debug_struct("Person");
+        shown.field("id", &self.id).finish_non_exhaustive()
+    }
+}
+
+/// What the browser of a person is to do with what it keeps.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Browser {
+    /// Nothing: the account is not in the browser.
+    Same,
+    Keep {
+        sealed: String,
+        seconds: u64,
+    },
+    Forget,
+}
+
+impl std::fmt::Debug for Browser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Same => "Same",
+            Self::Keep { .. } => "Keep",
+            Self::Forget => "Forget",
+        })
+    }
+}
 
 /// What the app knows and the model may be told: names and contracts, never a run or a value.
 #[derive(Clone)]
@@ -81,12 +121,10 @@ impl std::fmt::Debug for Known {
 /// Every answer is what the route sends.
 #[async_trait]
 pub trait Assistant: Send + Sync {
-    /// Whether there is an account to ask with.
-    fn is_ready(&self) -> bool;
-    /// The account, without its key.
-    fn account(&self) -> Result<Value, BlokError>;
-    fn keep(&self, account: &Account) -> Result<Value, BlokError>;
-    fn forget(&self) -> Result<Value, BlokError>;
+    /// The account of `person`, without its key; `"set": false` when there is none to ask with.
+    fn account(&self, person: &Person) -> Value;
+    fn keep(&self, person: &Person, account: &Account) -> Result<(Value, Browser), BlokError>;
+    fn forget(&self) -> Result<(Value, Browser), BlokError>;
     /// The workflow the words ask for. Dropping the future stops the model.
-    async fn write(&self, ask: Ask, known: Known) -> Result<Value, BlokError>;
+    async fn write(&self, person: Person, ask: Ask, known: Known) -> Result<Value, BlokError>;
 }

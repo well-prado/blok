@@ -259,11 +259,12 @@ project's repository instead, when it knows it: see [Publishing](#publishing-wha
 ## Asking for a workflow in words
 
 The person says what they want and a model of **their own account** writes the workflow. What comes is a proposal: nothing is written until somebody
-saves it. Only `blokctl dev` has these routes, and they need its key.
+saves it. `blokctl dev` has these routes, and so has a published Studio that [edits through Git](studio.md#asking-in-words); they need the permission
+`edit`.
 
 | Route | What it does |
 |---|---|
-| `GET /ai/key` | `{ "set": false }`, or the `provider`, `model` and `apiBase` that are kept. Never the key. |
+| `GET /ai/key` | `{ "set": false }`, or the `provider`, `model` and `apiBase` that are kept. Never the key. `keptIn` says where it is: `computer` under `dev`, `browser` in a published Studio. |
 | `PUT /ai/key` | Keeps `{ "provider": "anthropic" or "openai", "apiKey", "model", "apiBase" }`. `openai` is any service with that API, one on this machine included (`"apiBase": "http://127.0.0.1:11434/v1"`), which may go without a key. |
 | `DELETE /ai/key` | Forgets it. |
 | `POST /ask` | `{ "file", "text", "words" }`: the workflow as it is on the screen and what to do. Answers the whole new `definition`, the `problems` that `POST /check` would list, and the `usage` in tokens. |
@@ -273,10 +274,16 @@ saves it. Only `blokctl dev` has these routes, and they need its key.
 - **The model is told names and contracts**: nodes, workflows with their description and `input`, queries with their parameters and columns, templates and connections.
   A text somebody wrote in the open workflow goes as `«kept:1»` and is put back in the answer. Runs, connection values, `.env` files and the
   text of a query are never read for it. What you write in `words` goes as you wrote it.
-- **The key is kept in `~/.blok/studio-ai.json`**, for this person alone and outside every project. It is sent only to the address it was given for.
+- **Under `dev` the key is kept in `~/.blok/studio-ai.json`**, for this person alone and outside every project. **A published Studio keeps none**: `PUT`
+  answers a cookie with the account sealed for this person, which no script reads and which lasts 30 days. It is sent only to the address it was given for.
 - **One ask at a time** (`409 already_asking`), and each stops by itself: 16 answers of the model, 60,000 tokens written or 6 minutes. Closing the
   request stops it too.
-- Errors: `no_ai_key`, `ai_key_refused`, `ai_model_unknown`, `ai_limit`, `ai_refused`, `ai_declined`, `ai_too_long`, `ai_unavailable` (502), and
+- **An answer that takes over 15 seconds starts with spaces**, so that no proxy gives up on it, and its status is then 200 even when it fails: look for
+  `error` in the body.
+- In a published Studio the model never answers `needs`, since nothing is brought in there, and it is not told the templates nor the columns of a query. Six
+  people ask at once at most, three of them in one project (`409 studio_busy`).
+- **A conversation takes 2 MB at most**, counted here whatever the provider says, and one answer 32 calls (`ai_too_long`).
+- Errors: `invalid_ai_account`, `no_ai_key`, `ai_key_refused`, `ai_model_unknown`, `ai_limit`, `ai_refused`, `ai_declined`, `ai_too_long`, `ai_unavailable` (502), and
   `nothing_proposed`, whose `message` is what the model said instead.
 
 ## Writing a query

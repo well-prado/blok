@@ -177,6 +177,9 @@ impl Shop {
         let child = self
             .blokctl(args)
             .args(["--host", "127.0.0.1", "--port", &port])
+            // The model of a test is on this machine.
+            .env("BLOK_HTTP_ALLOW_PRIVATE", "1")
+            .env("NO_PROXY", "127.0.0.1")
             .stdout(Stdio::null())
             .stderr(log.unwrap())
             .spawn();
@@ -657,6 +660,79 @@ async fn a_query_goes_in_the_commit_of_its_workflow(on: Kind) {
         shop.branch("queries/orders/all.sql").as_deref(),
         Some(other)
     );
+}
+
+/// BLOK-697: who has a key of the app's own Studio asks too, and the model is told what the
+/// repository has, also where the app that runs does not have it yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_edits_through_git_asks_in_words() {
+    for on in [Kind::GitHub, Kind::GitLab] {
+        asks_in_words(on).await;
+    }
+}
+
+async fn asks_in_words(on: Kind) {
+    let shop = Shop::new(on, json!({})).await;
+    let studio = shop.studio("Ana").await;
+    let sql = "SELECT 'sql_value' AS id WHERE 1 = :shop\n";
+    let mut body = json!({ "text": workflow("pay", "paid"),
+        "queries": { "orders/all": { "text": sql } } });
+    let (_, open) = studio
+        .ask(Method::GET, &format!("/files/{PAY}"), Value::Null)
+        .await;
+    body["base"] = open["hash"].clone();
+    let (status, said) = studio
+        .ask(Method::PUT, &format!("/files/{PAY}"), body)
+        .await;
+    assert_eq!(status, 200, "{said}");
+
+    let heard = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let model_hears = std::sync::Arc::clone(&heard);
+    let answers = move |asked: String| async move {
+        *model_hears.lock().unwrap() = asked;
+        let made: Value = serde_json::from_str(&workflow("pay", "thanks")).unwrap();
+        let call = json!({ "type": "tool_use", "id": "t1", "name": "propose",
+            "input": { "workflow": made } });
+        axum::Json(json!({ "stop_reason": "tool_use", "content": [call],
+            "usage": { "input_tokens": 1, "output_tokens": 1 } }))
+    };
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let model = format!("http://{}", door.local_addr().unwrap());
+    let router = axum::Router::new().route("/v1/messages", axum::routing::post(answers));
+    tokio::spawn(async move { axum::serve(door, router).await });
+
+    let api = format!("{}/__blok/api/v1", studio.base);
+    let account = json!({ "provider": "anthropic", "apiKey": "sk-of-ana-1", "apiBase": model });
+    let kept = Client::new().put(format!("{api}/ai/key"));
+    let kept = kept.bearer_auth(&studio.key).json(&account).send().await;
+    let kept = kept.unwrap();
+    assert_eq!(kept.status(), 200);
+    let line = kept.headers()["set-cookie"].to_str().unwrap();
+    let sealed = line.split(';').next().unwrap();
+    let ask = Client::new().post(format!("{api}/ask"));
+    let ask = ask.bearer_auth(&studio.key).header("cookie", sealed);
+    let text = workflow("pay", "paid");
+    let ask = ask.json(&json!({ "file": PAY, "text": text, "words": "say thanks" }));
+    let answer = ask.send().await.unwrap();
+    assert_eq!(answer.status(), 200);
+    let answer: Value = answer.json().await.unwrap();
+    assert_eq!(answer["problems"], json!([]), "{answer}");
+    assert!(answer["definition"].to_string().contains("thanks"));
+    let told = heard.lock().unwrap().clone();
+    assert!(
+        told.contains("orders/all") && told.contains("shop"),
+        "{told}"
+    );
+    assert!(!told.contains("sql_value"), "{told}");
+    let boss = shop.blokctl(&["studio", "keys", "add", "--name", "Boss", "--json"]);
+    let boss = { boss }.output().unwrap();
+    let boss: Value = serde_json::from_slice(&boss.stdout).unwrap();
+    let record = Client::new().get(format!("{api}/audit"));
+    let record = record.bearer_auth(boss["secret"].as_str().unwrap());
+    let record = record.send().await.unwrap().text().await.unwrap();
+    assert!(record.contains(&format!("/ask/{PAY}")), "{record}");
+    let log = std::fs::read_to_string(shop.log()).unwrap();
+    assert!(!log.contains("sk-of-ana-1") && !log.contains(sealed));
 }
 
 /// BLOK-612: a file Studio does not read is not lost by who does not know of it.

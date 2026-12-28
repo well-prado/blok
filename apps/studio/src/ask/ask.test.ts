@@ -3,6 +3,7 @@ import type { Definition } from "@/api/types";
 import { entriesOf, infoOf } from "@/canvas/entries";
 import { buildGraph } from "@/canvas/graph";
 import { compare, settle, signsOf } from "./compare";
+import { settled } from "./api";
 import { wordsAt } from "./door";
 import { why, wrongAccount } from "./words";
 
@@ -71,6 +72,13 @@ test("an error says what to do, and the model's own words stay", () => {
 	expect(why({ code: "ai_key_refused", message: "bad key" })).toBe("A IA não aceitou a chave");
 	expect(why({ code: "nothing_proposed", message: "Isto não é um workflow." })).toBe("Isto não é um workflow.");
 	expect(wrongAccount("The key has a space or a sign no key has.")).toBe("A chave não pode ter espaço");
+	expect(wrongAccount("The address starts with https:// and is on the internet: this Studio is on a server.")).toBe("O endereço precisa ser da internet, com https://");
+});
+
+test("an answer that started before it failed is an error", () => {
+	const failed = { error: "ai_unavailable", message: "It is away." };
+	expect(() => settled(failed)).toThrow(expect.objectContaining({ code: "ai_unavailable", message: "It is away." }));
+	expect(settled({ needs: 1 })).toEqual({ needs: 1 });
 });
 
 describe("asking where a block was being chosen", () => {

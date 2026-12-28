@@ -1616,3 +1616,263 @@ async fn a_repository_costs_the_studio_little() {
     code_is_not_read(&cloud, &check, ana).await;
     cloud.done().await;
 }
+
+/// The AI of whoever asks: it writes down who came and proposes `workflow`.
+async fn a_model(heard: &Arc<Mutex<Vec<(String, Value)>>>, workflow: &Value) -> String {
+    let (heard, workflow) = (Arc::clone(heard), workflow.clone());
+    let answers = move |headers: HeaderMap, Json(asked): Json<Value>| async move {
+        let key = headers["x-api-key"].to_str().unwrap().to_owned();
+        heard.lock().unwrap().push((key, asked));
+        let input = json!({ "workflow": workflow });
+        let call = json!({ "type": "tool_use", "id": "t1", "name": "propose", "input": input });
+        let usage = json!({ "input_tokens": 9, "output_tokens": 9 });
+        Json(json!({ "stop_reason": "tool_use", "usage": usage, "content": [call] }))
+    };
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", door.local_addr().unwrap());
+    let router = Router::new().route("/v1/messages", post(answers));
+    tokio::spawn(async move { axum::serve(door, router).await });
+    base
+}
+
+/// A Studio whose operator lets it reach its own network, where the tests have the model.
+async fn studio_that_reaches(cloud: &Cloud) -> Process {
+    let mut command = Command::new(BIN);
+    command
+        .current_dir(&cloud.dir)
+        .args(["studio", "serve", "--tickets", &cloud.panel])
+        .env_remove("DATABASE_URL")
+        .env("BLOK_STUDIO_TICKETS_SECRET", SECRET)
+        .env("BLOK_HTTP_ALLOW_PRIVATE", "1")
+        .env("NO_PROXY", "127.0.0.1")
+        .env("TMPDIR", &cloud.dir);
+    start(&mut command, &cloud.dir.join("log")).await
+}
+
+const AI_KEY: &str = "sk-of-ana-1";
+const PAY: &str = "workflows/v1/pay-p_shop/pay-p_shop.json";
+const ASK: &str = "/p_shop/__blok/api/v1/ask";
+const ACCOUNT: &str = "/p_shop/__blok/api/v1/ai/key";
+
+fn account_at(address: &str) -> Value {
+    json!({ "provider": "anthropic", "apiKey": AI_KEY, "apiBase": address })
+}
+
+/// Who asks, about what, and the AI that answers.
+struct Asking {
+    git: Value,
+    github: GitHub,
+    model: String,
+    heard: Arc<Mutex<Vec<(String, Value)>>>,
+    asks: Value,
+    wants: Value,
+}
+
+impl Asking {
+    async fn new(shop: &App) -> Self {
+        let read = |file: &str| std::fs::read_to_string(shop.dir.join(file)).unwrap();
+        let (project, pay) = (read("blok.json"), read(PAY));
+        let github = GitHub::with(&[("blok.json", &project), (PAY, &pay)]).await;
+        let git = json!({ "repository": "ana/shop", "branch": "main", "publish": "merge",
+            "api": github.base, "token": TOKEN });
+        let mut wants: Value = serde_json::from_str(&pay).unwrap();
+        wants["description"] = json!("Takes a payment, and says thanks.");
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        Self {
+            git,
+            github,
+            model: a_model(&heard, &wants).await,
+            heard,
+            asks: json!({ "file": PAY, "text": pay, "words": "say thanks" }),
+            wants,
+        }
+    }
+
+    async fn enters(&self, cloud: &Cloud, who: &str, can: &[&str]) -> String {
+        let ticket = cloud.ticket(&cloud.apps[0], can, |gives| {
+            gives["git"] = self.git.clone();
+            gives["who"] = json!({ "id": who, "name": who });
+        });
+        cloud.enter("p_shop", &ticket).await.2
+    }
+
+    /// What `cookie` gets for asking.
+    async fn ask(&self, cloud: &Cloud, cookie: &str) -> (u16, Value) {
+        cloud.ask(Method::POST, ASK, cookie, &self.asks).await
+    }
+
+    /// Ana's account in Ana's browser: the cookie that has it.
+    async fn keeps(&self, cloud: &Cloud, ana: &str) -> String {
+        let url = format!("{}{ACCOUNT}", cloud.studio.base);
+        let kept = Client::new().put(&url).header("cookie", ana);
+        let kept = kept.json(&account_at(&self.model)).send().await.unwrap();
+        assert_eq!(kept.status(), 200);
+        let line = kept.headers()[header::SET_COOKIE].to_str().unwrap();
+        let line = line.to_owned();
+        assert!(line.contains("; HttpOnly; SameSite=Strict"), "{line}");
+        let shown = kept.text().await.unwrap();
+        assert!(shown.contains(r#""keptIn":"browser""#), "{shown}");
+        assert!(!format!("{line}{shown}").contains(AI_KEY));
+        line.split(';').next().unwrap().to_owned()
+    }
+
+    /// The model was asked once, with Ana's key, and offered nothing that cannot be done here.
+    fn was_told_well(&self) {
+        let heard = self.heard.lock().unwrap();
+        assert_eq!(heard.len(), 1);
+        let (by, asked) = &heard[0];
+        assert_eq!(by, AI_KEY);
+        let tools = asked["tools"].as_array().unwrap();
+        let tools: Vec<_> = tools.iter().map(|tool| tool["name"].as_str()).collect();
+        assert!(tools.contains(&Some("propose")), "{tools:?}");
+        assert!(!tools.contains(&Some("bring")) && !tools.contains(&Some("search_catalog")));
+        assert!(!asked.to_string().contains("{{"), "{asked}");
+    }
+}
+
+/// The Studio is on a server: what is around it is not for who types an address.
+async fn no_address_of_the_network_is_taken(cloud: &Cloud, asking: &Asking, ana: &str) {
+    for address in [
+        asking.model.as_str(),
+        "https://127.0.0.1:1",
+        "https://169.254.169.254",
+        "https://localhost",
+    ] {
+        let inside = account_at(address);
+        let (status, said) = cloud.ask(Method::PUT, ACCOUNT, ana, &inside).await;
+        let got = (status, &said["error"]);
+        assert_eq!(
+            got,
+            (422, &json!("invalid_ai_account")),
+            "{address}: {said}"
+        );
+    }
+}
+
+/// BLOK-697: in a published app each person asks with their own account, which only their browser
+/// keeps, sealed.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_person_asks_with_the_account_their_browser_keeps() {
+    let mut cloud = Cloud::on(None).await;
+    let asking = Asking::new(&cloud.apps[0]).await;
+    let may = ["see", "seeValues", "edit"];
+    let ana = asking.enters(&cloud, "ana", &may).await;
+    no_address_of_the_network_is_taken(&cloud, &asking, &ana).await;
+
+    let open = studio_that_reaches(&cloud).await;
+    let closed = std::mem::replace(&mut cloud.studio, open);
+    let about = "/p_shop/__blok/api/v1";
+    let ana = asking.enters(&cloud, "ana", &may).await;
+    assert_eq!(cloud.get(about, &ana).await.1["can"]["ask"], false);
+    assert_eq!(asking.ask(&cloud, &ana).await.1["error"], "no_ai_key");
+    let sealed = asking.keeps(&cloud, &ana).await;
+    let anas = format!("{ana}; {sealed}");
+    assert_eq!(cloud.get(about, &anas).await.1["can"]["ask"], true);
+    assert_eq!(cloud.get(ACCOUNT, &anas).await.1["set"], true);
+
+    // The same text in the browser of another person is nothing, and who only looks asks nothing.
+    let bia = asking.enters(&cloud, "bia", &may).await;
+    let bia = format!("{bia}; {sealed}");
+    assert_eq!(cloud.get(ACCOUNT, &bia).await.1["set"], false);
+    assert_eq!(asking.ask(&cloud, &bia).await.1["error"], "no_ai_key");
+    let viewer = asking.enters(&cloud, "ana", &["see"]).await;
+    let viewer = format!("{viewer}; {sealed}");
+    assert_eq!(asking.ask(&cloud, &viewer).await.0, 403);
+    let account = account_at(&asking.model);
+    let (status, _) = cloud.ask(Method::PUT, ACCOUNT, &viewer, &account).await;
+    assert_eq!(status, 403);
+    assert_eq!(asking.heard.lock().unwrap().len(), 0);
+
+    let (status, answer) = asking.ask(&cloud, &anas).await;
+    assert_eq!(status, 200, "{answer}\n{}", cloud.log());
+    let made = &answer["definition"]["description"];
+    assert_eq!(made, &asking.wants["description"]);
+    assert_eq!(answer["problems"], json!([]));
+    let branch = asking.github.tip("blok-studio/main");
+    assert_eq!(branch, None, "a proposal is not saved");
+    asking.was_told_well();
+
+    // An address kept where it was allowed is still out of reach where it is not.
+    cloud.studio = closed;
+    let ana = asking.enters(&cloud, "ana", &may).await;
+    let anas = format!("{ana}; {sealed}");
+    let (status, said) = asking.ask(&cloud, &anas).await;
+    let got = (status, &said["error"]);
+    assert_eq!(got, (502, &json!("ai_unavailable")), "{said}");
+    assert_eq!(asking.heard.lock().unwrap().len(), 1);
+
+    let gone = Client::new().delete(format!("{}{ACCOUNT}", cloud.studio.base));
+    let gone = gone.header("cookie", &anas).send().await.unwrap();
+    let line = gone.headers()[header::SET_COOKIE].to_str().unwrap();
+    assert!(line.contains("=; Path=/; Max-Age=0"), "{line}");
+    let (_, value) = sealed.split_once('=').unwrap();
+    for secret in [AI_KEY, value] {
+        assert!(!cloud.log().contains(secret), "{}", cloud.log());
+    }
+    cloud.done().await;
+}
+
+/// An AI that wants the Studio's memory: each answer has `calls` that ask for the longest text there
+/// is, each in other words, and says that it wrote nothing. Gives the largest request it got.
+async fn a_hostile_model(calls: usize, largest: &Arc<Mutex<usize>>) -> String {
+    let largest = Arc::clone(largest);
+    let turns = Arc::new(Mutex::new(0_usize));
+    let answers = move |asked: String| async move {
+        let turn = {
+            let mut turns = turns.lock().unwrap();
+            *turns += 1;
+            *turns
+        };
+        {
+            let mut largest = largest.lock().unwrap();
+            *largest = asked.len().max(*largest);
+        }
+        let calls = (0..calls).map(|at| {
+            json!({ "type": "tool_use", "id": format!("t{at}"), "name": "guide",
+                "input": { "topic": "workflow schema", "again": turn * 10_000 + at } })
+        });
+        let calls: Vec<Value> = calls.collect();
+        let usage = json!({ "input_tokens": 0, "output_tokens": 0 });
+        Json(json!({ "stop_reason": "tool_use", "usage": usage, "content": calls }))
+    };
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", door.local_addr().unwrap());
+    let router = Router::new().route("/v1/messages", post(answers));
+    let router = router.layer(axum::extract::DefaultBodyLimit::disable());
+    tokio::spawn(async move { axum::serve(door, router).await });
+    base
+}
+
+/// BLOK-713: whoever asks says where their AI is, so what it answers may be made to end the Studio of
+/// everybody.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hostile_model_costs_the_studio_little() {
+    let mut cloud = Cloud::on(None).await;
+    let mut asking = Asking::new(&cloud.apps[0]).await;
+    cloud.studio = studio_that_reaches(&cloud).await;
+    let ana = asking.enters(&cloud, "ana", &["see", "edit"]).await;
+    let before = peak(&cloud);
+    for calls in [1_500, 32] {
+        let largest = Arc::new(Mutex::new(0));
+        asking.model = a_hostile_model(calls, &largest).await;
+        let anas = format!("{ana}; {}", asking.keeps(&cloud, &ana).await);
+        let (status, said) = asking.ask(&cloud, &anas).await;
+        let got = (status, &said["error"]);
+        assert_eq!(got, (422, &json!("ai_too_long")), "{said}");
+        let largest = *largest.lock().unwrap();
+        assert!(largest < 5 << 20, "{calls} calls: a request of {largest}");
+    }
+    // As many at once as a project may have.
+    let mut browsers = Vec::new();
+    for who in ["bia", "caio", "davi"] {
+        let cookie = asking.enters(&cloud, who, &["see", "edit"]).await;
+        browsers.push(format!("{cookie}; {}", asking.keeps(&cloud, &cookie).await));
+    }
+    let asks = browsers.iter().map(|cookie| asking.ask(&cloud, cookie));
+    for (status, said) in futures::future::join_all(asks).await {
+        assert_eq!((status, &said["error"]), (422, &json!("ai_too_long")));
+    }
+    let took = peak(&cloud) - before;
+    assert!(took < 96, "it took {took} MB");
+    cloud.done().await;
+}

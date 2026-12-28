@@ -45,9 +45,9 @@ A workflow is JSON: a trigger, steps in order, and a result.
 
 # How to work
 
-1. Find the nodes. The message lists the project's own and BLOK's; `search_catalog` finds others (Slack, Stripe, e-mail). Never invent a node: one that does not exist is refused.
+1. Find the nodes. The message lists the project's own and BLOK's{{others}}. Never invent a node: one that does not exist is refused.
 2. Read each node's contract with `node_contract` before you use it, unless you know it from this conversation. Ask for several at once.
-3. If the best node is not in the project yet, call `bring` with its connector, or with the node alone, and stop: the person decides. Prefer what the project already has when it does the job.
+3. {{missing}} Prefer what the project already has when it does the job.
 4. Call `propose` with the whole workflow. It is checked like any other. If it answers with errors, fix them and propose again. If what is left is only for the person to do, such as a connection they have to make, end with one sentence.
 
 Change only what the person asked for. Keep every other step, its name and its values as they are. `«kept:3»` stands for a text you may not see: keep it where it is, or move it whole. To write a new text, write it.

@@ -1993,8 +1993,12 @@ pub(crate) async fn serve_generation(
             let (secrets, kept) = (&connections.store, &parts.stores.metadata);
             let git = crate::studio_git::Git::open(git, Arc::clone(secrets), Arc::clone(kept))?;
             let git = Arc::new(git);
-            let files = crate::studio_git::GitFiles::new(Arc::clone(&git));
-            builder = builder.files(Arc::new(files)).publisher(git);
+            let files = Arc::new(crate::studio_git::GitFiles::new(Arc::clone(&git)));
+            let secret = parts.surface.jwt_secret.as_deref();
+            let model =
+                super::studio_serve::assistant(&parts.project_dir, secret, Arc::clone(&files))?;
+            builder = builder.files(files).publisher(git);
+            builder = builder.assistant(Arc::new(model));
         }
         builder = builder.connections(Arc::clone(connections) as _);
     }
