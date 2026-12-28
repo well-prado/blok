@@ -7,6 +7,8 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use percent_encoding::percent_decode_str;
 
+use crate::public_cache::ServedFile;
+
 /// Serves static assets and SPA `index.html` fallback from a project's `public/` directory.
 /// Never shadows API/system prefixes (`/api`, `/__blok`, `/mcp`, `/metrics`, `/openapi.json`, `/health`).
 /// Only a browser navigation (GET/HEAD accepting `text/html`) gets `index.html`: an API call to
@@ -242,6 +244,12 @@ pub(super) fn sanitize_rel_path(raw: &str) -> Option<PathBuf> {
 /// `If-Range` names another version or several ranges are asked). Every answer says
 /// `Accept-Ranges: bytes`.
 async fn serve_file_for(path: &Path, headers: &HeaderMap) -> Response {
+    let mut res = file_answer(path, headers).await;
+    res.extensions_mut().insert(ServedFile(path.to_path_buf()));
+    res
+}
+
+async fn file_answer(path: &Path, headers: &HeaderMap) -> Response {
     let owned = path.to_path_buf();
     let Ok(Ok(bytes)) = tokio::task::spawn_blocking(move || std::fs::read(owned)).await else {
         return StatusCode::NOT_FOUND.into_response();
