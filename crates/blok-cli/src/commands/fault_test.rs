@@ -59,7 +59,7 @@ pub async fn cmd_test_faults(project_dir: &Path, run: FaultRun<'_>) -> Result<St
         kit = kit.told_by(Arc::new(move |total, outcome| {
             live.tell("fault", json!({ "total": total, "outcome": outcome }));
         }));
-    } else {
+    } else if !as_json {
         kit = kit.told_by(Arc::new(progress()));
     }
     if let Some(subject) = auth {
