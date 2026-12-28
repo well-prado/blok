@@ -24,15 +24,14 @@ use blok_engine::studio_access::{StudioAct, random_hex};
 use futures::StreamExt as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::OwnedSemaphorePermit;
 use tower::ServiceExt as _;
 
 pub use self::lines::PanelLine;
 pub(crate) use self::lines::PanelLines;
 use self::panel::NoGrant;
 pub use self::panel::{GitToken, Grant, GrantedGit, Panel};
-pub use self::room::Room;
-use self::room::Turn;
+pub use self::room::{Held, Opening, Room};
+use self::room::{Slot, Turn};
 use self::sessions::{NotOpened, Revoked, Session, Sessions, hash_of};
 pub use self::sessions::{OpensProjects, ProjectStudio};
 use super::access::sign_in::is_this_machine;
@@ -220,6 +219,7 @@ async fn in_turn(gate: &Gate, session: &Arc<Session>, rest: &str, req: Request) 
         let mut req = req;
         req.extensions_mut().insert(CheckRoom {
             room: Arc::clone(&gate.sessions.room),
+            person: session.person.clone(),
             bytes: A_CHECK + session.project.studio.weight,
         });
         let answer = inside(session, lines, rest, req, gate.clock.now_ms()).await;
@@ -242,7 +242,7 @@ async fn to_its_end(
     work: impl Future<Output = Response> + Send + 'static,
     turn: Turn,
     ends: Duration,
-) -> Option<(Response, OwnedSemaphorePermit)> {
+) -> Option<(Response, Slot)> {
     let done = tokio::spawn(async move {
         let answer = tokio::time::timeout(ends, work).await;
         let answer = answer.unwrap_or_else(|_| {
@@ -515,7 +515,7 @@ fn is_live(answer: &Response) -> bool {
 }
 
 /// The answer, holding the person's `slot` until the browser has it all.
-fn until_it_is_sent(answer: Response, slot: OwnedSemaphorePermit) -> Response {
+fn until_it_is_sent(answer: Response, slot: Slot) -> Response {
     let (parts, body) = answer.into_parts();
     let body = body.into_data_stream().inspect(move |_| {
         let _ = &slot;

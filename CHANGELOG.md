@@ -11,6 +11,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- In a Studio of many projects (`--tickets`), opening a project takes no more memory than its opening waited for, whatever size its database says its last release
+  has. One opening could take over 1 GB, and the Studio restarted for everybody (BLOK-735).
+- One person has at most half of the memory such a Studio reads with, over all their projects and requests, so a slow database of theirs leaves room for the
+  others. They open two projects at a time (BLOK-734).
+
 ## [3.0.0-beta.47] — 2026-12-28
 
 Studio edits projects of GitLab, Bitbucket and GitHub Enterprise, asks an AI for a workflow in a published app, and a check that finds more before a run does.

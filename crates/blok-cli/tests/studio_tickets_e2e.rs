@@ -1944,9 +1944,11 @@ async fn a_database_that_goes_silent_keeps_nobody_else_out() {
     dsn.set_host(Some("127.0.0.1")).unwrap();
     dsn.set_port(Some(port)).unwrap();
     let mut mine = Vec::new();
-    for id in ["p_1", "p_2"] {
+    // Two people, since one has half of the room at most.
+    for (id, who) in [("p_1", "usr_1"), ("p_2", "usr_1"), ("p_3", "usr_3")] {
         let ticket = cloud.ticket(shop, EVERYTHING, |gives| {
             gives["project"]["id"] = json!(id);
+            gives["who"]["id"] = json!(who);
             gives["database_url"] = json!(dsn.as_str());
         });
         let (status, said, cookie) = cloud.enter(id, &ticket).await;
@@ -1960,15 +1962,22 @@ async fn a_database_that_goes_silent_keeps_nobody_else_out() {
     let look = "/p_bank/__blok/api/v1/runs";
     assert_eq!(cloud.get(look, &victim).await.0, StatusCode::OK);
     frozen.store(true, Ordering::Relaxed);
-    let asks = mine.iter().flat_map(|one| [one, one]).map(|(id, cookie)| {
-        let url = format!("{}/{id}/__blok/api/v1/runs", cloud.studio.base);
-        Client::new()
-            .get(url)
-            .header("cookie", cookie)
-            .timeout(Duration::from_secs(3))
-            .send()
-    });
-    let left = futures::future::join_all(asks).await;
+    let stops = |of: &[(&'static str, String)]| {
+        let asks = of.iter().flat_map(|one| [one, one]).map(|(id, cookie)| {
+            let url = format!("{}/{id}/__blok/api/v1/runs", cloud.studio.base);
+            Client::new()
+                .get(url)
+                .header("cookie", cookie)
+                .timeout(Duration::from_secs(3))
+                .send()
+        });
+        futures::future::join_all(asks.collect::<Vec<_>>())
+    };
+    // Four requests of one person over two projects leave room for the others (BLOK-734).
+    let left = stops(&mine[..2]).await;
+    assert!(left.iter().all(Result::is_err), "the browser closed them");
+    assert_eq!(cloud.get(look, &victim).await.0, StatusCode::OK);
+    let left = stops(&mine[2..]).await;
     assert!(left.iter().all(Result::is_err), "the browser closed them");
     // Each statement is given up after 20 s, and its memory is free for the others.
     let began = Instant::now();
@@ -2102,5 +2111,44 @@ async fn a_database_that_says_too_much_costs_the_studio_little() {
     assert!(cloud.log().len() < 1_000_000, "its notices are in our log");
     *with.lock().unwrap() = "";
     assert_eq!(cloud.get(look, &cookie).await.0, StatusCode::OK);
+    cloud.done().await;
+}
+
+/// BLOK-735: what a project's database tells of its last release is not to take more than the room
+/// its opening was given, whatever size it says it has.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_that_lies_about_its_size_does_not_open() {
+    let Ok(postgres) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let cloud = Cloud::on(Some(&postgres)).await;
+    let [shop, bank] = &cloud.apps;
+    shop.one("ALTER TABLE blok_release_items RENAME TO items_of_mine")
+        .await;
+    shop.one(
+        "INSERT INTO items_of_mine (kind, id, number, change, hash, about) \
+         SELECT 'workflow', 'w' || g, (SELECT MAX(number) FROM blok_releases), 'added', '', '' \
+         FROM generate_series(1000, 2999) g",
+    )
+    .await;
+    // Little when its size is asked for; when it is read, 24 KB each, which take 400 KB as JSON.
+    shop.one(
+        "CREATE VIEW blok_release_items AS SELECT kind, id, number, change, hash, \
+         CASE WHEN current_query() LIKE '%SUM(LENGTH%' THEN '' \
+         ELSE '[' || repeat('0,', 12000) || '0]' END AS about FROM items_of_mine",
+    )
+    .await;
+    let before = peak(&cloud);
+    let ticket = cloud.ticket(shop, EVERYTHING, |_| {});
+    let began = Instant::now();
+    let (status, said, _) = cloud.enter("p_shop", &ticket).await;
+    let took = peak(&cloud) - before;
+    eprintln!("{took} MB, {:?}, {status} {said}", began.elapsed());
+    assert_eq!(
+        (status, &said["error"]),
+        (StatusCode::CONFLICT, &json!("release_too_large"))
+    );
+    assert!(took < 128, "it took {took} MB");
+    cloud.somebody(bank, EVERYTHING).await;
     cloud.done().await;
 }

@@ -43,9 +43,9 @@ const WHOLE: &str =
     ORDER BY i.kind, i.id LIMIT $4";
 /// A process that looks takes only so much of one answer (BLOK-598).
 const PAGE: usize = 50;
-/// How much text [`WHOLE`] would bring.
+/// How much text [`WHOLE`] would bring, and of how many things.
 const SIZE: &str = "SELECT CAST(COALESCE(SUM(LENGTH(i.about) + COALESCE(LENGTH(p.body), 0)), 0)
-    AS BIGINT) AS n FROM blok_release_items i LEFT JOIN blok_release_parts p ON p.hash = i.hash
+    AS BIGINT) AS n, COUNT(*) AS things FROM blok_release_items i LEFT JOIN blok_release_parts p ON p.hash = i.hash
     WHERE i.change <> 'removed' AND i.number = (SELECT MAX(j.number) FROM blok_release_items j
         WHERE j.kind = i.kind AND j.id = i.id AND j.number <= $1)";
 /// The text of 1,000 workflows is under 7 MB. The tables are in a database its owner writes to, and
@@ -54,6 +54,8 @@ const SIZE_MAX: i64 = 8 * 1024 * 1024;
 /// About what a release takes once read, which can be far more than its text; 1,000 workflows of 20
 /// steps take 91 MB.
 const READ_MAX: usize = 160 * 1024 * 1024;
+/// What one thing takes beside its texts.
+const THING: usize = 256;
 /// The error of a release over those.
 pub const TOO_LARGE: &str = "release_too_large";
 const LIST: &str = "SELECT number, at_ms, about FROM blok_releases
@@ -157,6 +159,36 @@ pub struct Kept {
     pub since: i64,
     pub hash: String,
     pub about: Value,
+}
+
+/// How much a release is, as its database says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Size {
+    /// The letters of all its text.
+    pub text: u64,
+    pub things: u64,
+}
+
+/// The text of a release, which came from the database and is not read yet: reading it takes many
+/// times its memory, and waits for nobody.
+pub struct Unread(Vec<Row>);
+
+impl std::fmt::Debug for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Unread({} things)", self.0.len())
+    }
+}
+
+impl Unread {
+    /// Each thing with its body, null where none is kept.
+    pub fn read(self) -> impl Iterator<Item = (Kept, Value)> {
+        self.0.into_iter().filter_map(|row| {
+            // A text over the size a process that looks takes reads as one string (BLOK-598).
+            let body: Option<Value> = serde_json::from_str(&text(&row, "body")).ok();
+            let body = body.filter(Value::is_object).unwrap_or_default();
+            Some((kept(&row)?, body))
+        })
+    }
 }
 
 pub struct Releases {
@@ -286,43 +318,38 @@ impl Releases {
         Ok(last.first().and_then(|row| cell(row, "number")))
     }
 
-    /// The bytes of text of everything release `number` had.
-    pub async fn size(&self, number: i64) -> Result<Option<i64>, BlokError> {
+    /// How much release `number` is; an error where that is too much to read.
+    pub async fn size(&self, number: i64) -> Result<Size, BlokError> {
         let size = self.rows(SIZE, vec![json!(number)]).await?;
-        Ok(size.first().and_then(|row| cell(row, "n")))
-    }
-
-    /// The project as its last release had it, each thing with its body (null where none is kept); `None`
-    /// before the first release.
-    pub async fn last(&self) -> Result<Option<(i64, Vec<(Kept, Value)>)>, BlokError> {
-        let Some(number) = self.newest().await? else {
-            return Ok(None);
-        };
-        if self.size(number).await?.is_none_or(|size| size > SIZE_MAX) {
+        let of = |key| size.first().and_then(|row| cell(row, key));
+        if of("n").is_none_or(|text| text > SIZE_MAX) {
             return Err(too_large());
         }
-        let read = |row: &Row| {
-            // A text over the size a process that looks takes reads as one string (BLOK-598).
-            let body: Option<Value> = serde_json::from_str(&text(row, "body")).ok();
-            let body = body.filter(Value::is_object).unwrap_or_default();
-            Some((kept(row)?, body))
-        };
+        let count = |key| u64::try_from(of(key).unwrap_or_default()).unwrap_or_default();
+        Ok(Size {
+            text: count("n"),
+            things: count("things"),
+        })
+    }
+
+    /// The project as release `number` had it; an error once reading it would take over `most` bytes.
+    /// The database may be somebody else's, and tell another size than it has (BLOK-735).
+    pub async fn whole(&self, number: i64, most: usize) -> Result<Unread, BlokError> {
         let (mut all, mut takes) = (Vec::new(), 0);
         let mut after = (String::new(), String::new());
         loop {
             let of = vec![json!(number), json!(after.0), json!(after.1), json!(PAGE)];
             let rows = self.rows(WHOLE, of).await?;
-            takes += rows
-                .iter()
-                .map(|row| once_read(&text(row, "body")))
-                .sum::<usize>();
-            if takes > READ_MAX {
+            takes += rows.iter().map(row_once_read).sum::<usize>();
+            if takes > most.min(READ_MAX) {
                 return Err(too_large());
             }
-            all.extend(rows.iter().filter_map(read));
-            match rows.last() {
-                Some(last) if rows.len() == PAGE => after = (text(last, "kind"), text(last, "id")),
-                _ => return Ok(Some((number, all))),
+            let last = rows.last().filter(|_| rows.len() == PAGE);
+            let next = last.map(|last| (text(last, "kind"), text(last, "id")));
+            all.extend(rows);
+            match next {
+                Some(next) => after = next,
+                None => return Ok(Unread(all)),
             }
         }
     }
@@ -428,6 +455,12 @@ pub fn once_read(text: &str) -> usize {
         _ => 0,
     };
     text.len() + text.bytes().map(extra).sum::<usize>()
+}
+
+/// About what a thing of a release takes, with all that is kept of it.
+fn row_once_read(row: &Row) -> usize {
+    let read = |value: &Value| value.as_str().map_or(0, once_read);
+    THING + row.values().map(read).sum::<usize>()
 }
 
 fn text(row: &Row, key: &str) -> String {

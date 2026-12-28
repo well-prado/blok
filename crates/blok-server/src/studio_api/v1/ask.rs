@@ -63,6 +63,7 @@ impl KeptByBrowser {
 #[derive(Clone)]
 pub(in crate::studio_api) struct CheckRoom {
     pub room: Arc<Room>,
+    pub person: String,
     pub bytes: u64,
 }
 
@@ -248,7 +249,7 @@ async fn checked(
     room: Option<CheckRoom>,
 ) -> Option<Value> {
     let work = match &room {
-        Some(of) => of.room.work(of.bytes).await,
+        Some(of) => of.room.work(&of.person, of.bytes).await,
         None => None,
     };
     // It goes on when nobody waits for it any more, and so does its memory.
