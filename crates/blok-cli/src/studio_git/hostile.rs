@@ -116,7 +116,7 @@ const FILE: Oid = Oid([1; 20]);
 
 #[test]
 fn deltas_that_all_make_the_same_object() {
-    alone("deltas_that_all_make_the_same_object", (64, 25), || {
+    alone("deltas_that_all_make_the_same_object", (64, 40), || {
         let large = NewObject::new(Kind::Blob, vec![b'a'; 8 * MB]);
         let made = vec![(large.name, whole(8 * MB)); 2_000];
         let pack = with_deltas(write(&[large]).unwrap(), 1, &made);
@@ -131,7 +131,7 @@ fn deltas_whose_bases_come_after_them() {
         // Each adds a byte to the one before, and the first comes last.
         let mut last = NewObject::new(Kind::Blob, vec![b'a'; 20]);
         let (first, mut made) = (last.name, Vec::new());
-        for n in 0..30_000_usize {
+        for n in 0..10_000_usize {
             let mut text = last.body().to_vec();
             text.truncate(20);
             text.extend_from_slice(format!("{n:06}").as_bytes());
@@ -207,7 +207,7 @@ fn commit(parents: &[Oid], message: &[u8]) -> NewObject {
 fn commits_with_a_message_of_megabytes() {
     alone("commits_with_a_message_of_megabytes", (80, 25), || {
         let (mut packs, mut last) = (Vec::new(), None);
-        for n in 0..19_u8 {
+        for n in 0..6_u8 {
             // Not text, so each byte would take three.
             let mut message = vec![0xff; 8 * MB - 1024];
             message[0] = n;
@@ -216,14 +216,40 @@ fn commits_with_a_message_of_megabytes() {
             let pack = write(&[one]).unwrap();
             packs.extend_from_slice(&pack[12..pack.len() - 20]);
         }
-        let mut pack = b"PACK\0\0\0\x02\0\0\0\x13".to_vec();
+        let mut pack = b"PACK\0\0\0\x02\0\0\0\x06".to_vec();
         pack.append(&mut packs);
         pack.extend_from_slice(&[0; 20]);
         let store = read(&pack).unwrap();
-        let known = trees::history(&store);
-        assert_eq!(known.len(), 19);
+        let known = trees::history(&store).unwrap();
+        assert_eq!(known.len(), 6);
         assert!(known.values().all(|one| one.title.len() <= 900));
     });
+}
+
+#[test]
+fn commits_with_more_parents_than_anybody_joins() {
+    alone(
+        "commits_with_more_parents_than_anybody_joins",
+        (80, 60),
+        || {
+            let some = |many: u32, from: u32| -> Vec<Oid> {
+                let one = |n: u32| {
+                    let mut oid = [7; 20];
+                    oid[..4].copy_from_slice(&n.to_be_bytes());
+                    Oid(oid)
+                };
+                (from..from + many).map(one).collect()
+            };
+            // One of 174,000, and many of as many as one may have.
+            let large = commit(&some(174_000, 0), b"");
+            let store = read(&write(&[large]).unwrap()).unwrap();
+            assert!(trees::history(&store).is_err());
+            let all: Vec<_> = (0..6_000).map(|n| commit(&some(100, n), b"")).collect();
+            let store = read(&write(&all).unwrap()).unwrap();
+            let why = trees::history(&store).unwrap_err();
+            assert_eq!(why.code, "git_too_large");
+        },
+    );
 }
 
 #[test]

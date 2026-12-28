@@ -18,6 +18,9 @@ const BYTES_MOST: usize = 16 * 1024 * 1024;
 const FILES_MOST: usize = 50_000;
 /// Of the paths made of their names.
 const PATHS_MOST: usize = 8 * 1024 * 1024;
+/// Of the commits one is made of, and of those of a whole history (BLOK-724).
+const PARENTS_MOST: usize = 100;
+const ALL_PARENTS_MOST: usize = 500_000;
 /// Of a commit's words that are kept, in bytes: its first line, and who made it.
 const TITLE_MOST: usize = 300;
 const NAME_MOST: usize = 100;
@@ -137,6 +140,9 @@ fn read_commit(name: Oid, body: &[u8]) -> Option<Commit> {
             tree = tree.or(Some(named(oid)?));
         } else if let Some(oid) = line.strip_prefix(b"parent ") {
             parents.push(named(oid)?);
+            if parents.len() > PARENTS_MOST {
+                return None;
+            }
         } else if let Some(author) = line.strip_prefix(b"author ").filter(|_| at.is_none()) {
             // `Ana <ana@example.com> 1766880000 -0300`
             let end = author.iter().position(|byte| *byte == b'<');
@@ -167,9 +173,14 @@ pub(super) fn commit(store: &Store, name: Oid) -> Result<Commit, BlokError> {
 }
 
 /// Every commit in `store`.
-pub(super) fn history(store: &Store) -> HashMap<Oid, Commit> {
-    let read = |name| Some((name, read_commit(name, &store.get(name, Kind::Commit)?)?));
-    store.names(Kind::Commit).filter_map(read).collect()
+pub(super) fn history(store: &Store) -> Result<HashMap<Oid, Commit>, BlokError> {
+    let (mut known, mut left) = (HashMap::new(), ALL_PARENTS_MOST);
+    for name in store.names(Kind::Commit) {
+        let one = commit(store, name)?;
+        Left::take(&mut left, one.parents.len())?;
+        known.insert(name, one);
+    }
+    Ok(known)
 }
 
 /// What one branch has that another does not.

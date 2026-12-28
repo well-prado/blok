@@ -295,7 +295,7 @@ impl Elsewhere {
                 .wire
                 .fetch(&[base, studio], Part::History(back))
                 .await?;
-            known = beside(move || Ok(trees::history(&store))).await?;
+            known = beside(move || trees::history(&store)).await?;
             if trees::apart(&known, base, studio).is_some() {
                 break;
             }
