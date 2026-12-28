@@ -16,6 +16,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`blokctl check` warns about a field of a row that may not be there (BLOK-745)**: `${user.rows.0.email}` fails the run with `workflow_ref` the first time the query finds
   nobody, and nothing said so before. Prove the row is there with an `if` or a `fail` (`${user.rows.0} == null`), or set `"expect": 1` on the step. A total, a `SELECT` with
   no `FROM` and an `INSERT` of written values always return a row, and `${claim.rowsAffected} == 1` proves it too.
+- **A query says which of its columns are never null (BLOK-747)**: `-- blok:not-null subscriber, total` in the comments at the top of `queries/<name>.sql`, for what the
+  database cannot know, such as the `jsonb` answer of a SQL function. `blokctl check` then gives no `Null JSON` warning for them, types them so in `.blok/queries.d.ts` and
+  `.blok/queries.json`, and refuses a name the query does not return. `blokctl test` fails a case in which one is null.
 
 ### Changed
 
