@@ -380,30 +380,39 @@ impl CronScheduler {
         if let Some(at) = cached {
             return Ok(at);
         }
-        let stored = match &self.marks {
-            Some(marks) => marks
-                .get(CRON_MARKS, &job.workflow_id)
-                .await?
-                .and_then(|r| r.value["throughMs"].as_u64()),
-            None => None,
-        };
-        let at = if let Some(at) = stored {
-            at
-        } else {
-            let at = self.born_ms.min(now_ms);
-            self.save_mark(job, at, now_ms).await?;
-            at
+        let at = match &self.marks {
+            Some(marks) => self.stored_mark(marks.as_ref(), job, now_ms).await?,
+            None => self.born_ms.min(now_ms),
         };
         self.remember(&job.workflow_id, at);
         Ok(at)
     }
 
-    async fn save_mark(&self, job: &CronJob, at: u64, now_ms: u64) -> Result<(), BlokError> {
-        if let Some(marks) = &self.marks {
-            marks.put(&mark_of(job, at, now_ms)).await?;
+    /// The stored mark, made now for a new job. Replicas that start together make one: a second
+    /// write would take back the mark the first one has moved since (BLOK-707).
+    async fn stored_mark(
+        &self,
+        marks: &dyn StudioMetadataStore,
+        job: &CronJob,
+        now_ms: u64,
+    ) -> Result<u64, BlokError> {
+        let born = self.born_ms.min(now_ms);
+        let read = || async {
+            let mark = marks.get(CRON_MARKS, &job.workflow_id).await?;
+            Ok::<_, BlokError>(mark.and_then(|r| r.value["throughMs"].as_u64()))
+        };
+        if let Some(at) = read().await? {
+            return Ok(at);
         }
-        self.remember(&job.workflow_id, at);
-        Ok(())
+        if marks.put_new(&mark_of(job, born, now_ms)).await? {
+            return Ok(born);
+        }
+        if let Some(at) = read().await? {
+            return Ok(at);
+        }
+        // A mark nobody can read holds no tick back.
+        marks.put(&mark_of(job, born, now_ms)).await?;
+        Ok(born)
     }
 
     /// The next tick reads the mark again.

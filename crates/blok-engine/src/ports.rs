@@ -1494,6 +1494,14 @@ pub trait StudioMetadataStore: Send + Sync {
     async fn get(&self, namespace: &str, key: &str) -> Result<Option<MetadataRecord>, BlokError>;
     async fn list(&self, namespace: &str) -> Result<Vec<MetadataRecord>, BlokError>;
     async fn delete(&self, namespace: &str, key: &str) -> Result<bool, BlokError>;
+    /// Writes `record` where there is none; whether it did.
+    async fn put_new(&self, record: &MetadataRecord) -> Result<bool, BlokError> {
+        let none = self.get(&record.namespace, &record.key).await?.is_none();
+        if none {
+            self.put(record).await?;
+        }
+        Ok(none)
+    }
     /// Writes `record` over one that still has the value `was`; whether it did.
     async fn replace(&self, was: &Value, record: &MetadataRecord) -> Result<bool, BlokError> {
         let now = self.get(&record.namespace, &record.key).await?;

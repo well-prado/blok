@@ -7,7 +7,7 @@ blokctl studio              # with blokctl installed
 npx blokctl@next studio     # nothing installed: Node.js is enough
 ```
 
-The second one needs the npm package, which starts with the first BLOK 3 release published there: until then `npx blokctl` is BLOK 2.
+Keep the `@next`: `npx blokctl` alone is still BLOK 2.
 
 Run it inside the project's folder. Its pages come inside `blokctl`, so it works with no internet. Ctrl-C stops the app and Studio.
 

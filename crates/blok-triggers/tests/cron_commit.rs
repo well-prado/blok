@@ -13,8 +13,9 @@ use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory, JsonSchema, NodeContract, Workflow};
 use blok_engine::{
     BlockJournal, CODE_WRITE_OUTCOME_UNKNOWN, Clock, ConcurrencyLeaseStore, Engine, EngineBuilder,
-    Fence, FixedClock, NodeContext, NodeHandler, RunJournal, SqlGateway, SqlResult, SqlStatement,
-    SqlTransaction, StudioMetadataStore, SystemClock, TraceQuery, TraceStore, lost_answer,
+    Fence, FixedClock, MetadataRecord, NodeContext, NodeHandler, RunJournal, SqlGateway, SqlResult,
+    SqlStatement, SqlTransaction, StudioMetadataStore, SystemClock, TraceQuery, TraceStore,
+    lost_answer,
 };
 use blok_store_sql::SqlStore;
 use blok_triggers::{CronJob, CronScheduler, CronTickOutcome};
@@ -73,6 +74,37 @@ impl SqlTransaction for MutedTx {
     }
     async fn rollback(&self) -> Result<(), BlokError> {
         self.0.rollback().await
+    }
+}
+
+/// The marks as a replica reads them that looked just before another one wrote the first.
+struct Early(Arc<SqlStore>, AtomicBool);
+
+#[async_trait]
+impl StudioMetadataStore for Early {
+    async fn put(&self, record: &MetadataRecord) -> Result<(), BlokError> {
+        self.0.put(record).await
+    }
+    async fn put_new(&self, record: &MetadataRecord) -> Result<bool, BlokError> {
+        self.0.put_new(record).await
+    }
+    async fn get(&self, namespace: &str, key: &str) -> Result<Option<MetadataRecord>, BlokError> {
+        if self.1.swap(false, Ordering::SeqCst) {
+            return Ok(None);
+        }
+        StudioMetadataStore::get(&*self.0, namespace, key).await
+    }
+    async fn list(&self, namespace: &str) -> Result<Vec<MetadataRecord>, BlokError> {
+        self.0.list(namespace).await
+    }
+    async fn delete(&self, namespace: &str, key: &str) -> Result<bool, BlokError> {
+        self.0.delete(namespace, key).await
+    }
+    async fn replace(&self, was: &Value, record: &MetadataRecord) -> Result<bool, BlokError> {
+        self.0.replace(was, record).await
+    }
+    fn replacing(&self, was: &Value, record: &MetadataRecord) -> Option<SqlStatement> {
+        self.0.replacing(was, record)
     }
 }
 
@@ -258,6 +290,16 @@ async fn each_tick_commits_once_with_its_mark_and_no_journal(app: &App) {
     assert_eq!(app.number(&held).await, 0);
 }
 
+/// BLOK-707: `b` found no mark, and `a` made it and ran the tick before `b` wrote its own.
+async fn a_replica_that_starts_late_takes_no_mark_back(app: &App) {
+    let early = Early(Arc::clone(&app.store), AtomicBool::new(true));
+    let b = app.replica("b", 1).with_marks(Arc::new(early));
+    let now = START + SECOND;
+    assert_eq!(ran(&app.replica("a", 1).tick(now).await.unwrap()), 1);
+    assert_eq!(ran(&b.tick(now).await.unwrap()), 0);
+    assert_eq!((app.count().await, app.mark().await), (1, 1));
+}
+
 async fn a_tick_with_nothing_to_do_is_kept_once_a_minute(app: &App) {
     let none = format!("UPDATE {} SET due = 0", app.table);
     SqlGateway::run(&*app.store, &[stmt(&none)]).await.unwrap();
@@ -366,6 +408,7 @@ where
         async move { App::new(store.await, &name).await }
     };
     each_tick_commits_once_with_its_mark_and_no_journal(&app("once").await).await;
+    a_replica_that_starts_late_takes_no_mark_back(&app("late").await).await;
     a_tick_with_nothing_to_do_is_kept_once_a_minute(&app("idle").await).await;
     a_tick_cut_before_its_commit_runs_again(&app("cut").await).await;
     a_tick_another_replica_took_writes_nothing(&app("taken").await).await;
