@@ -7,7 +7,9 @@
 
 use std::future::Future;
 use std::io;
+use std::net::SocketAddr;
 use std::str::FromStr as _;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use futures::stream::{FuturesUnordered, StreamExt as _};
@@ -35,13 +37,37 @@ pub(crate) async fn knock(database_url: &str, patience: Duration) {
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let port = options.get_port();
     let began = Instant::now();
-    let answered = first_answer(patience, || TcpStream::connect((host, port))).await;
-    if answered && began.elapsed() >= WORTH_SAYING {
-        eprintln!(
-            "blok: the database answered after {:.1} s",
-            began.elapsed().as_secs_f32()
-        );
+    let found = OnceLock::new();
+    let answered = first_answer(patience, || async {
+        let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
+        found.get_or_init(|| began.elapsed());
+        TcpStream::connect(&addresses[..]).await
+    })
+    .await;
+    if let Some(line) = said(answered, began.elapsed(), found.get().copied()) {
+        eprintln!("{line}");
     }
+}
+
+/// What a wait worth saying says: how long it was, and how much of it went to finding the address of
+/// the server's name (a private network has a name server of its own, as late as its routes).
+fn said(answered: bool, waited: Duration, found: Option<Duration>) -> Option<String> {
+    if waited < WORTH_SAYING {
+        return None;
+    }
+    let name = found.map_or_else(
+        || "its name was not found".to_owned(),
+        |after| format!("its name was found after {:.1} s", after.as_secs_f32()),
+    );
+    let what = if answered {
+        "answered after"
+    } else {
+        "gave no answer in"
+    };
+    Some(format!(
+        "blok: the database {what} {:.1} s ({name})",
+        waited.as_secs_f32()
+    ))
 }
 
 /// Asks every [`KNOCK_EVERY`] without giving up on the earlier asks, until one is answered.
@@ -106,5 +132,19 @@ mod tests {
         let silent = std::future::pending::<io::Result<()>>;
         assert!(!first_answer(Duration::from_secs(4), silent).await);
         assert_eq!(began.elapsed(), Duration::from_secs(4));
+    }
+
+    #[test]
+    fn a_long_wait_says_where_it_went_and_whether_it_ended() {
+        let s = Duration::from_secs_f32;
+        assert_eq!(said(true, s(0.4), Some(s(0.1))), None);
+        assert_eq!(
+            said(true, s(12.1), Some(s(11.9))).unwrap(),
+            "blok: the database answered after 12.1 s (its name was found after 11.9 s)"
+        );
+        assert_eq!(
+            said(false, s(30.0), None).unwrap(),
+            "blok: the database gave no answer in 30.0 s (its name was not found)"
+        );
     }
 }

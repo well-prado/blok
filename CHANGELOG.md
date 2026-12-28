@@ -11,6 +11,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **An app that waits for its database at boot says where the time went (BLOK-737)**: `blok: the database answered after 12.1 s (its name was found after 11.9 s)`, and a wait
+  that ends with no answer says so too, where it ended in silence.
+
 ## [3.0.0-beta.47] — 2026-12-28
 
 Studio edits projects of GitLab, Bitbucket and GitHub Enterprise, asks an AI for a workflow in a published app, and a check that finds more before a run does.
