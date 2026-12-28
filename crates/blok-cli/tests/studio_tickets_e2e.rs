@@ -1954,7 +1954,7 @@ async fn a_database_that_goes_silent_keeps_nobody_else_out() {
         mine.push((id, cookie));
     }
     let ticket = cloud.ticket(bank, EVERYTHING, |gives| {
-        gives["who"]["id"] = json!("usr_2")
+        gives["who"]["id"] = json!("usr_2");
     });
     let (_, _, victim) = cloud.enter("p_bank", &ticket).await;
     let look = "/p_bank/__blok/api/v1/runs";
