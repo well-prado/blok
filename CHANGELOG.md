@@ -11,13 +11,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
-### Fixed
-
-- In a Studio of many projects (`--tickets`), opening a project takes no more memory than its opening waited for, whatever size its database says its last release
-  has. One opening could take over 1 GB, and the Studio restarted for everybody (BLOK-735).
-- One person has at most half of the memory such a Studio reads with, over all their projects and requests, so a slow database of theirs leaves room for the
-  others. They open two projects at a time, and everybody together three (BLOK-734).
-
 ## [3.0.0-beta.47] — 2026-12-28
 
 Studio edits projects of GitLab, Bitbucket and GitHub Enterprise, asks an AI for a workflow in a published app, and a check that finds more before a run does.
@@ -69,6 +62,10 @@ Studio edits projects of GitLab, Bitbucket and GitHub Enterprise, asks an AI for
   each row and each value weighs what it takes in memory, also a null, and the settings and columns it tells of have a limit. One request could take over
   2 GB, and the Studio restarted for everybody (BLOK-733).
 - On Windows and macOS a hidden file of `public/`, or of the `static` folder of the edge, is not served under another name the system gives it either (BLOK-730).
+- In a Studio of many projects (`--tickets`), opening a project takes no more memory than its opening waited for, whatever size its database says its last release
+  has. One opening could take over 1 GB, and the Studio restarted for everybody (BLOK-735).
+- One person has at most half of the memory such a Studio reads with, over all their projects and requests, so a slow database of theirs leaves room for the
+  others. They open two projects at a time, and everybody together three (BLOK-734).
 
 ## [3.0.0-beta.46] — 2026-12-28
 
