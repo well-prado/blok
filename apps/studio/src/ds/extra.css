@@ -163,7 +163,8 @@ button.field:hover { background: var(--mb); }
 .whole .code-box { font-size: 12px; line-height: 20px; overflow: visible; padding: 0; }
 .whole .ln-no { width: 26px; margin-right: 10px; }
 .canvas { position: absolute; inset: 0; overflow: hidden; touch-action: none; }
-.canvas-dots { position: absolute; inset: 0; background-image: radial-gradient(circle, var(--dot) 1.3px, transparent 1.6px); }
+/* The grid moves with the canvas, so it covers the one of the page. */
+.canvas-dots { position: absolute; inset: 0; background-color: var(--bg); background-image: radial-gradient(circle, var(--dot) 1.3px, transparent 1.6px); }
 .arc-end { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; transform: rotate(45deg); border-radius: 2.5px; background: var(--data); z-index: 6; pointer-events: none; }
 .lane { background: var(--bg); padding: 0 6px; top: auto; color: var(--t3); }
 
