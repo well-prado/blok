@@ -2152,3 +2152,57 @@ async fn a_release_that_lies_about_its_size_does_not_open() {
     cloud.somebody(bank, EVERYTHING).await;
     cloud.done().await;
 }
+
+/// BLOK-735: the text of a release waits for the room to read it in, and what waits is not to take
+/// the memory either. Each of three people opens two projects that say 8 MB and give 150.
+#[tokio::test(flavor = "multi_thread")]
+async fn openings_that_wait_with_much_text_cost_the_studio_little() {
+    let Ok(postgres) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let cloud = Cloud::on(Some(&postgres)).await;
+    let [shop, bank] = &cloud.apps;
+    shop.one("ALTER TABLE blok_release_items RENAME TO items_of_mine")
+        .await;
+    shop.one(
+        "INSERT INTO items_of_mine (kind, id, number, change, hash, about) \
+         SELECT 'workflow', 'w' || g, (SELECT MAX(number) FROM blok_releases), 'added', '', '' \
+         FROM generate_series(1000, 1159) g",
+    )
+    .await;
+    shop.one(
+        "CREATE VIEW blok_release_items AS SELECT kind, id, number, change, hash, \
+         CASE WHEN id !~ '^w1[01]' THEN about \
+         WHEN current_query() LIKE '%SUM(LENGTH%' THEN repeat('x', 50000) \
+         ELSE repeat('x', 900000) END AS about FROM items_of_mine",
+    )
+    .await;
+    let before = peak(&cloud);
+    let tickets: Vec<_> = (0..6)
+        .map(|n| {
+            let id = format!("p_{n}");
+            let ticket = cloud.ticket(shop, EVERYTHING, |gives| {
+                gives["project"]["id"] = json!(id);
+                gives["who"]["id"] = json!(format!("usr_{}", n / 2));
+            });
+            (id, ticket)
+        })
+        .collect();
+    let began = Instant::now();
+    let opens = tickets.iter().map(|(id, ticket)| cloud.enter(id, ticket));
+    let opened = futures::future::join_all(opens).await;
+    let took = peak(&cloud) - before;
+    let said: Vec<_> = opened
+        .iter()
+        .map(|(status, said, _)| (status, &said["error"]))
+        .collect();
+    eprintln!("six openings: {took} MB, {:?}, {said:?}", began.elapsed());
+    assert!(
+        opened
+            .iter()
+            .all(|(status, ..)| *status == StatusCode::CONFLICT)
+    );
+    assert!(took < 256, "it took {took} MB");
+    cloud.somebody(bank, EVERYTHING).await;
+    cloud.done().await;
+}

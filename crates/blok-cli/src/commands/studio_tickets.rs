@@ -111,7 +111,7 @@ impl Projects {
             return Err(refused(TOO_LARGE, message));
         }
         let most = usize::try_from(takes).unwrap_or(usize::MAX);
-        let whole = releases.whole(number, most).await?;
+        let whole = releases.whole(number, size, most).await?;
         // The database told how much this is: it is not waited for from here on.
         drop(asks);
         let work = opening.to_work(weight).await.ok_or_else(busy)?;

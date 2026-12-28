@@ -18,6 +18,9 @@ const A_READ: u64 = 80 * MB;
 const OF_A_PERSON: usize = 4;
 /// Projects one person opens at once.
 const OPENINGS: usize = 2;
+/// And everybody: each may wait for its room with 40 MB of text, which only the quarter of the
+/// process that is left alone counts.
+const OPENINGS_OF_ALL: usize = 3;
 /// A page waits this long for its turn, and then says that the Studio is busy.
 const TURN: Duration = Duration::from_secs(10);
 
@@ -28,6 +31,7 @@ pub struct Room {
     /// In MB.
     work: Arc<Semaphore>,
     most: u32,
+    openings: Arc<Semaphore>,
     people: Mutex<BTreeMap<String, Weak<Person>>>,
 }
 
@@ -82,6 +86,7 @@ impl Room {
             projects: memory.map(|all| all / 2),
             work: Arc::new(Semaphore::new(most as usize)),
             most,
+            openings: Arc::new(Semaphore::new(OPENINGS_OF_ALL)),
             people: Mutex::default(),
         }
     }
@@ -96,8 +101,13 @@ impl Room {
     pub async fn opening(&self, person: &str) -> Option<Opening<'_>> {
         let of = self.person(person);
         let place = Arc::clone(&of.openings).acquire_owned().await.ok()?;
+        let one = Arc::clone(&self.openings).acquire_owned().await.ok()?;
         let slot = Slot { _place: place, of };
-        Some(Opening { room: self, slot })
+        Some(Opening {
+            room: self,
+            slot,
+            _one: one,
+        })
     }
 
     /// Waits for `bytes` for `person` to work in: for their own share first, so that who has much
@@ -173,6 +183,7 @@ impl Room {
 pub struct Opening<'a> {
     room: &'a Room,
     slot: Slot,
+    _one: OwnedSemaphorePermit,
 }
 
 impl Opening<'_> {

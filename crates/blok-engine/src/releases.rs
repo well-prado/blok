@@ -54,8 +54,11 @@ const SIZE_MAX: i64 = 8 * 1024 * 1024;
 /// About what a release takes once read, which can be far more than its text; 1,000 workflows of 20
 /// steps take 91 MB.
 const READ_MAX: usize = 160 * 1024 * 1024;
-/// What one thing takes beside its texts.
+/// What one thing takes beside its texts once read, and as the row it came in.
 const THING: usize = 256;
+const ROW: usize = 640;
+/// The most that is kept of the rows, not read yet: what waits to be read is in memory too.
+const ROWS_MAX: usize = 40 * 1024 * 1024;
 /// The error of a release over those.
 pub const TOO_LARGE: &str = "release_too_large";
 const LIST: &str = "SELECT number, at_ms, about FROM blok_releases
@@ -332,16 +335,19 @@ impl Releases {
         })
     }
 
-    /// The project as release `number` had it; an error once reading it would take over `most` bytes.
-    /// The database may be somebody else's, and tell another size than it has (BLOK-735).
-    pub async fn whole(&self, number: i64, most: usize) -> Result<Unread, BlokError> {
-        let (mut all, mut takes) = (Vec::new(), 0);
+    /// The project as release `number` had it, which is of `size`; an error once there is more, or
+    /// reading it would take over `most` bytes. The database may be somebody else's, and tell
+    /// another size than it has (BLOK-735).
+    pub async fn whole(&self, number: i64, size: Size, most: usize) -> Result<Unread, BlokError> {
+        let (mut all, mut takes, mut letters, mut kept) = (Vec::new(), 0, 0, 0);
         let mut after = (String::new(), String::new());
         loop {
             let of = vec![json!(number), json!(after.0), json!(after.1), json!(PAGE)];
             let rows = self.rows(WHOLE, of).await?;
             takes += rows.iter().map(row_once_read).sum::<usize>();
-            if takes > most.min(READ_MAX) {
+            letters += rows.iter().map(row_letters).sum::<u64>();
+            kept += rows.iter().map(row_kept).sum::<usize>();
+            if takes > most.min(READ_MAX) || letters > size.text || kept > ROWS_MAX {
                 return Err(too_large());
             }
             let last = rows.last().filter(|_| rows.len() == PAGE);
@@ -461,6 +467,19 @@ pub fn once_read(text: &str) -> usize {
 fn row_once_read(row: &Row) -> usize {
     let read = |value: &Value| value.as_str().map_or(0, once_read);
     THING + row.values().map(read).sum::<usize>()
+}
+
+/// The letters [`SIZE`] counts of a thing.
+fn row_letters(row: &Row) -> u64 {
+    let of = |key| row.get(key).and_then(Value::as_str);
+    let count = |key| of(key).map_or(0, |text| text.chars().count());
+    u64::try_from(count("about") + count("body")).unwrap_or(u64::MAX)
+}
+
+/// What a row takes as it came.
+fn row_kept(row: &Row) -> usize {
+    let texts = row.values().filter_map(Value::as_str);
+    ROW + texts.map(str::len).sum::<usize>()
 }
 
 fn text(row: &Row, key: &str) -> String {

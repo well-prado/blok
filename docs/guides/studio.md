@@ -273,7 +273,7 @@ blokctl studio serve --tickets https://cloud.example.com --host 0.0.0.0 --port 4
   projects: the one used longest ago closes first, and its page comes back with another ticket. A project counts as 5 MB, 45 times the text of
   its release and 1 KB for each of its workflows, nodes and files: 75 MB for 400 workflows. One whose database gives more than it said is not
   shown (`release_too_large`). The other half is for what is opened and read: what does not fit waits up to 10 seconds, and then answers
-  `studio_busy`. One person has half of it at most, whatever they have open, and opens two projects at a time. Give it 1 GB and `MIMALLOC_PURGE_DELAY=0`, which gives freed memory back to the system at
+  `studio_busy`. One person has half of it at most, whatever they have open, and opens two projects at a time; everybody together opens three. Give it 1 GB and `MIMALLOC_PURGE_DELAY=0`, which gives freed memory back to the system at
   once: 20 heavy projects read together then peak at 760 to 820 MB, and without it at up to 1 GB. With 512 MB they can still end it.
 - **The disk is shared too.** Studio uses three quarters of 2 GB for the copies of the repositories (`BLOK_STUDIO_DISK_MB` says how much there
   is). To open one it needs 464 MB for a moment, and then keeps what the copy takes, up to 192 MB. When there is no room, the copy used longest ago
