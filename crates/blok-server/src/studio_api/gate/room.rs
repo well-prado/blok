@@ -24,7 +24,7 @@ const TURN: Duration = Duration::from_secs(10);
 pub struct Room {
     projects: Option<u64>,
     /// In MB.
-    work: Semaphore,
+    work: Arc<Semaphore>,
     most: u32,
     people: Mutex<BTreeMap<String, Weak<Semaphore>>>,
 }
@@ -33,7 +33,14 @@ pub struct Room {
 pub(super) struct Turn<'a> {
     /// Kept until the answer is sent: one who reads slowly holds their own requests alone.
     pub slot: OwnedSemaphorePermit,
-    _holds: (Option<SemaphorePermit<'a>>, SemaphorePermit<'a>),
+    _holds: (Option<SemaphorePermit<'a>>, OwnedSemaphorePermit),
+}
+
+impl Turn<'_> {
+    /// Gives the memory back before the answer is made, and keeps the person's place.
+    pub fn only_the_slot(self) -> OwnedSemaphorePermit {
+        self.slot
+    }
 }
 
 impl Room {
@@ -47,7 +54,7 @@ impl Room {
         let most = most.unwrap_or(u32::MAX >> 4);
         Self {
             projects: memory.map(|all| all / 2),
-            work: Semaphore::new(most as usize),
+            work: Arc::new(Semaphore::new(most as usize)),
             most,
             people: Mutex::default(),
         }
@@ -60,9 +67,10 @@ impl Room {
     }
 
     /// Waits for `bytes` to work in, which are free again when what it gives is dropped.
-    pub async fn work(&self, bytes: u64) -> Option<SemaphorePermit<'_>> {
+    pub async fn work(&self, bytes: u64) -> Option<OwnedSemaphorePermit> {
         let mb = u32::try_from(bytes.div_ceil(MB)).unwrap_or(u32::MAX);
-        self.work.acquire_many(mb.min(self.most)).await.ok()
+        let work = Arc::clone(&self.work);
+        work.acquire_many_owned(mb.min(self.most)).await.ok()
     }
 
     /// The turn of a request of `person` that takes `more` than one that only reads, and also waits

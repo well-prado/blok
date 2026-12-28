@@ -124,8 +124,8 @@ pub(crate) const RULES: &[Rule] = &[
     get("/__blok/api/v1/ai/key", SEE),
     act("PUT", "/__blok/api/v1/ai/key", EDIT),
     act("DELETE", "/__blok/api/v1/ai/key", EDIT),
-    // It writes nothing here, but spends in the person's account.
-    act("POST", "/__blok/api/v1/ask", EDIT),
+    // It writes nothing here, but spends in the person's account, and records itself.
+    ask("/__blok/api/v1/ask", EDIT),
     act("POST", "/__blok/api/v1/try", RUN_CODE),
     get("/__blok/api/v1/connections", SEE),
     get("/__blok/api/v1/connections/:name", SEE),
@@ -368,6 +368,8 @@ mod tests {
             ("POST", "/__blok/api/v1/session"),
             ("DELETE", "/__blok/api/v1/session"),
             ("POST", "/__blok/api/v1/check"),
+            // It records itself once the model has answered.
+            ("POST", "/__blok/api/v1/ask"),
             // They record themselves, with the columns somebody looked by.
             ("POST", "/__blok/api/v1/tables/:table/rows"),
             ("POST", "/__blok/api/v1/tables/:table/row"),

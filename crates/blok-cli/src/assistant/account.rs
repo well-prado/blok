@@ -1,5 +1,6 @@
-//! The account of the person's own AI model. It is theirs, not a project's: it stays in their home
-//! folder, where no node, deploy or commit takes it, and only `blokctl dev` reads it.
+//! The account of the person's own AI model. It is theirs, not a project's. Under `blokctl dev` it
+//! stays in their home folder, where no node, deploy or commit takes it; elsewhere their browser has
+//! it (`seal.rs`).
 
 use std::io::Write as _;
 use std::net::IpAddr;
@@ -52,7 +53,7 @@ impl Kept {
     }
 
     /// What the page sees of it.
-    fn shown(&self) -> Value {
+    pub(super) fn shown(&self) -> Value {
         json!({
             "set": true, "provider": self.provider, "model": self.model, "apiBase": self.api_base,
         })
@@ -117,7 +118,7 @@ fn write_private(file: &std::path::Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&fresh, file)
 }
 
-fn made_of(asked: &Account, before: Option<Kept>) -> Result<Kept, BlokError> {
+pub(super) fn made_of(asked: &Account, before: Option<Kept>) -> Result<Kept, BlokError> {
     let provider = match asked.provider.as_str() {
         "anthropic" => Provider::Anthropic,
         "openai" => Provider::OpenAi,
@@ -174,7 +175,7 @@ fn address(text: &str) -> Result<String, BlokError> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
-fn bad(why: &str) -> BlokError {
+pub(super) fn bad(why: &str) -> BlokError {
     refused("invalid_ai_account", why)
 }
 

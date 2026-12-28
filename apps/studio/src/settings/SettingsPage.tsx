@@ -100,7 +100,7 @@ export function SettingsPage({ search }: { search: SettingsSearch }) {
 					<Panel title={t("Segredos")}>{SECRETS.map(row)}</Panel>
 				</>
 			)}
-			<Studio edits={!!can.build} />
+			<Studio edits={!!can.edit} />
 			{can.build && !!all && (
 				<Panel>
 					<KeyValue label={t("Apagar todas as execuções")}>

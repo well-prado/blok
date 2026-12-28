@@ -6,7 +6,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use blok_engine::{HttpCall, HttpClient, HttpFault, HttpReply, freeze};
 
-use crate::outbound::{GuardedResolver, OutboundGuard};
+use crate::outbound::OutboundGuard;
 use crate::trust::{advice, with_extra_roots};
 
 /// A response body past this is dropped as lost, so one call cannot fill the server's memory.
@@ -93,14 +93,7 @@ impl ReqwestHttpClient {
     /// Refuses `url` when its host is internal: as written, and, behind a proxy, as DNS answers
     /// it here (the proxy would resolve it out of the guard's sight).
     async fn refuse(&self, url: &reqwest::Url) -> Option<String> {
-        let guard = self.guard.as_ref()?;
-        if let Some(why) = guard.refuse_url(url) {
-            return Some(why);
-        }
-        if self.proxied {
-            return guard.refuse_by_dns(url).await;
-        }
-        None
+        self.guard.as_ref()?.refuse(url, self.proxied).await
     }
 
     fn request(
@@ -166,11 +159,9 @@ impl ReqwestHttpClient {
 /// A client that refuses internal addresses in what DNS answers; `send_hops` follows the
 /// redirects and checks each hop.
 fn guarded_client(guard: &OutboundGuard) -> reqwest::Client {
-    with_extra_roots(reqwest::Client::builder())
+    guard
+        .over(with_extra_roots(reqwest::Client::builder()))
         .redirect(reqwest::redirect::Policy::none())
-        .dns_resolver(Arc::new(GuardedResolver {
-            guard: guard.clone(),
-        }))
         .build()
         .unwrap_or_default()
 }
@@ -178,7 +169,7 @@ fn guarded_client(guard: &OutboundGuard) -> reqwest::Client {
 type RequestBuilder = reqwest::RequestBuilder;
 
 /// Whether the environment names a proxy reqwest sends through (it reads these names itself).
-fn proxy_configured(var: impl Fn(&str) -> Option<String>) -> bool {
+pub(crate) fn proxy_configured(var: impl Fn(&str) -> Option<String>) -> bool {
     [
         "HTTP_PROXY",
         "http_proxy",

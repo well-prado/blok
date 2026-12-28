@@ -19,7 +19,9 @@ use super::dev::{
 use super::engine_loader::SharedWorkers;
 use super::obs::wire::Observability;
 use super::queue::now_ms;
+use crate::assistant::{OwnModel, Served};
 use crate::project::BlokProjectConfig;
+use crate::studio_git::GitFiles;
 
 const MAKE_ONE: &str = "blokctl studio keys add --name <who>";
 
@@ -39,6 +41,25 @@ fn env(name: &str) -> Option<String> {
 
 fn refused(code: &str, message: String) -> BlokError {
     BlokError::new(code, message, "studio.serve", ErrorCategory::Configuration)
+}
+
+/// Whether the operator lets what a person types reach the server's own network.
+pub(super) fn reaches_private() -> bool {
+    env("BLOK_HTTP_ALLOW_PRIVATE").is_some_and(|said| matches!(said.trim(), "1" | "true"))
+}
+
+/// Who writes a workflow asked for in words, with the account each person keeps in their browser. The
+/// app's own secrets seal it: with none, it lasts until this process ends.
+pub(super) fn assistant(
+    dir: &Path,
+    jwt_secret: Option<&str>,
+    files: Arc<GitFiles>,
+) -> Result<OwnModel, BlokError> {
+    let key = crate::sealed::find_key(dir, &env, crate::project::home_dir().as_deref())?;
+    let secret = key.as_ref().map(|key| &key[..]);
+    let secret = secret.or_else(|| jwt_secret.map(str::as_bytes));
+    let served = Served::new(secret, reaches_private())?;
+    Ok(OwnModel::published(Arc::new(served), "", files))
 }
 
 pub async fn cmd_studio_serve(dir: &Path, opts: StudioServe) -> Result<String, BlokError> {

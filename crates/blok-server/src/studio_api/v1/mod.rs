@@ -43,7 +43,10 @@ use crate::studio_api::StudioState;
 use crate::studio_api::access::Caller;
 use crate::studio_api::access::sign_in::sign_in_first;
 use crate::studio_api::apart::App;
+use crate::studio_api::ask::Person;
 
+use self::ask::Asker;
+pub(super) use self::ask::{CheckRoom, KeptByBrowser};
 pub(super) use runs::DELETIONS;
 
 pub fn router() -> Router<StudioState> {
@@ -87,7 +90,7 @@ pub fn router() -> Router<StudioState> {
 
 /// What a caller may do here: what its key opens, of what this process has. In `dev` nobody signs
 /// in, and everything it has is open.
-fn can(state: &StudioState, caller: Option<&Caller>) -> Value {
+fn can(state: &StudioState, caller: Option<&Caller>, person: &Person) -> Value {
     let may = |permission| caller.is_none_or(|c| c.may(permission));
     let (operate, edit) = (may(Permission::Operate), may(Permission::Edit));
     let values = may(Permission::SeeValues);
@@ -99,7 +102,7 @@ fn can(state: &StudioState, caller: Option<&Caller>) -> Value {
         "seeValues": values,
         "seeTables": may(Permission::SeeTables) && state.tables.is_some(),
         "edit": edit && state.files.is_some(),
-        "ask": edit && state.assistant.as_ref().is_some_and(|with| with.is_ready()),
+        "ask": edit && state.assistant.as_ref().is_some_and(|with| with.account(person)["set"] == true),
         // The rest of the project: its blocks, settings, panels and what is brought into it.
         "build": edit && here,
         "test": edit && values && state.tests.is_some(),
@@ -111,7 +114,11 @@ fn can(state: &StudioState, caller: Option<&Caller>) -> Value {
 
 /// Which BLOK answers and what a caller may do here, so Studio turns the rest off with a reason
 /// instead of failing at the click. Before a sign-in it says only that there is one.
-async fn about(State(state): State<StudioState>, caller: Option<Extension<Caller>>) -> Json<Value> {
+async fn about(
+    State(state): State<StudioState>,
+    caller: Option<Extension<Caller>>,
+    Asker(person): Asker,
+) -> Json<Value> {
     let caller = caller.map(|Extension(caller)| caller);
     if state.require_auth && caller.is_none() {
         return sign_in_first();
@@ -119,7 +126,7 @@ async fn about(State(state): State<StudioState>, caller: Option<Extension<Caller
     // `blokctl` finds the `dev` of a folder by it.
     let instance = state.files.as_ref().map(|files| files.instance());
     let key = caller.as_ref().and_then(|c| c.key.as_ref());
-    let mut can = can(&state, caller.as_ref());
+    let mut can = can(&state, caller.as_ref(), &person);
     let operate = can["operate"] == true;
     let off = why_nobody_operates(&state).await;
     can["operate"] = json!(operate && off.is_none());

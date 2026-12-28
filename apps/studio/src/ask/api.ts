@@ -1,10 +1,13 @@
 import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
-import { type ApiError, v1 } from "@/api/client";
+import { ApiError, v1 } from "@/api/client";
 import type { Definition } from "@/api/types";
 import type { Problem } from "@/edit/api";
 
 /** The account of the person's own AI model, without its key (docs/guides/studio-api.md, "Asking for a workflow in words"). */
-export type Account = { set: false } | { set: true; provider: Provider; model: string; apiBase: string | null };
+export type Account = ({ set: false } | { set: true; provider: Provider; model: string; apiBase: string | null }) & {
+	/** Of a published app, sealed in this browser; the server keeps none. */
+	keptIn?: "computer" | "browser";
+};
 export type Provider = "anthropic" | "openai";
 
 export interface NewAccount {
@@ -39,4 +42,17 @@ export function useKeepAccount() {
 	});
 }
 
-export const askFor = (body: { file: string; text: string; words: string }, signal: AbortSignal) => v1<Proposal | Needs>("/ask", { method: "POST", body, signal });
+/** A long answer starts before it is known how it ends, so an error may come with status 200. */
+export function askFor(body: { file: string; text: string; words: string }, signal: AbortSignal) {
+	return v1<Proposal | Needs | Failed>("/ask", { method: "POST", body, signal }).then(settled);
+}
+
+interface Failed {
+	error: string;
+	message: string;
+}
+
+export function settled<T extends object>(answer: T | Failed): T {
+	if ("error" in answer) throw new ApiError(200, answer.error, answer.message);
+	return answer;
+}
