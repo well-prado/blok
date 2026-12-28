@@ -9,11 +9,12 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use blok_domain::{BlokError, Principal};
-use blok_engine::testkit::{FaultKit, FaultReport, FaultStage, run_with_faults_on};
+use blok_engine::testkit::{FaultKit, FaultOutcome, FaultReport, FaultStage, run_with_faults_on};
 use blok_engine::{Engine, RunJournal};
 use blok_store_memory::MemoryStore;
 use serde_json::{Value, json};
@@ -58,6 +59,8 @@ pub async fn cmd_test_faults(project_dir: &Path, run: FaultRun<'_>) -> Result<St
         kit = kit.told_by(Arc::new(move |total, outcome| {
             live.tell("fault", json!({ "total": total, "outcome": outcome }));
         }));
+    } else if !as_json {
+        kit = kit.told_by(Arc::new(progress()));
     }
     if let Some(subject) = auth {
         kit = kit.with_auth(Principal {
@@ -84,6 +87,20 @@ pub async fn cmd_test_faults(project_dir: &Path, run: FaultRun<'_>) -> Result<St
         last.close().await;
     }
     told(&report?, as_json)
+}
+
+/// Says on stderr how many faults there are once the first ran, then each minute how many did: the
+/// report comes at the end, and a slow workflow looked stuck until then (BLOK-743).
+fn progress() -> impl Fn(usize, &FaultOutcome) + Send + Sync {
+    let ran = std::sync::Mutex::new((0_usize, Instant::now()));
+    move |total, _| {
+        let mut ran = ran.lock().unwrap_or_else(PoisonError::into_inner);
+        ran.0 += 1;
+        if ran.0 == 1 || ran.1.elapsed() >= Duration::from_mins(1) {
+            eprintln!("blok: {} of {total} faults ran", ran.0);
+            ran.1 = Instant::now();
+        }
+    }
 }
 
 /// A bench of its own for each run, so what one wrote (an id its input gives) is not in the way of
@@ -214,6 +231,12 @@ fn render(report: &FaultReport) -> String {
         for problem in &outcome.problems {
             let _ = writeln!(out, "         {problem}");
         }
+    }
+    for workflow in &report.not_followed {
+        let _ = writeln!(
+            out,
+            "  (it starts {workflow} without waiting for it: test that one with its own --faults)"
+        );
     }
     if report.steps == 0 {
         out.push_str("  (the workflow reached no step with effects: nothing to fault)\n");

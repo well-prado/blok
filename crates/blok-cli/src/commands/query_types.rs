@@ -10,8 +10,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use blok_domain::schema::AdditionalProperties;
-use blok_domain::{BlokError, Branch, Entry, JsonSchema, Step, Workflow};
+use blok_domain::schema::{AdditionalProperties, SchemaType};
+use blok_domain::{BlokError, Branch, Entry, JsonSchema, NodeContract, Problem, Step, Workflow};
 use blok_store_sql::{
     DescribedColumn, DescribedQueries, ScratchDatabase, SqlStore, describe_queries_report,
 };
@@ -144,10 +144,20 @@ pub(crate) fn type_query_steps(
     workflows: &mut [(String, Workflow)],
     described: &BTreeMap<String, Vec<DescribedColumn>>,
 ) -> usize {
+    type_steps(workflows, &|name| {
+        let columns = described.get(name)?;
+        (!columns.is_empty()).then(|| row_schema(columns))
+    })
+}
+
+fn type_steps(
+    workflows: &mut [(String, Workflow)],
+    row_of: &dyn Fn(&str) -> Option<JsonSchema>,
+) -> usize {
     let mut typed = 0;
     for (_, workflow) in workflows.iter_mut() {
         visit_mut(&mut workflow.steps, &mut |step| {
-            if let Some(schema) = step_rows(step, described) {
+            if let Some(schema) = step_rows(step, row_of) {
                 step.output = Some(Box::new(schema));
                 typed += 1;
             }
@@ -156,10 +166,7 @@ pub(crate) fn type_query_steps(
     typed
 }
 
-fn step_rows(
-    step: &Step,
-    described: &BTreeMap<String, Vec<DescribedColumn>>,
-) -> Option<JsonSchema> {
+fn step_rows(step: &Step, row_of: &dyn Fn(&str) -> Option<JsonSchema>) -> Option<JsonSchema> {
     let write = match step.node.as_str() {
         "db/query@1" => false,
         "db/write@1" | "db/touch@1" => true,
@@ -174,15 +181,96 @@ fn step_rows(
         .find(|(key, _)| key.as_str() == "query")
         .and_then(|(_, value)| value.as_str())
         .filter(|name| !name.contains("${"))?;
-    let columns = described.get(name)?;
-    if columns.is_empty() {
-        return None;
-    }
-    let mut props = BTreeMap::from([("rows".to_owned(), JsonSchema::array(row_schema(columns)))]);
+    let mut props = BTreeMap::from([("rows".to_owned(), JsonSchema::array(row_of(name)?))]);
     if write {
         props.insert("rowsAffected".to_owned(), JsonSchema::kind("integer"));
     }
     Some(JsonSchema::object(props, vec!["rows".to_owned()]).closed())
+}
+
+/// Reads of a field inside a `jsonb` column that may be null (BLOK-741). The database types neither
+/// the column nor its fields, so the check itself lets them pass and the run fails on the first
+/// null. `workflows` are as loaded, before their query steps were typed. Only Postgres says which
+/// column is `jsonb`.
+pub(crate) fn null_json_reads(
+    mut workflows: Vec<(String, Workflow)>,
+    contracts: &BTreeMap<String, NodeContract>,
+    queries: &BTreeMap<String, String>,
+    described: &BTreeMap<String, Vec<DescribedColumn>>,
+) -> Vec<Problem> {
+    let texts = statements(queries);
+    let mut some = false;
+    let mut rows = BTreeMap::new();
+    for (name, columns) in described {
+        let text = texts.get(name).map_or("", String::as_str);
+        let mut row = row_schema(columns);
+        for column in columns.iter().filter(|c| may_be_null_json(c, text)) {
+            let any = ["object", "array", "string", "number", "boolean", "null"];
+            let any = SchemaType::Multiple(any.map(str::to_owned).to_vec());
+            let mut schema = JsonSchema::any();
+            schema.schema_type = Some(any);
+            if let Some(props) = row.properties.as_mut() {
+                props.insert(column.name.clone(), schema);
+            }
+            some = true;
+        }
+        rows.insert(name.as_str(), (!columns.is_empty()).then_some(row));
+    }
+    if !some {
+        return Vec::new();
+    }
+    let reads = |workflows: &[(String, Workflow)]| {
+        let mut found = blok_domain::find_problems(workflows, contracts).0;
+        found.retain(|p| p.code == "may-be-null");
+        found
+    };
+    let mut known = workflows.clone();
+    type_query_steps(&mut known, described);
+    let known: BTreeSet<String> = reads(&known).iter().map(ToString::to_string).collect();
+    type_steps(&mut workflows, &|name| rows.get(name)?.clone());
+    let mut found = reads(&workflows);
+    found.retain(|p| !known.contains(&p.to_string()));
+    found
+}
+
+/// Whether `column` of the statement `text` is JSON that may be null. The database says so of a
+/// column of a table; an expression that always answers a value is known by its function.
+fn may_be_null_json(column: &DescribedColumn, text: &str) -> bool {
+    const ALWAYS: [&str; 5] = [
+        "coalesce",
+        "json_build_array",
+        "json_build_object",
+        "jsonb_build_array",
+        "jsonb_build_object",
+    ];
+    if column.kind.is_some() || column.nullable == Some(false) {
+        return false;
+    }
+    column.nullable == Some(true)
+        || function_of(text, &column.name).is_none_or(|name| !ALWAYS.contains(&name.as_str()))
+}
+
+/// The function whose call the column `name` of a statement is: `coalesce` in
+/// `coalesce(x, '{}'::jsonb)::jsonb as name`; empty for a subselect in parentheses.
+fn function_of(text: &str, name: &str) -> Option<String> {
+    let text = text.to_ascii_lowercase().replace('"', "");
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let named = format!(" as {}", name.to_ascii_lowercase());
+    let ends = |at: usize| {
+        !text[at + named.len()..].starts_with(|c: char| c == '_' || c.is_alphanumeric())
+    };
+    let (at, _) = text.match_indices(&named).find(|(at, _)| ends(*at))?;
+    let call = text[..at]
+        .trim_end_matches("::jsonb")
+        .trim_end_matches("::json");
+    let mut open = 0_i32;
+    let start = call.char_indices().rev().find_map(|(at, c)| {
+        open += i32::from(c == ')') - i32::from(c == '(');
+        (open <= 0).then_some(at)
+    })?;
+    let head = call[..start].trim_end();
+    let word = head.rfind(|c: char| c != '_' && !c.is_ascii_alphanumeric());
+    Some(head[word.map_or(0, |at| at + 1)..].to_owned())
 }
 
 fn step_query_name(step: &Step) -> Option<&str> {
@@ -465,4 +553,70 @@ pub(crate) fn query_rows(project_dir: &Path) -> Vec<(String, blok_domain::Shape)
     rows.iter()
         .map(|(name, schema)| (name.clone(), blok_domain::Shape::of(schema)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn json_column(nullable: Option<bool>) -> DescribedColumn {
+        DescribedColumn {
+            name: "slot".to_owned(),
+            kind: None,
+            nullable,
+        }
+    }
+
+    /// A route that answers `slot.from` of the query `quote`, after `before`.
+    fn route(before: &serde_json::Value) -> Vec<(String, Workflow)> {
+        let mut steps =
+            vec![json!({ "name": "q", "node": "db/query@1", "inputs": { "query": "quote" } })];
+        steps.extend(before.as_array().cloned().unwrap_or_default());
+        let workflow = json!({ "name": "quote", "version": "1.0.0", "steps": steps,
+            "trigger": { "http": { "method": "GET", "path": "/quote" } },
+            "result": { "from": "${q.rows.0.slot.from}" } });
+        vec![(
+            "workflows/quote@1".to_owned(),
+            serde_json::from_value(workflow).unwrap(),
+        )]
+    }
+
+    fn reads(before: &serde_json::Value, sql: &str, nullable: Option<bool>) -> Vec<String> {
+        let queries = BTreeMap::from([("quote".to_owned(), sql.to_owned())]);
+        let described = BTreeMap::from([("quote".to_owned(), vec![json_column(nullable)])]);
+        let contracts = crate::project::with_system_contracts(&BTreeMap::new());
+        let found = null_json_reads(route(before), &contracts, &queries, &described);
+        found.iter().map(ToString::to_string).collect()
+    }
+
+    const SUBSELECT: &str =
+        "SELECT (SELECT jsonb_build_object('from', s.a) FROM s WHERE s.id = 1) AS slot";
+
+    #[test]
+    fn a_read_inside_a_jsonb_column_that_may_be_null_is_told() {
+        let found = reads(&json!([]), SUBSELECT, None);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].contains("${q.rows.0.slot}, which may be null"),
+            "{found:?}"
+        );
+        assert_eq!(reads(&json!([]), "SELECT slot FROM t", Some(true)).len(), 1);
+    }
+
+    #[test]
+    fn a_jsonb_column_that_is_there_is_not_told() {
+        assert_eq!(
+            reads(&json!([]), "SELECT slot FROM t", Some(false)),
+            Vec::<String>::new()
+        );
+        for sql in [
+            "SELECT COALESCE(t.slot,\n '{}'::jsonb)::jsonb\n AS \"slot\" FROM t",
+            "SELECT 1 AS slots, jsonb_build_object('from', (t.a)) AS slot FROM t",
+        ] {
+            assert_eq!(reads(&json!([]), sql, None), Vec::<String>::new(), "{sql}");
+        }
+        let proven = json!([{ "fail": "not_found", "status": 404, "message": "None.",
+            "if": "${q.rows.0.slot} == null" }]);
+        assert_eq!(reads(&proven, SUBSELECT, None), Vec::<String>::new());
+    }
 }

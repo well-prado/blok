@@ -82,6 +82,10 @@ What BLOK is matters here:
   (no `connect`) and has no `output` of its own: `rows` items are a closed object of the columns;
   a column is typed only when proved never null (a nullable type would refuse the typed inputs
   those values fill today), else any value. Only the check sees it: runs are not validated against it.
+- With `--db`, a read of a field inside a `jsonb` column that may be null is a warning (BLOK-741): the
+  column has no type, so the read passes and the run fails on the first null. Prove it is there, or
+  type the column in the step's `output`. A column that is a `coalesce(..)` or a `jsonb_build_object(..)`
+  is never null.
 - `.blok/queries.d.ts`: `QueryRows` / `QueryRow<"name">`, nullable columns `T | null`, for
   `ctx.sql<QueryRow<"orders/get">>(text, params)`.
 - Checked on HybridPay's gateway (357 workflows, Postgres migrations, `--db`): passes, 303 query

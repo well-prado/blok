@@ -115,7 +115,7 @@ async fn add_ejects_the_nodes_pins_them_and_says_what_to_bind() {
     write_catalog(&catalog, "0.2.0", HANDLER);
     let from = catalog.to_str().unwrap();
     let app = fresh_dir("add-app");
-    run(&app, &["init", "--runtimes", "runtime.wasi"])
+    run(&app, &["init", "--runtimes", "runtime.python3"])
         .await
         .unwrap();
 
@@ -176,6 +176,34 @@ async fn add_ejects_the_nodes_pins_them_and_says_what_to_bind() {
         again.code, "block_file_exists",
         "an add never overwrites the app's files"
     );
+}
+
+/// BLOK-738: an app on Node.js gets no Bun for a connector that runs without it, and its files keep
+/// the order they were written in.
+#[tokio::test]
+async fn add_to_an_app_on_node_changes_nothing_but_what_it_adds() {
+    let catalog = fresh_dir("add-node");
+    write_catalog(&catalog, "0.2.0", HANDLER);
+    let from = catalog.to_str().unwrap();
+    let app = fresh_dir("add-node-app");
+    run(&app, &["init", "--runtimes", "runtime.nodejs"])
+        .await
+        .unwrap();
+    let project = "{\n  \"version\": \"0.1.0\",\n  \"runtimes\": { \"enabled\": { \"runtime.nodejs\": {} } },\n  \"name\": \"shop\"\n}\n";
+    std::fs::write(app.join("blok.json"), project).unwrap();
+    let package = "{\n  \"type\": \"module\",\n  \"name\": \"shop\",\n  \"dependencies\": {\n    \"zod\": \"4.0.0\"\n  }\n}\n";
+    std::fs::write(app.join("package.json"), package).unwrap();
+
+    let out = run(&app, &["add", "connector", "pinger", "--from", from])
+        .await
+        .unwrap();
+    assert!(!out.contains("Enabled runtime.bun"), "{out}");
+    let read = |name: &str| std::fs::read_to_string(app.join(name)).unwrap();
+    assert_eq!(read("blok.json"), project);
+    let written = read("package.json");
+    let (before, _) = package.split_once("    \"zod\": \"4.0.0\"").unwrap();
+    assert!(written.starts_with(before), "{written}");
+    assert!(written.contains("\"left-pad\": \"1.3.0\""), "{written}");
 }
 
 #[tokio::test]

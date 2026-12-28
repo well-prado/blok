@@ -58,6 +58,10 @@ const HOST_ERRORS: [&str; 10] = [
     "ai_price_missing",
 ];
 
+/// What the host fails a step with when a connection its node needs is not there: caught by name
+/// like the ones above, and only on a step that has one (BLOK-739).
+const MISSING_CONNECTION: &str = "missing_connection";
+
 /// Summary shape of a node or sub-workflow consulted by the static checker.
 #[derive(Debug, Clone, Default)]
 pub struct NodeShape {
@@ -72,6 +76,9 @@ pub struct NodeShape {
     pub writes: Option<JsonSchema>,
     /// A sub-workflow with an `undo` of its own.
     pub undoes: bool,
+    /// A step of it can fail with [`MISSING_CONNECTION`]: a node with a connection, or a workflow
+    /// that runs one.
+    pub connects: bool,
 }
 
 impl From<&NodeContract> for NodeShape {
@@ -85,6 +92,7 @@ impl From<&NodeContract> for NodeShape {
             connections: contract.connections.clone(),
             writes: contract.writes.clone(),
             undoes: false,
+            connects: !contract.connections.is_empty(),
         }
     }
 }
@@ -105,6 +113,8 @@ pub struct ShapeParts {
     pub streams: bool,
     /// A step of it, or of a workflow it runs, has an `undo`.
     pub undoes: bool,
+    /// A step of it, or of a workflow it runs, has a connection that may be missing.
+    pub connects: bool,
 }
 
 impl From<ShapeParts> for WorkflowShape {
@@ -418,17 +428,24 @@ fn check_in_order(
                     connections: BTreeMap::new(),
                     writes: shape.streams.then(JsonSchema::any),
                     undoes: shape.undoes,
+                    connects: shape.connects,
                 }),
                 None => node(target),
             });
             let result = checker.finish();
             let found = result.problems.iter().cloned();
             problems.extend(found.map(|problem| problem.of_workflow(id)));
+            let units = referenced_units(&wf.steps);
             let undoes = has_undo(&wf.steps)
-                || referenced_units(&wf.steps)
+                || units
                     .iter()
                     .any(|unit| done.get(unit).is_some_and(|shape| shape.undoes));
-            done.insert(id.clone(), shape_of(result, undoes, wf.input.as_deref()));
+            let connects = units.iter().any(|unit| match done.get(unit) {
+                Some(shape) => shape.connects,
+                None => node(unit).is_some_and(|found| found.connects),
+            });
+            let input = wf.input.as_deref();
+            done.insert(id.clone(), shape_of(result, undoes, connects, input));
         }
         remaining = waiting;
     }
@@ -502,7 +519,12 @@ fn has_undo(entries: &[Entry]) -> bool {
 }
 
 /// `declared`: the workflow's own `input`, which what runs it is held to.
-fn shape_of(result: CheckResult, undoes: bool, declared: Option<&JsonSchema>) -> WorkflowShape {
+fn shape_of(
+    result: CheckResult,
+    undoes: bool,
+    connects: bool,
+    declared: Option<&JsonSchema>,
+) -> WorkflowShape {
     let read = result
         .request
         .properties
@@ -520,6 +542,7 @@ fn shape_of(result: CheckResult, undoes: bool, declared: Option<&JsonSchema>) ->
         errors: result.errors,
         streams: result.streams,
         undoes,
+        connects,
     })
 }
 
@@ -1637,7 +1660,8 @@ impl<'a> WorkflowChecker<'a> {
         }
         for code in catch.codes.iter().flatten() {
             let mut host = HOST_ERRORS.iter().chain(&crate::ACCOUNT_CODES);
-            if !found.errors.contains(code) && !host.any(|known| known == code) {
+            let away = found.connects && code == MISSING_CONNECTION;
+            if !away && !found.errors.contains(code) && !host.any(|known| known == code) {
                 let line = format!(
                     "{at}: its \"catch\" names \"{code}\", which it never fails with. It fails with: {}.",
                     found.errors.join(", ")

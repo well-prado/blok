@@ -615,10 +615,34 @@ impl BlokProjectConfig {
         })
     }
 
+    /// Writes `blok.json`. What did not change keeps its place and its bytes (BLOK-738).
     pub fn save(&self, project_dir: &Path) -> Result<(), BlokError> {
-        let content = serde_json::to_string_pretty(self)
-            .map_err(|e| BlokError::unexpected(e.to_string(), "cli.project"))?;
-        crate::inside::write(project_dir, "blok.json", &format!("{content}\n")).map(drop)
+        let kept = std::fs::read_to_string(project_dir.join("blok.json"))
+            .ok()
+            .and_then(|old| self.written_into(&old));
+        let content = match kept {
+            Some(text) => text,
+            None => serde_json::to_string_pretty(self)
+                .map(|text| format!("{text}\n"))
+                .map_err(|e| BlokError::unexpected(e.to_string(), "cli.project"))?,
+        };
+        crate::inside::write(project_dir, "blok.json", &content).map(drop)
+    }
+
+    /// `old`, a `blok.json`, with only what differs in `self` changed; `None` when it can't be told.
+    fn written_into(&self, old: &str) -> Option<String> {
+        let before = serde_json::from_str::<Self>(old).ok()?;
+        let (before, after) = (
+            serde_json::to_value(before).ok()?,
+            serde_json::to_value(self).ok()?,
+        );
+        let mut doc = serde_json::from_str(old).ok()?;
+        crate::json_merge::carry(&mut doc, &before, &after);
+        let read = serde_json::from_value::<Self>(doc.clone()).ok()?;
+        if serde_json::to_value(read).ok()? != after {
+            return None;
+        }
+        crate::json_merge::merge(old, &doc.to_string()).ok()
     }
 }
 
@@ -1767,6 +1791,47 @@ mod tests {
         assert_eq!(page["app"], "Mine");
         assert_eq!(page["year"], "2026");
         assert!(share("api").is_empty());
+    }
+
+    #[test]
+    fn a_change_to_blok_json_leaves_the_rest_as_it_is_written() {
+        let dir = std::env::temp_dir().join(format!("blok-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let written = r#"{
+  "version": "1.0.0",
+  "name": "shop",
+  "x-ours": { "b": 1, "a": 2 },
+  "redact": [ "taxId", "iban" ],
+  "runtimes": {
+    "enabled": {
+      "runtime.nodejs": {}
+    }
+  }
+}
+"#;
+        std::fs::write(dir.join("blok.json"), written).unwrap();
+        let read = || std::fs::read_to_string(dir.join("blok.json")).unwrap();
+        let mut project = BlokProjectConfig::load(&dir).unwrap();
+        project.save(&dir).unwrap();
+        assert_eq!(read(), written, "nothing changed");
+
+        project.runtimes.enabled.insert(
+            "runtime.bun".to_owned(),
+            blok_domain::EnabledRuntimeConfig::default(),
+        );
+        project.save(&dir).unwrap();
+        let lines = |text: &str| text.lines().map(str::to_owned).collect::<Vec<_>>();
+        let (old, new) = (lines(written), lines(&read()));
+        let kept = |line: &&String| !new.contains(line);
+        let gone: Vec<_> = old.iter().filter(kept).collect();
+        assert!(gone.len() <= 1, "{}", read());
+        let again = BlokProjectConfig::load(&dir).unwrap();
+        assert_eq!(again.runtimes.enabled.len(), 2, "{}", read());
+
+        project.runtimes.enabled.remove("runtime.bun");
+        project.save(&dir).unwrap();
+        assert_eq!(read(), written, "taken back");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

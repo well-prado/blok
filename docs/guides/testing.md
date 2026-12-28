@@ -295,6 +295,9 @@ blokctl test --faults workflows/payouts/create@1 --auth ana \
   --input '{"headers": {"Idempotency-Key": "k9"}, "body": {"cents": 1000}}'
 ```
 
+A run it starts with `run/start@1` and waits for meets the same faults. One it does not wait for (`"wait": false`) is work of its own, so
+give that workflow its own `--faults`; the report names it.
+
 It uses the connections, the setup and the fake service of the workflow's test file. All the runs share one database, so the
 workflow must take the same input more than once: a unique id made by a step, as here, and not one that comes in the body.
 

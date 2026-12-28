@@ -11,6 +11,32 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.48] — 2026-12-28
+
+What building a delivery app on BLOK 3 found: commands that keep your files as you wrote them, and a check and a log that tell the truth sooner.
+
+### Added
+
+- **`blokctl check --db` warns about a read inside a `jsonb` column that may be null (BLOK-741)**: `${quote.rows.0.slot.from}` failed the run with `workflow_ref` the first
+  time `slot` was null, and nothing said so before. Prove it is there with an `if` or a `fail`, or type the column in the step's `output`.
+
+### Changed
+
+- **An app that waits for its database at boot says where the time went (BLOK-737)**: `blok: the database answered after 12.1 s (its name was found after 11.9 s)`, and a wait
+  that ends with no answer says so too, where it ended in silence.
+- **A step's `catch` takes `missing_connection` (BLOK-739)** when its node has a connection, or it runs a workflow whose nodes have one: a route may ask
+  whether a feature is set up and answer. Before, `blokctl check` refused the code unless the node declared it.
+- **`blokctl add connector` turns Bun on only for a connector that needs it (BLOK-738)**: an app on Node.js stays on it, as with `blokctl node add`.
+
+### Fixed
+
+- **A command that changes `blok.json`, or adds packages to `package.json`, leaves the rest as you wrote it (BLOK-738)**: the order of the keys, the spaces and what
+  BLOK does not know. Before, the whole file was written again.
+- **A server of routes no longer warns that "the workers were not told of new work" when it is only stopping or starting (BLOK-740)**: the log says it after a
+  minute without getting through, and at once when the workers refuse the notice.
+- **`blokctl test --faults` ends on a workflow that starts another without waiting for it (BLOK-743)**: that run has a fault test of its own, and following it, with every
+  fault in every round it takes, made hours of it. The report names it, and the command now says how many faults there are and how many ran.
+
 ## [3.0.0-beta.47] — 2026-12-28
 
 Studio edits projects of GitLab, Bitbucket and GitHub Enterprise, asks an AI for a workflow in a published app, and a check that finds more before a run does.

@@ -101,7 +101,8 @@ async fn a_saga_keeps_its_promises_under_every_fault() {
     assert_eq!(stopped, 3, "{statuses:?}");
 }
 
-/// BLOK-488: the runs a workflow starts and waits for run too, are faulted with it, and end.
+/// BLOK-488: the runs a workflow starts and waits for run too, are faulted with it, and end. One it
+/// does not wait for has a fault test of its own (BLOK-743).
 #[tokio::test]
 async fn a_workflow_that_starts_another_is_proven_with_it() {
     let journal: Arc<dyn RunJournal> = Arc::new(MemoryStore::new());
@@ -154,9 +155,81 @@ async fn a_workflow_that_starts_another_is_proven_with_it() {
             .unwrap();
         assert_eq!(report.clean_status, clean, "{report:#?}");
         // The start, the child's two steps and, once the child ended, the note.
-        let steps = if child_waits { 3 } else { 4 };
+        let steps = match (wait, child_waits) {
+            (false, _) => 2,
+            (true, true) => 3,
+            (true, false) => 4,
+        };
         assert_eq!(report.steps, steps, "{report:#?}");
+        let not_followed: &[&str] = if wait { &[] } else { &["workflows/child@1"] };
+        assert_eq!(report.not_followed, not_followed);
         assert!(report.ok(), "{report:#?}");
+    }
+}
+
+/// Says which run it is in.
+struct Me(NodeContract);
+
+#[async_trait]
+impl NodeHandler for Me {
+    fn contract(&self) -> &NodeContract {
+        &self.0
+    }
+    async fn run(&self, _input: Value, ctx: &NodeContext) -> Result<Value, BlokError> {
+        Ok(json!({ "id": ctx.run_id }))
+    }
+}
+
+/// BLOK-743: a run started and not waited for that never ends takes no plan and none of the
+/// resumes, and one that sends what the run under test waits for still runs.
+#[tokio::test]
+async fn a_run_nobody_waits_for_neither_holds_the_test_nor_is_forgotten() {
+    let me = json!({ "name": "me", "node": "saga/me@1" });
+    let start = json!({ "name": "start", "node": "run/start@1", "inputs": {
+        "workflow": "workflows/child@1", "wait": false, "input": { "parent": "${me.id}" } } });
+    let told = json!({ "name": "told", "wait": { "event": "told", "timeout": "1h" } });
+    let rounds = (0..250).map(|n| json!({ "name": format!("round{n}"), "wait": { "for": "1m" } }));
+    let tells = json!([{ "name": "tell", "node": "run/signal@1", "inputs": {
+        "run": "${request.body.parent}", "name": "told" } }]);
+    for (name, steps, child) in [
+        ("rounds", json!([me, start]), rounds.collect()),
+        ("tells", json!([me, start, told]), tells),
+    ] {
+        let journal: Arc<dyn RunJournal> = Arc::new(MemoryStore::new());
+        let kit = FaultKit::new(Arc::clone(&journal), 1_000);
+        let id = JsonSchema::object(
+            BTreeMap::from([("id".to_owned(), JsonSchema::kind("string"))]),
+            vec!["id".to_owned()],
+        );
+        let input = JsonSchema::object(BTreeMap::new(), vec![]);
+        let workflow = |steps: Value| {
+            serde_json::from_value(json!({ "name": "Starts", "result": {}, "steps": steps }))
+                .unwrap()
+        };
+        let engine = EngineBuilder::new()
+            .node(Arc::new(Me(NodeContract::new("saga/me@1", input, id))))
+            .workflow("workflows/parent@1", workflow(steps))
+            .workflow("workflows/child@1", workflow(child))
+            .outer_layer(kit.outer())
+            .layer(kit.ledger())
+            .clock(kit.clock())
+            .journal(Arc::clone(&journal))
+            .build()
+            .unwrap()
+            .0;
+        let report = run_with_faults(
+            &kit,
+            &Arc::new(engine),
+            "workflows/parent@1",
+            &json!({}),
+            name,
+        )
+        .await
+        .unwrap();
+        assert_eq!((report.steps, report.outcomes.len()), (1, 6), "{report:#?}");
+        assert_eq!(report.clean_status, "completed", "{report:#?}");
+        assert!(report.ok(), "{report:#?}");
+        assert_eq!(report.not_followed, ["workflows/child@1"]);
     }
 }
 

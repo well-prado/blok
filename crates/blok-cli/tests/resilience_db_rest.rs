@@ -259,18 +259,15 @@ async fn workers_apart_from_the_routes_rest_and_hear_of_new_work() {
         drop(routes);
     }
 
-    // BLOK-693: a server cut off from the workers shortly before it ends leaves no mark.
+    // BLOK-693, BLOK-740: a server cut off from the workers shortly before it ends leaves no mark
+    // and says nothing. A notice goes at most 10 s after the last one.
     let routes = Replica::start_routes(&dir, &pg.url, PORTS[4], &to_workers).await;
     queue("three", &routes.base).await;
     charged_at(&db, "three", "first", 10).await;
     workers.kill9();
     queue("cut-off", &routes.base).await;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !routes.log().contains("were not told") {
-        assert!(Instant::now() < deadline, "no warning:\n{}", routes.log());
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert!(!routes.log().contains("were not told"), "{}", routes.log());
     drop(routes);
     let marks = "SELECT COUNT(*) AS n FROM blok_kv WHERE kv_key = 'blok:serves-without-workers'";
     assert_eq!(db.count(marks, vec![]).await, 0);
@@ -282,7 +279,12 @@ async fn workers_apart_from_the_routes_rest_and_hear_of_new_work() {
         assert!(Instant::now() < deadline, "no mark:\n{}", routes.log());
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    assert!(routes.log().contains("were not told"), "{}", routes.log());
+    // Away for good, the log says it.
+    let deadline = Instant::now() + Duration::from_secs(90);
+    while !routes.log().contains("were not told") {
+        assert!(Instant::now() < deadline, "no warning:\n{}", routes.log());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }
 
 /// BLOK-682: a server of the routes and one of the workers stay up, and their database still sleeps.

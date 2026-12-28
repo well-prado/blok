@@ -99,11 +99,13 @@ impl Teller {
                 rest().next_use().await;
                 let since = Instant::now();
                 let mut warned = told == Some(false);
-                while let Err(why) = self.tell().await {
-                    if !std::mem::replace(&mut warned, true) {
+                while let Err(missed) = self.tell().await {
+                    if !warned && missed.worth_saying(since.elapsed()) {
+                        warned = true;
                         eprintln!(
-                            "[blok] warn: the workers at {} were not told of new work: {why}; trying again every {} s",
+                            "[blok] warn: the workers at {} were not told of new work: {}; trying again every {} s",
                             self.url,
+                            missed.why,
                             TRY_AGAIN.as_secs()
                         );
                     }
@@ -120,14 +122,39 @@ impl Teller {
         })
     }
 
-    async fn tell(&self) -> Result<(), String> {
+    async fn tell(&self) -> Result<(), Missed> {
         let sent = self.client.post(&self.url).bearer_auth(&self.token.0);
-        let answer = sent.send().await.map_err(|e| e.to_string())?;
-        match answer.status() {
-            status if status.is_success() => Ok(()),
-            StatusCode::CONFLICT => Err("that process runs no workers".to_owned()),
-            status => Err(format!("HTTP {status}")),
+        let answer = sent.send().await.map_err(|e| Missed {
+            why: e.to_string(),
+            refused: false,
+        })?;
+        let status = answer.status();
+        if status.is_success() {
+            return Ok(());
         }
+        Err(Missed {
+            why: match status {
+                StatusCode::CONFLICT => "that process runs no workers".to_owned(),
+                status => format!("HTTP {status}"),
+            },
+            refused: status.is_client_error(),
+        })
+    }
+}
+
+/// A notice that did not get through.
+#[derive(Debug)]
+struct Missed {
+    why: String,
+    /// The other side answered no (a wrong token, no workers there), so trying again changes nothing.
+    refused: bool,
+}
+
+impl Missed {
+    /// Whether the log says it, once notices have failed for `failing`. One that finds the workers
+    /// away for a moment, or this server already cut off as it ends, is no news (BLOK-740).
+    fn worth_saying(&self, failing: Duration) -> bool {
+        self.refused || failing >= LOST_AFTER
     }
 }
 
@@ -224,11 +251,24 @@ mod tests {
     async fn only_workers_take_a_notice_and_only_with_the_token() {
         let runs = blok_engine::wakeups().runs();
         let url = workers("t", true).await;
-        assert!(teller(url.clone(), "other").tell().await.is_err());
+        let wrong = teller(url.clone(), "other").tell().await.unwrap_err();
+        assert!(wrong.refused, "{wrong:?}");
         assert!(!runs.has_changed().unwrap());
         teller(url, "t").tell().await.unwrap();
         assert!(runs.has_changed().unwrap());
         let refused = teller(workers("t", false).await, "t").tell().await;
-        assert!(refused.unwrap_err().contains("no workers"));
+        let refused = refused.unwrap_err();
+        assert!(refused.why.contains("no workers") && refused.refused);
+    }
+
+    #[tokio::test]
+    async fn workers_away_for_a_moment_are_no_news_and_a_refusal_is() {
+        let away = teller("http://127.0.0.1:1".to_owned(), "t").tell().await;
+        let away = away.unwrap_err();
+        assert!(!away.worth_saying(Duration::ZERO), "{away:?}");
+        assert!(!away.worth_saying(Duration::from_secs(30)), "as it ends");
+        assert!(away.worth_saying(LOST_AFTER), "it goes on");
+        let refused = teller(workers("t", true).await, "other").tell().await;
+        assert!(refused.unwrap_err().worth_saying(Duration::ZERO));
     }
 }
