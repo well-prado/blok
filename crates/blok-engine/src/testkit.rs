@@ -3,14 +3,16 @@
 //! lease lost before a step, a step failing for good, somebody stopping the run just before a
 //! step, an undo delivered twice — resuming each run
 //! the way a claim would, and checks that every run ends once, that no step with effects ran twice
-//! and that no undo failed. The runs it starts with `run/start@1` are driven and faulted with it.
+//! and that no undo failed. The runs it starts with `run/start@1` and waits for are driven and
+//! faulted with it. One it does not wait for is work of its own, with its own fault test: it only
+//! runs when the run under test waits, as it may send what that waits for (BLOK-743).
 //!
 //! The kit's two layers go on the engine under test: [`FaultKit::outer`] with
 //! [`crate::EngineBuilder::outer_layer`] (it acts around the journal) and [`FaultKit::ledger`]
 //! with [`crate::EngineBuilder::layer`] (it sees only the handler calls that really happen). The
 //! engine's clock must be [`FaultKit::clock`], so a crashed run's lease can be let run out.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -107,6 +109,9 @@ pub struct FaultReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clean_error: Option<String>,
     pub outcomes: Vec<FaultOutcome>,
+    /// The workflows it started and did not wait for, which no fault met: each has its own test.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_followed: Vec<String>,
 }
 
 /// The node that starts a run of its own (CLOUD-33).
@@ -144,6 +149,8 @@ struct KitState {
     undos_reached: Vec<StepId>,
     /// The runs `run/start@1` started, a run before the ones it started itself.
     children: Vec<String>,
+    /// The ones of `children` nobody waits for, with their workflow.
+    loose: BTreeMap<String, String>,
     /// The last step with effects of a clean run.
     last: usize,
     /// The step the plan is about, once reached.
@@ -154,6 +161,16 @@ struct KitState {
     /// Handler calls of steps with effects, each with whether what it wrote was committed when it
     /// only wrote the database: a call that was rolled back did nothing.
     ledger: Vec<(StepId, Option<Arc<AtomicBool>>)>,
+}
+
+impl KitState {
+    /// Whether the run is one nobody waits for, or one that such a run started.
+    fn is_loose(&self, run_id: &str) -> bool {
+        self.loose.keys().any(|loose| {
+            let rest = run_id.strip_prefix(loose.as_str());
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+        })
+    }
 }
 
 /// A step: the run it is in, and its key there.
@@ -264,23 +281,18 @@ impl FaultKit {
         runs
     }
 
-    /// Somebody asks to stop the run under test, and with it the ones it started; once it has
-    /// ended, `current`, a run it started and did not wait for. One the journal does not hold (a
-    /// simple route) has nothing to stop.
-    async fn stop_run(&self, current: &str) {
-        let root = self.state().root.clone();
-        let run = self.journal().get_run(&root).await.ok().flatten();
-        let ended = run.is_some_and(|run| run.status == RunStatus::Completed);
-        let run_id = if ended { current.to_owned() } else { root };
+    /// Somebody asks to stop the run under test, and with it the ones it started. One the journal
+    /// does not hold (a simple route) has nothing to stop.
+    async fn stop_run(&self) {
         let cancel = RunCancel {
             reason: "the fault kit stopped it".to_owned(),
             by: Some("testkit".to_owned()),
             at_ms: self.clock.now_ms(),
             undo: true,
         };
-        let target = SignalTarget::Run(run_id);
+        let target = SignalTarget::Run(self.state().root.clone());
         let asked = self.journal().cancel_run(&target, &cancel, false).await;
-        self.state().stopped = asked.is_ok() && !ended;
+        self.state().stopped = asked.is_ok();
     }
 
     /// Another worker claims the run: its generation moves on, so the holder's writes fail.
@@ -331,6 +343,9 @@ impl FaultLayer {
         let undo = in_undo(&call.options);
         let mut state = self.kit.state();
         let step = step_id(&call.options);
+        if state.is_loose(&step.0) {
+            return Act::Pass;
+        }
         let plan = state.plan;
         let count = if undo {
             place(&mut state.undos_reached, step)
@@ -406,7 +421,7 @@ impl StepLayer for FaultLayer {
                 next.run(req).await
             }
             Act::Cancel => {
-                self.kit.stop_run(&run_id).await;
+                self.kit.stop_run().await;
                 next.run(req).await
             }
             Act::Fail => Err(StepFailure {
@@ -435,6 +450,10 @@ impl StepLayer for LedgerLayer {
             let child = format!("{}:{}", step.0, step.1);
             let mut state = self.kit.state();
             if !state.children.contains(&child) {
+                if req.input.get("wait") == Some(&json!(false)) {
+                    let workflow = req.input["workflow"].as_str().unwrap_or_default();
+                    state.loose.insert(child.clone(), workflow.to_owned());
+                }
                 state.children.push(child);
             }
         }
@@ -531,6 +550,7 @@ pub async fn run_with_faults_on(
     };
     let (base_status, base_output) =
         base.map_or((None, None), |run| (Some(run.status), run.output));
+    let not_followed = not_followed(kit);
     let mut report = FaultReport {
         workflow: workflow.to_owned(),
         steps: kit.state().reached.len(),
@@ -540,6 +560,7 @@ pub async fn run_with_faults_on(
             .to_owned(),
         clean_error,
         outcomes: Vec::new(),
+        not_followed,
     };
     if !report.clean_ok() {
         return Ok(report);
@@ -569,6 +590,11 @@ pub async fn run_with_faults_on(
         report.outcomes.push(outcome);
     }
     Ok(report)
+}
+
+fn not_followed(kit: &FaultKit) -> Vec<String> {
+    let workflows: BTreeSet<String> = kit.state().loose.values().cloned().collect();
+    workflows.into_iter().collect()
 }
 
 fn plans(steps: usize, undos: usize) -> Vec<FaultPlan> {
@@ -626,11 +652,18 @@ async fn drive(
 }
 
 /// The next run a claim would take, of the run under test and the ones it started: a child before
-/// the parent that waits for it.
+/// the parent that waits for it. One nobody waits for has its turn only while the run under test
+/// waits.
 async fn next_due(kit: &FaultKit) -> Result<Option<RunRecord>, BlokError> {
     // The children that have not ended, by id.
     let mut open: Vec<String> = Vec::new();
+    let root = kit.state().root.clone();
+    let root = kit.journal().get_run(&root).await?;
+    let root_waits = root.is_some_and(|run| run.status == RunStatus::Waiting);
     for run_id in kit.runs().into_iter().rev() {
+        if !root_waits && kit.state().is_loose(&run_id) {
+            continue;
+        }
         let Some(run) = kit.journal().get_run(&run_id).await? else {
             continue;
         };
@@ -723,7 +756,8 @@ async fn check(
         if let Some(failed) = events.iter().find(|e| e.kind == RunEventKind::UndoFailed) {
             problems.push(format!("undo \"{}\" failed", failed.step_key));
         }
-        let started = kit.journal().get_run(&id).await?.filter(|_| id != run_id);
+        let followed = id != run_id && !kit.state().is_loose(&id);
+        let started = kit.journal().get_run(&id).await?.filter(|_| followed);
         if let Some(run) = started.filter(|run| is_open(run.status)) {
             problems.push(format!(
                 "the run it started, {id}, did not end: {}",

@@ -34,6 +34,8 @@ What building a delivery app on BLOK 3 found: commands that keep your files as y
   BLOK does not know. Before, the whole file was written again.
 - **A server of routes no longer warns that "the workers were not told of new work" when it is only stopping or starting (BLOK-740)**: the log says it after a
   minute without getting through, and at once when the workers refuse the notice.
+- **`blokctl test --faults` ends on a workflow that starts another without waiting for it (BLOK-743)**: that run has a fault test of its own, and following it, with every
+  fault in every round it takes, made hours of it. The report names it, and the command now says how many faults there are and how many ran.
 
 ## [3.0.0-beta.47] — 2026-12-28
 
