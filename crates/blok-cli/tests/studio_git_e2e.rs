@@ -1,10 +1,14 @@
 //! A deployed app's Studio writes the project's repository (BLOK-458): the real `blokctl studio
-//! serve` against a GitHub whose commits, joins and refusals are Git's own.
+//! serve` against a GitHub, a GitLab, a Bitbucket and a Bitbucket Data Center (CLOUD-627) whose
+//! commits, joins and refusals are Git's own.
 #![cfg(target_os = "linux")]
-#![allow(clippy::unwrap_used, clippy::panic)]
+// A scenario is one story, told in order.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::cognitive_complexity)]
 
 #[path = "support/github.rs"]
 mod github;
+#[path = "support/git_servers.rs"]
+mod servers;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -14,6 +18,7 @@ use blok_store_sql::SqlStore;
 use github::{GitHub, TOKEN};
 use reqwest::{Client, Method};
 use serde_json::{Value, json};
+use servers::Kind;
 
 const BIN: &str = env!("CARGO_BIN_EXE_blokctl");
 const BRANCH: &str = "blok-studio/main";
@@ -27,6 +32,43 @@ fn workflow(name: &str, says: &str) -> String {
         "trigger": { "http": http }, "steps": [{ "name": "word", "node": "data/map@1", "inputs": { "says": says } }],
         "result": { "ok": true } });
     format!("{}\n", serde_json::to_string_pretty(&workflow).unwrap())
+}
+
+/// Studio does the same on every server.
+macro_rules! on_every_server {
+    ($($scenario:ident)*) => { $(
+        mod $scenario {
+            use super::Kind;
+            #[tokio::test(flavor = "multi_thread")]
+            async fn on_github() {
+                super::$scenario(Kind::GitHub).await;
+            }
+            #[tokio::test(flavor = "multi_thread")]
+            async fn on_gitlab() {
+                super::$scenario(Kind::GitLab).await;
+            }
+            #[tokio::test(flavor = "multi_thread")]
+            async fn on_bitbucket() {
+                super::$scenario(Kind::Bitbucket).await;
+            }
+            #[tokio::test(flavor = "multi_thread")]
+            async fn on_bitbucket_server() {
+                super::$scenario(Kind::BitbucketServer).await;
+            }
+        }
+    )* };
+}
+
+on_every_server! {
+    a_save_is_a_commit_and_publishing_deploys_it
+    two_people_never_erase_each_other
+    a_protected_branch_takes_a_pull_request_only
+    a_commit_holds_only_workflows_and_their_drawing
+    what_was_deployed_since_is_joined_and_a_discard_goes_back_to_it
+    new_workflows_are_checked_together_and_an_old_version_comes_back
+    without_a_repository_or_its_token_nothing_is_edited_and_it_says_why
+    a_query_goes_in_the_commit_of_its_workflow
+    a_file_that_is_too_large_is_left_as_it_is
 }
 
 struct Process(Child);
@@ -62,7 +104,7 @@ fn in_repository(file: &str) -> String {
 
 impl Shop {
     /// With `more` in `"studio": { "git" }`.
-    async fn new(more: Value) -> Self {
+    async fn new(on: Kind, more: Value) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let project = json!({ "name": "shop", "version": "1.0.0", "runtimes": {} });
         let (pay, sent) = (workflow("pay", "paid"), workflow("ship", "shipped"));
@@ -73,9 +115,14 @@ impl Shop {
             ("README.md", "The shop.\n".to_owned()),
         ];
         let files: Vec<(&str, &str)> = files.iter().map(|(f, t)| (*f, t.as_str())).collect();
-        let github = GitHub::with(&files).await;
-        let mut git =
-            json!({ "repository": "ana/shop", "folder": "services/shop", "api": github.base });
+        let github = match on {
+            Kind::GitHub => GitHub::with(&files).await,
+            _ => GitHub::behind(&files, |repository| servers::router(repository, on)).await,
+        };
+        let mut git = json!({ "server": on.name(), "repository": on.repository(),
+            "folder": "services/shop" });
+        let at = if on == Kind::GitHub { "api" } else { "url" };
+        git[at] = json!(github.base);
         for (key, value) in more.as_object().into_iter().flatten() {
             git[key] = value.clone();
         }
@@ -218,9 +265,8 @@ fn names(waiting: &Value) -> Vec<&str> {
     files.iter().map(|f| f["file"].as_str().unwrap()).collect()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_save_is_a_commit_and_publishing_deploys_it() {
-    let shop = Shop::new(json!({ "publish": "merge" })).await;
+async fn a_save_is_a_commit_and_publishing_deploys_it(on: Kind) {
+    let shop = Shop::new(on, json!({ "publish": "merge" })).await;
     let studio = shop.studio("Ana").await;
     let about = studio.get("").await;
     let can = &about["can"];
@@ -273,9 +319,8 @@ async fn a_save_is_a_commit_and_publishing_deploys_it() {
     assert_eq!(names(&studio.get("/publish").await), Vec::<&str>::new());
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn two_people_never_erase_each_other() {
-    let shop = Shop::new(json!({})).await;
+async fn two_people_never_erase_each_other(on: Kind) {
+    let shop = Shop::new(on, json!({})).await;
     let (ana, bia) = (shop.studio("Ana").await, shop.studio("Bia").await);
     let seen = ana.get(&format!("/files/{PAY}")).await["hash"].clone();
     let also = bia.get(&format!("/files/{SHIP}")).await["hash"].clone();
@@ -321,9 +366,8 @@ async fn two_people_never_erase_each_other() {
     assert!(shop.branch(PAY).unwrap().contains("pushed over"));
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_protected_branch_takes_a_pull_request_only() {
-    let shop = Shop::new(json!({ "publish": "merge" })).await;
+async fn a_protected_branch_takes_a_pull_request_only(on: Kind) {
+    let shop = Shop::new(on, json!({ "publish": "merge" })).await;
     shop.github.rules.lock().unwrap().protected = true;
     let studio = shop.studio("Ana").await;
     let main = shop.github.tip("main");
@@ -339,11 +383,10 @@ async fn a_protected_branch_takes_a_pull_request_only() {
         (409, &json!("branch_protected")),
         "{why}"
     );
-    assert_eq!(
-        shop.github.asked("POST merges"),
-        0,
-        "GitHub is not even asked"
-    );
+    let pushes = shop.github.asked("POST git git-receive-pack");
+    let sent = shop.github.asked("POST merges") + pushes;
+    let saved = usize::from(on != Kind::GitHub);
+    assert_eq!(sent, saved, "the server is not even asked");
     assert_eq!(shop.github.tip("main"), main);
 
     let ask = json!({ "how": "pull_request", "message": "Say one\n\nIt was wrong." });
@@ -368,9 +411,8 @@ async fn a_protected_branch_takes_a_pull_request_only() {
     assert_eq!(names(&studio.get("/publish").await), [PAY]);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_commit_holds_only_workflows_and_their_drawing() {
-    let shop = Shop::new(json!({})).await;
+async fn a_commit_holds_only_workflows_and_their_drawing(on: Kind) {
+    let shop = Shop::new(on, json!({})).await;
     let studio = shop.studio("Ana <ana@example.com>").await;
     let draft = json!({ "text": workflow("later", "draft") });
     let later = "workflows/v1/later/later.json";
@@ -426,9 +468,8 @@ async fn a_commit_holds_only_workflows_and_their_drawing() {
     assert!(!log.contains(TOKEN));
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn what_was_deployed_since_is_joined_and_a_discard_goes_back_to_it() {
-    let shop = Shop::new(json!({})).await;
+async fn what_was_deployed_since_is_joined_and_a_discard_goes_back_to_it(on: Kind) {
+    let shop = Shop::new(on, json!({})).await;
     let studio = shop.studio("Ana").await;
     studio.save(PAY, &workflow("pay", "one")).await;
     let sent = workflow("ship", "by hand");
@@ -481,9 +522,8 @@ async fn what_was_deployed_since_is_joined_and_a_discard_goes_back_to_it() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn new_workflows_are_checked_together_and_an_old_version_comes_back() {
-    let shop = Shop::new(json!({ "publish": "merge" })).await;
+async fn new_workflows_are_checked_together_and_an_old_version_comes_back(on: Kind) {
+    let shop = Shop::new(on, json!({ "publish": "merge" })).await;
     // The app that runs records the release that is live.
     let app = shop.start(&["serve"]).await;
     let studio = shop.studio("Ana").await;
@@ -544,9 +584,8 @@ async fn new_workflows_are_checked_together_and_an_old_version_comes_back() {
     assert!(live.contains("paid") && !live.contains("wrong"), "{live}");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn without_a_repository_or_its_token_nothing_is_edited_and_it_says_why() {
-    let shop = Shop::new(Value::Null).await;
+async fn without_a_repository_or_its_token_nothing_is_edited_and_it_says_why(on: Kind) {
+    let shop = Shop::new(on, Value::Null).await;
     let studio = shop.studio("Ana").await;
     let can = studio.get("").await["can"].clone();
     assert_eq!([&can["edit"], &can["publish"]], [false, false]);
@@ -562,7 +601,7 @@ async fn without_a_repository_or_its_token_nothing_is_edited_and_it_says_why() {
         );
     }
 
-    let shop = Shop::new(json!({})).await;
+    let shop = Shop::new(on, json!({})).await;
     shop.connect("github_pat_ended");
     let studio = shop.studio("Ana").await;
     let (status, why) = studio.save(PAY, &workflow("pay", "one")).await;
@@ -578,9 +617,8 @@ async fn without_a_repository_or_its_token_nothing_is_edited_and_it_says_why() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_query_goes_in_the_commit_of_its_workflow() {
-    let shop = Shop::new(json!({})).await;
+async fn a_query_goes_in_the_commit_of_its_workflow(on: Kind) {
+    let shop = Shop::new(on, json!({})).await;
     let studio = shop.studio("Ana").await;
     let file = "workflows/v1/orders/orders.json";
     let text = json!({ "name": "orders", "description": "Lists the orders.",
@@ -628,7 +666,13 @@ async fn a_query_goes_in_the_commit_of_its_workflow() {
 /// repository has, also where the app that runs does not have it yet.
 #[tokio::test(flavor = "multi_thread")]
 async fn who_edits_through_git_asks_in_words() {
-    let shop = Shop::new(json!({})).await;
+    for on in [Kind::GitHub, Kind::GitLab] {
+        asks_in_words(on).await;
+    }
+}
+
+async fn asks_in_words(on: Kind) {
+    let shop = Shop::new(on, json!({})).await;
     let studio = shop.studio("Ana").await;
     let sql = "SELECT 'sql_value' AS id WHERE 1 = :shop\n";
     let mut body = json!({ "text": workflow("pay", "paid"),
@@ -692,9 +736,8 @@ async fn who_edits_through_git_asks_in_words() {
 }
 
 /// BLOK-612: a file Studio does not read is not lost by who does not know of it.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_file_that_is_too_large_is_left_as_it_is() {
-    let shop = Shop::new(json!({})).await;
+async fn a_file_that_is_too_large_is_left_as_it_is(on: Kind) {
+    let shop = Shop::new(on, json!({})).await;
     let dense = format!("{{\"steps\":[{}{{}}]}}", "{\"a\":0},".repeat(170_000));
     let large = "workflows/v1/large/large.json";
     let at = in_repository(large);

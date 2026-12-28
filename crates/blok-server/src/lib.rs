@@ -50,4 +50,4 @@ pub use realtime::{
 };
 pub use telemetry::{JsonLogger, LineSink, OtlpSpanSink, build_otlp_payload, observe_request};
 pub use trace_context::TraceContext;
-pub use trust::with_extra_roots;
+pub use trust::{with_authority, with_extra_roots};

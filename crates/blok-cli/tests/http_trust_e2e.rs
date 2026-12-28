@@ -106,3 +106,18 @@ async fn a_companys_own_authority_is_trusted_once_named() {
         "{said}"
     );
 }
+
+/// CLOUD-627: one connection's authority is trusted by that connection alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_authority_in_hand_is_trusted_by_the_client_it_is_given_to() {
+    let (pem, port) = private_service().await;
+    let url = format!("https://localhost:{port}/");
+    let new = || reqwest::Client::builder().no_proxy();
+    let bare = new().build().unwrap();
+    assert!(bare.get(&url).send().await.is_err());
+    let trusting = blok_server::with_authority(new(), &pem).unwrap();
+    let trusting = trusting.build().unwrap();
+    assert_eq!(trusting.get(&url).send().await.unwrap().status(), 200);
+    assert!(bare.get(&url).send().await.is_err());
+    assert!(blok_server::with_authority(new(), "not a certificate").is_none());
+}

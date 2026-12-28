@@ -82,7 +82,33 @@ async function ask<T>(base: string, path: string, { method = "GET", query = {}, 
 	return data as T;
 }
 
-export const v1 = <T>(path: string, options: Ask = {}) => ask<T>(V1, path, options);
+/** A token refused so soon after a new one came is refused for good. */
+const RENEWS_AFTER = 30_000;
+let renew: (() => Promise<void>) | null = null;
+let renewing: Promise<void> = Promise.resolve();
+let renewedAt = Number.NEGATIVE_INFINITY;
+
+/** What brings a newer token of the project's repository, where a panel gives it. */
+export const renewsWith = (how: typeof renew) => {
+	renew = how;
+};
+
+export async function v1<T>(path: string, options: Ask = {}): Promise<T> {
+	try {
+		return await ask<T>(V1, path, options);
+	} catch (error) {
+		// The panel's token may have been changed for another since the page got it: once more with the new
+		// one. The server refused the old one, so nothing was written.
+		if (!renew || !(error instanceof ApiError && error.code === "git_not_connected")) throw error;
+		if (Date.now() - renewedAt >= RENEWS_AFTER) {
+			renewedAt = Date.now();
+			renewing = renew();
+		}
+		// Whoever failed beside it waits for the same one.
+		await renewing.catch(() => Promise.reject(error));
+		return ask<T>(V1, path, options);
+	}
+}
 export const app = <T>(path: string, options: Ask = {}) => ask<T>(APP, path, options);
 
 export const liveUrl = (query: Query) => `${V1}/live${search(query)}`;

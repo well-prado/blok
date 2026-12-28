@@ -1,5 +1,5 @@
 //! The disk the copies of the repositories share, in a Studio of many projects (BLOK-640). A copy is
-//! what GitHub has: to make room, the one used longest ago goes, and it is fetched again when somebody
+//! what its repository has: to make room, the one used longest ago goes, and it is fetched again when somebody
 //! works in its project. Nobody's session ends.
 
 use std::fs::File;

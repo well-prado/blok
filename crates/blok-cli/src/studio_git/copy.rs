@@ -16,8 +16,8 @@ use crate::commands::studio_files::{DRAFTS, Files, LAYOUT};
 use crate::project::cli_io;
 
 /// A file larger than this is no workflow or handler.
-const FILE_MOST: u64 = 2 * 1024 * 1024;
-const ALL_MOST: u64 = 64 * 1024 * 1024;
+pub(super) const FILE_MOST: u64 = 2 * 1024 * 1024;
+pub(super) const ALL_MOST: u64 = 64 * 1024 * 1024;
 /// Of what a commit may hold, which one change may read whole. The text of 1,000 workflows is under
 /// 7 MB.
 const OURS_MOST: u64 = 16 * 1024 * 1024;
@@ -46,7 +46,7 @@ fn is_query(file: &str) -> bool {
 }
 
 /// What is read beside them: code that names a workflow stops its move.
-fn is_read(file: &str) -> bool {
+pub(super) fn is_read(file: &str) -> bool {
     is_ours(file) || file.starts_with("nodes/")
 }
 
@@ -152,7 +152,7 @@ impl Copy {
         let dir = Folder::new();
         let dir = dir.map_err(|e| cli_io("make a folder for the repository", &e))?;
         let broken = |e: zip::result::ZipError| {
-            let why = format!("The files GitHub sent do not open: {e}.");
+            let why = format!("The repository's files do not open: {e}.");
             refuse("git_away", ErrorCategory::Dependency, why)
         };
         let mut zip = zip::ZipArchive::new(zip).map_err(broken)?;

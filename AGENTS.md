@@ -172,5 +172,6 @@ under `dev`; the change reaches production through Git, never from the screen
 (docs/guides/studio-workflows.md). `blokctl
 studio serve` edits a published app's workflows in its repository
 (`crates/blok-cli/src/studio_git`): blok.json `"studio": { "git": {
+"server"?: "github" | "gitlab" | "bitbucket" | "bitbucket_server", "url"?,
 "repository": "owner/name", "branch"?, "folder"?, "publish"? } }` with a token in
 the connection `studio-git`, or what a panel gives with its ticket.

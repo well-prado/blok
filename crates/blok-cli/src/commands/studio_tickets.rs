@@ -221,6 +221,7 @@ impl Projects {
             Arc::clone(&token),
             kept,
             Arc::clone(&self.disk),
+            self.trying,
         )?);
         let files = Arc::new(GitFiles::new(Arc::clone(&git)));
         let model = OwnModel::published(

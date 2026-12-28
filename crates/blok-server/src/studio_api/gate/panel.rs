@@ -79,7 +79,19 @@ pub struct GrantedGit {
     pub publish: Option<String>,
     #[serde(default)]
     pub api: Option<String>,
-    /// Of this repository alone, and short: each ticket brings a new one.
+    /// `github` when absent, `gitlab`, `bitbucket` or `bitbucket_server` (CLOUD-627).
+    #[serde(default)]
+    pub server: Option<String>,
+    /// The address of a server of one's own.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Bitbucket: the email of the account the token is of, for an API token.
+    #[serde(default)]
+    pub user: Option<String>,
+    /// The authority (PEM) of a server whose certificate no public one signed.
+    #[serde(default)]
+    pub ca: Option<String>,
+    /// The narrowest there is, and short where the server has such: each ticket brings one.
     pub token: String,
 }
 
@@ -94,13 +106,17 @@ impl std::fmt::Debug for GrantedGit {
 
 impl GrantedGit {
     /// What makes it another project to open; the token does not.
-    pub(super) fn parts(&self) -> [&str; 5] {
+    pub(super) fn parts(&self) -> [&str; 9] {
         [
             &self.repository,
             &self.branch,
             self.folder.as_deref().unwrap_or_default(),
             self.publish.as_deref().unwrap_or_default(),
             self.api.as_deref().unwrap_or_default(),
+            self.server.as_deref().unwrap_or_default(),
+            self.url.as_deref().unwrap_or_default(),
+            self.user.as_deref().unwrap_or_default(),
+            self.ca.as_deref().unwrap_or_default(),
         ]
     }
 }
@@ -173,6 +189,10 @@ struct Traded {
     #[serde(default)]
     logs: Option<TradedLogs>,
     git: Option<GrantedGit>,
+    /// The same for a server that is not github.com (CLOUD-627), under a name of its own: a Studio
+    /// that only knows GitHub would send the token there.
+    #[serde(default)]
+    git_server: Option<GrantedGit>,
     ends_at: String,
 }
 
@@ -317,13 +337,14 @@ fn granted(body: &[u8], project: &str) -> Option<Grant> {
     if traded.project.id != project {
         return None;
     }
+    let git = traded.git.or(traded.git_server);
     let mut can: Vec<Permission> = traded
         .can
         .iter()
         .filter_map(|name| Permission::parse(name))
         // A workflow changes through Git: with no repository there is nothing to edit, whatever
         // the panel says.
-        .filter(|one| *one != Permission::Edit || traded.git.is_some())
+        .filter(|one| *one != Permission::Edit || git.is_some())
         .collect();
     can.sort_unstable();
     can.dedup();
@@ -345,7 +366,7 @@ fn granted(body: &[u8], project: &str) -> Option<Grant> {
             named.collect()
         }),
         logs: traded.logs.map(|logs| logs.pass),
-        git: traded.git,
+        git,
         ends_at_ms: parse_rfc3339_ms(&traded.ends_at).ok()?,
     })
 }
@@ -434,7 +455,16 @@ mod tests {
         let git = json!({ "repository": "ana/shop", "branch": "main", "token": "a-token" });
         let with = trade(|body| body["git"] = git.clone()).unwrap();
         assert!(with.can.contains(&Permission::Edit));
-        for grant in [grant, with] {
+        // Of a server that a Studio from before it was known would not know (CLOUD-627).
+        let mut there = git.clone();
+        there["server"] = json!("gitlab");
+        there["url"] = json!("https://git.example.com");
+        let elsewhere = trade(|body| body["git_server"] = there.clone()).unwrap();
+        assert!(elsewhere.can.contains(&Permission::Edit));
+        let given = elsewhere.git.as_ref().unwrap();
+        assert_eq!(given.server.as_deref(), Some("gitlab"));
+        assert_ne!(given.parts(), with.git.as_ref().unwrap().parts());
+        for grant in [grant, with, elsewhere] {
             let shown = format!("{grant:?}");
             let secret = ["the-address", "a-key", "a-token"];
             assert!(!secret.iter().any(|word| shown.contains(word)), "{shown}");

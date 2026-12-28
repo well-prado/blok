@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 
 pub const TOKEN: &str = "github_pat_only_for_this_test";
 
-type Said = (u16, Value);
-type Asked = std::collections::BTreeMap<String, String>;
+pub type Said = (u16, Value);
+pub type Asked = std::collections::BTreeMap<String, String>;
 
 #[derive(Default)]
 pub struct Rules {
@@ -33,7 +33,7 @@ pub struct Rules {
 
 #[derive(Clone)]
 pub struct GitHub {
-    dir: PathBuf,
+    pub dir: PathBuf,
     pub base: String,
     pub rules: Arc<Mutex<Rules>>,
 }
@@ -70,6 +70,17 @@ fn run(dir: &Path, args: &[&str], input: &str, index: Option<&Path>) -> Result<V
 impl GitHub {
     /// A repository `ana/shop` whose `main` holds `files`.
     pub async fn with(files: &[(&str, &str)]) -> Self {
+        let own = |github: Self| {
+            let routes = axum::routing::any(answer);
+            Router::new()
+                .route("/repos/ana/shop/*path", routes)
+                .with_state(github)
+        };
+        Self::behind(files, own).await
+    }
+
+    /// The same repository, answered for by the routes that `router` makes.
+    pub async fn behind(files: &[(&str, &str)], router: impl Fn(Self) -> Router) -> Self {
         let dir = tempfile::tempdir().unwrap().keep();
         run(&dir, &["init", "-q", "--bare", "-b", "main"], "", None).unwrap();
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -79,14 +90,12 @@ impl GitHub {
             rules: Arc::default(),
         };
         github.edit("main", files);
-        let router = Router::new()
-            .route("/repos/ana/shop/*path", axum::routing::any(answer))
-            .with_state(github.clone());
+        let router = router(github.clone());
         tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
         github
     }
 
-    fn git(&self, args: &[&str]) -> Result<String, String> {
+    pub fn git(&self, args: &[&str]) -> Result<String, String> {
         let said = run(&self.dir, args, "", None)?;
         Ok(String::from_utf8_lossy(&said).trim_end().to_owned())
     }
@@ -301,8 +310,8 @@ impl GitHub {
         (201, json!({ "sha": sha }))
     }
 
-    /// Makes a branch, or moves it forward and never elsewhere.
-    fn move_ref(&self, branch: &str, new: &str, made: bool) -> Said {
+    /// Somebody else's commit, when the test has one waiting.
+    pub fn somebody_first(&self, branch: &str) {
         let first = self.rules.lock().unwrap().first.pop_front();
         if let Some((file, text)) = first {
             if self.tip(branch).is_none() {
@@ -312,6 +321,40 @@ impl GitHub {
             }
             self.edit(branch, &[(&file, &text)]);
         }
+    }
+
+    pub fn note(&self, asked: String) {
+        self.rules.lock().unwrap().asked.push(asked);
+    }
+
+    pub fn new_pull(&self, title: &Value, from: &str, into: &str) -> Value {
+        let mut rules = self.rules.lock().unwrap();
+        let number = rules.pulls.len() + 1;
+        let pull = json!({ "number": number, "title": title, "state": "open", "merged_at": null,
+            "head": { "ref": from }, "base": into });
+        rules.pulls.push(pull.clone());
+        pull
+    }
+
+    pub fn pull_of(&self, number: usize) -> Value {
+        self.rules.lock().unwrap().pulls[number - 1].clone()
+    }
+
+    pub fn close(&self, number: usize) -> Value {
+        let mut rules = self.rules.lock().unwrap();
+        rules.pulls[number - 1]["state"] = json!("closed");
+        rules.pulls[number - 1].clone()
+    }
+
+    pub fn joins(&self, pull: &Value) -> bool {
+        let head = pull["head"]["ref"].as_str().unwrap();
+        self.git(&["merge-tree", "--write-tree", "main", head])
+            .is_ok()
+    }
+
+    /// Makes a branch, or moves it forward and never elsewhere.
+    fn move_ref(&self, branch: &str, new: &str, made: bool) -> Said {
+        self.somebody_first(branch);
         let old = self.tip(branch);
         match &old {
             Some(_) if made => return (422, json!({ "message": "Reference already exists" })),
@@ -338,14 +381,11 @@ impl GitHub {
                 (200, rules.pulls.iter().rev().filter(of).cloned().collect())
             }
             ("POST", None) => {
-                let number = rules.pulls.len() + 1;
-                let mut pull = body.clone();
-                pull["number"] = json!(number);
-                pull["state"] = json!("open");
-                pull["merged_at"] = Value::Null;
+                drop(rules);
+                let of = |key: &str| body[key].as_str().unwrap();
+                let mut pull = self.new_pull(&body["title"], of("head"), of("base"));
+                let number = pull["number"].clone();
                 pull["html_url"] = json!(format!("https://github.com/ana/shop/pull/{number}"));
-                pull["head"] = json!({ "ref": body["head"] });
-                rules.pulls.push(pull.clone());
                 (201, pull)
             }
             ("PATCH", Some(number)) => {

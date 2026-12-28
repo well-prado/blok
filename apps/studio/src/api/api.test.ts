@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { run, step } from "@/test/order";
-import { idPath, search, takeKey, v1 } from "./client";
+import { idPath, renewsWith, search, takeKey, v1 } from "./client";
 import { withNews } from "./live";
 
 afterEach(() => {
@@ -42,6 +42,30 @@ describe("a request", () => {
 	it("writes only the filters in use", () => {
 		expect(search({ a: "", b: undefined, c: 0, tag: ["x:1", "y:2"] })).toBe("?c=0&tag=x%3A1&tag=y%3A2");
 		expect(idPath("workflows/a b/c@1")).toBe("workflows/a%20b/c%401");
+	});
+});
+
+describe("a token the repository's server refused", () => {
+	const refused = () => new Response('{"error":"git_not_connected","message":"Refused"}', { status: 422 });
+	it("is asked for once more, by all who failed together, and the request goes again", async () => {
+		vi.useFakeTimers();
+		let old = true;
+		const renew = vi.fn(async () => void (old = false));
+		const ask = vi.fn(async () => (old ? refused() : new Response('{"ok":true}')));
+		vi.stubGlobal("fetch", ask);
+		await expect(v1("/publish")).rejects.toMatchObject({ code: "git_not_connected" });
+		expect(ask).toHaveBeenCalledTimes(1);
+		renewsWith(renew);
+		await expect(Promise.all([v1("/publish"), v1("/files/a")])).resolves.toEqual([{ ok: true }, { ok: true }]);
+		expect(renew).toHaveBeenCalledTimes(1);
+		// Refused with the newest one too: said, and not asked for again and again.
+		vi.advanceTimersByTime(31_000);
+		renew.mockImplementation(async () => {});
+		old = true;
+		for (const _ of [1, 2, 3]) await expect(v1("/publish")).rejects.toMatchObject({ code: "git_not_connected" });
+		expect(renew).toHaveBeenCalledTimes(2);
+		renewsWith(null);
+		vi.useRealTimers();
 	});
 });
 

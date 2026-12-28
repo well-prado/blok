@@ -138,13 +138,15 @@ fn manifest_checks() -> Value {
 
 fn studio_git() -> Value {
     closed(
-        "Where blokctl studio serve writes the workflows somebody edits (docs/guides/studio.md): never in the app, but on the branch blok-studio/<branch> of the project's repository on GitHub, published from there. Without it that Studio only shows them.",
+        "Where blokctl studio serve writes the workflows somebody edits (docs/guides/studio.md): never in the app, but on the branch blok-studio/<branch> of the project's repository, published from there. Without it that Studio only shows them.",
         json!({
-            "repository": { "type": "string", "pattern": "^[^/\\s]+/[^/\\s]+$", "description": "owner/name on GitHub." },
+            "repository": { "type": "string", "pattern": "^[^/\\s]+(/[^/\\s]+)+$", "description": "owner/name; on GitLab every group it is in too (shop/web/site); on Bitbucket Data Center KEY/name." },
+            "server": { "enum": ["github", "gitlab", "bitbucket", "bitbucket_server"], "description": "Where the repository is: github when absent, gitlab, bitbucket (bitbucket.org) or bitbucket_server (Bitbucket Data Center)." },
+            "url": string("The address of a GitLab or a Bitbucket Data Center of your own: https://git.example.com. For gitlab.com and bitbucket.org leave it out."),
             "branch": string("The branch that is deployed: main when absent."),
             "folder": string("The project's folder in the repository (services/api); its top when absent."),
             "publish": { "enum": ["pull_request", "merge"], "description": "pull_request: only by a pull request. merge: joined at once, unless the person asks for a pull request. Absent: a pull request, unless the person asks to join it at once. A protected branch always takes a pull request." },
-            "connection": string("The connection whose token writes there, with the repository's contents and pull requests: studio-git when absent."),
+            "connection": string("The connection whose token writes there, with the repository's contents and pull requests (and, on Bitbucket with an account's API token, its email in user): studio-git when absent."),
             "api": string("GitHub Enterprise's API: https://git.example.com/api/v3.")
         }),
         &["repository"],
