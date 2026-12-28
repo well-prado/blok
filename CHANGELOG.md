@@ -11,6 +11,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- A folder that `blokctl edge` serves by itself (`static`) finds a file whose address arrives encoded, like `/%5Bid%5D-x.js`, as `serve` does with `public/`
+  since beta.47 (BLOK-727). An encoded `..`, `/`, `\` or zero byte names no file.
+- On Windows and macOS a hidden file of `public/` is not served under another name the system gives it either (BLOK-730).
+
 ## [3.0.0-beta.47] — 2026-12-28
 
 Studio edits projects of GitLab, Bitbucket and GitHub Enterprise, asks an AI for a workflow in a published app, and a check that finds more before a run does.

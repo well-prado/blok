@@ -358,3 +358,46 @@ async fn a_link_out_of_the_folder_is_not_served() -> TestResult {
     assert_eq!(status, StatusCode::NOT_FOUND);
     Ok(())
 }
+
+/// BLOK-727: a CDN encodes the brackets of `[id]-x.js`; what an encoding hides names no file.
+#[tokio::test]
+async fn an_encoded_address_gets_its_file_and_nothing_else() -> TestResult {
+    let edge = edge("encoded").await?;
+    std::fs::create_dir_all(edge.dir.join("a"))?;
+    let outside = format!("{}-secret.txt", edge.dir.display());
+    std::fs::write(&outside, "secret")?;
+    for name in ["[id]-x.js", "two words.js", "a/b.js", ".env"] {
+        std::fs::write(edge.dir.join(name), name)?;
+    }
+    let mut wrong = Vec::new();
+    for path in [
+        "/[id]-x.js",
+        "/%5Bid%5D-x.js",
+        "/two%20words.js",
+        "/a/%62.js",
+    ] {
+        let status = edge.send("GET", "files.test", path, &[]).await?.status();
+        if status != StatusCode::OK {
+            wrong.push((path.to_owned(), status));
+        }
+    }
+    let name = outside.rsplit('/').next().unwrap_or_default();
+    for path in [
+        "/%2eenv".to_owned(),
+        "/a%2Fb.js".to_owned(),
+        "/a%5Cb.js".to_owned(),
+        "/a/b.js%00".to_owned(),
+        "/%ff".to_owned(),
+        "/%255Bid%255D-x.js".to_owned(),
+        format!("/%2e%2e/{name}"),
+        format!("/..%2F{name}"),
+    ] {
+        let status = edge.send("GET", "files.test", &path, &[]).await?.status();
+        if status == StatusCode::OK {
+            wrong.push((path, status));
+        }
+    }
+    std::fs::remove_file(&outside)?;
+    assert!(wrong.is_empty(), "{wrong:?}");
+    Ok(())
+}

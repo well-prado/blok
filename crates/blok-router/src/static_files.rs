@@ -20,6 +20,7 @@ use http::header::{
 use http::{Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Empty, Full, StreamBody};
 use hyper::body::Frame;
+use percent_encoding::percent_decode_str;
 use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
 
@@ -45,16 +46,17 @@ pub(crate) async fn answer<B>(root: &Path, req: &Request<B>) -> Option<Response<
         .flatten()
 }
 
-/// The request path as a relative path: no `..`, no hidden segment but `.well-known`, nothing
-/// percent-encoded that could hide either.
+/// The request path as a relative path, its `%XX` read once (BLOK-727): no `..`, no hidden segment
+/// but `.well-known`, and no encoded `/`, `\\` or zero byte, written plainly or not.
 fn safe_relative(path: &str) -> Option<PathBuf> {
     let mut rel = PathBuf::new();
     for segment in path.split('/').filter(|s| !s.is_empty()) {
-        let hidden = segment.starts_with('.') && segment != ".well-known";
-        if hidden || segment.contains('\\') || segment.contains('%') {
+        let name = percent_decode_str(segment).decode_utf8().ok()?;
+        let hidden = name.starts_with('.') && name != ".well-known";
+        if hidden || name.contains(['/', '\\', '\0']) {
             return None;
         }
-        rel.push(segment);
+        rel.push(name.as_ref());
     }
     Some(rel)
 }

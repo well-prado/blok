@@ -25,6 +25,7 @@ hyper-util = { version = "0.1.22", features = ["client-legacy", "server-auto", "
 # neither instant-acme's default aws-lc-rs nor its platform verifier enter the build.
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "http2", "ring", "tls12"] }
 instant-acme = { version = "0.8.6", default-features = false, features = ["ring"] }
+percent-encoding = "2.3"
 # CSRs and the TLS-ALPN-01 certificate (acmeIdentifier extension), on ring like the rest.
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 # TLS termination (P1-3): the ring provider, as reqwest already builds rustls in this workspace.
