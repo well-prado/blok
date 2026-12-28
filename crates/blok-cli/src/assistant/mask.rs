@@ -100,27 +100,43 @@ impl Mask {
         format!("{OPEN}{at}»")
     }
 
-    /// Puts the values back; `Err` names a mark that was never given.
-    pub(super) fn restore(&self, value: &mut Value) -> Result<(), String> {
+    /// Puts the values back; `Err` is why it could not. A mark is short and its text may be long, so
+    /// together they add `most` bytes.
+    pub(super) fn restore(&self, value: &mut Value, most: usize) -> Result<(), String> {
+        let mut room = most;
+        self.put_back(value, &mut room)
+    }
+
+    fn put_back(&self, value: &mut Value, room: &mut usize) -> Result<(), String> {
         match value {
             Value::String(text) if text.contains(OPEN) => {
-                *text = self.whole(text)?;
+                *text = self.whole(text, room)?;
                 Ok(())
             }
-            Value::Array(items) => items.iter_mut().try_for_each(|one| self.restore(one)),
-            Value::Object(fields) => fields.values_mut().try_for_each(|one| self.restore(one)),
+            Value::Array(items) => items
+                .iter_mut()
+                .try_for_each(|one| self.put_back(one, room)),
+            Value::Object(fields) => {
+                let mut fields = fields.values_mut();
+                fields.try_for_each(|one| self.put_back(one, room))
+            }
             _ => Ok(()),
         }
     }
 
-    fn whole(&self, text: &str) -> Result<String, String> {
+    fn whole(&self, text: &str, room: &mut usize) -> Result<String, String> {
         let mut parts = text.split(OPEN);
         let mut out = parts.next().unwrap_or_default().to_owned();
         for part in parts {
             let (number, rest) = part.split_once('»').unwrap_or((part, ""));
             let kept = number.parse::<usize>().ok();
-            let kept = kept.and_then(|at| self.kept.get(at));
-            out.push_str(kept.ok_or_else(|| format!("{OPEN}{number}»"))?);
+            let kept = kept.and_then(|at| self.kept.get(at)).ok_or_else(|| {
+                let number: String = number.chars().take(20).collect();
+                format!("There is no {OPEN}{number}». Write the text itself.")
+            })?;
+            let left = room.checked_sub(kept.len());
+            *room = left.ok_or("The marks repeat too much text. Use each one less.")?;
+            out.push_str(kept);
             out.push_str(rest);
         }
         Ok(out)
@@ -192,7 +208,7 @@ mod tests {
             assert!(text.contains(name), "{name} is gone: {text}");
         }
         let mut back = shown;
-        mask.restore(&mut back).unwrap();
+        mask.restore(&mut back, 1_000).unwrap();
         assert_eq!(back, workflow);
     }
 
@@ -200,7 +216,11 @@ mod tests {
     fn a_mark_that_was_not_given_is_told_and_messages_are_hidden() {
         let (_, mask) = Mask::over(&json!({ "result": "a \"b\" secret" }), &|_| false);
         let mut made = json!({ "x": "«kept:7»" });
-        assert_eq!(mask.restore(&mut made).unwrap_err(), "«kept:7»");
+        let why = mask.restore(&mut made, 1_000).unwrap_err();
+        assert!(why.contains("«kept:7»"), "{why}");
+        let mut many = json!(vec!["«kept:0»"; 100]);
+        let why = mask.restore(&mut many, 1_000).unwrap_err();
+        assert!(why.contains("too much"), "{why}");
         let hidden = mask.hide(r#"value "a \"b\" secret" is not one"#);
         assert_eq!(hidden, "value \"«kept:0»\" is not one");
     }

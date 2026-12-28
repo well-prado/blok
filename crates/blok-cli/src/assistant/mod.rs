@@ -45,10 +45,18 @@ fn refused(code: &str, why: impl Into<String>) -> BlokError {
     BlokError::new(code, why.into(), NODE, ErrorCategory::Validation)
 }
 
-/// Asks at once in the Studio of published apps, each with its conversation in memory.
+/// Asks at once in the Studio of published apps. Each takes about 12 MB at most (its conversation,
+/// the request made of it, the workflow twice and a proposal), and together they fit in the quarter
+/// of the memory that the Studio of many projects leaves alone.
 const AT_ONCE: usize = 8;
-/// The most a workflow may take there once read: past it no model answers it whole either.
-const READ_MOST: usize = 8 << 20;
+/// Of them, those of one project, so that no project keeps the others waiting.
+const OF_A_PROJECT: usize = 3;
+/// The most a workflow may take once read: past it no model writes it whole either.
+const READ_MOST: usize = 2 << 20;
+/// The tools of one answer that are run.
+const MOST_CALLS: usize = 32;
+/// Of the check's problems that are told, in bytes.
+const MOST_SAID: usize = 16 << 10;
 
 /// What the prompt says of finding nodes, and of one the project lacks.
 const FINDS: [&str; 2] = [
@@ -66,7 +74,7 @@ const LACKS: &str = "The project does not have it, and nothing can be brought in
 /// The people who are asking now: each asks one thing at a time, so a second window does not spend
 /// twice.
 #[derive(Default)]
-struct Turns(Mutex<BTreeSet<String>>);
+struct Turns(Mutex<BTreeMap<String, String>>);
 
 struct Turn<'a> {
     of: &'a Turns,
@@ -74,18 +82,22 @@ struct Turn<'a> {
 }
 
 impl Turns {
-    fn take(&self, who: String, most: usize) -> Result<Turn<'_>, BlokError> {
+    /// The turn of `who`, who asks in `project`, when there are limits to share with others.
+    fn take(&self, who: String, project: Option<&str>) -> Result<Turn<'_>, BlokError> {
         let wait = |code, why| BlokError::new(code, why, NODE, ErrorCategory::Conflict);
         let mut asking = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if asking.contains(&who) {
+        if asking.contains_key(&who) {
             let why = "Another window is asking. Wait for its answer.";
             return Err(wait("already_asking", why));
         }
-        if asking.len() >= most {
-            let why = "Many people are asking now. Try again in a minute.";
-            return Err(wait("studio_busy", why));
+        if let Some(project) = project {
+            let here = asking.values().filter(|of| *of == project).count();
+            if asking.len() >= AT_ONCE || here >= OF_A_PROJECT {
+                let why = "Many people are asking now. Try again in a minute.";
+                return Err(wait("studio_busy", why));
+            }
         }
-        asking.insert(who.clone());
+        asking.insert(who.clone(), project.unwrap_or_default().to_owned());
         Ok(Turn { of: self, who })
     }
 }
@@ -155,6 +167,7 @@ enum Place {
     },
     Published {
         served: Arc<Served>,
+        project: String,
         files: Arc<dyn ProjectFiles>,
     },
 }
@@ -174,9 +187,17 @@ impl OwnModel {
         }))
     }
 
-    /// For a published app, whose repository's queries are in `files`.
-    pub(crate) fn published(served: Arc<Served>, files: Arc<dyn ProjectFiles>) -> Self {
-        Self(Place::Published { served, files })
+    /// For the published app `project`, whose repository's queries are in `files`.
+    pub(crate) fn published(
+        served: Arc<Served>,
+        project: &str,
+        files: Arc<dyn ProjectFiles>,
+    ) -> Self {
+        Self(Place::Published {
+            served,
+            project: project.to_owned(),
+            files,
+        })
     }
 
     /// `account` as the page gets it: it says where the key is, or will be.
@@ -199,8 +220,10 @@ impl OwnModel {
     fn turn(&self, person: &Person) -> Result<Turn<'_>, BlokError> {
         let who = person.id.clone().unwrap_or_default();
         match &self.0 {
-            Place::Here { turns, .. } => turns.take(who, usize::MAX),
-            Place::Published { served, .. } => served.turns.take(who, AT_ONCE),
+            Place::Here { turns, .. } => turns.take(who, None),
+            Place::Published {
+                served, project, ..
+            } => served.turns.take(who, Some(project)),
         }
     }
 
@@ -308,7 +331,7 @@ impl Assistant for OwnModel {
             let why = format!("Say what you want in up to {LONGEST_WORDS} characters.");
             return Err(refused("invalid_words", why));
         }
-        if matches!(self.0, Place::Published { .. }) && once_read(&ask.text) > READ_MOST {
+        if once_read(&ask.text) > READ_MOST {
             let why = "This workflow is too large to ask about. Edit it in your editor.";
             return Err(refused("ai_too_long", why));
         }
@@ -412,21 +435,28 @@ impl<'a> Desk<'a> {
     async fn converse(&self, chat: &mut Chat<'_>) -> Result<Value, BlokError> {
         let mut last: Option<Value> = None;
         let mut said = String::new();
+        let mut had = BTreeSet::new();
         for _ in 0..MOST_TURNS {
             let turn = chat.next().await?;
             said = turn.said;
             if turn.calls.is_empty() {
                 break;
             }
+            if turn.calls.len() > MOST_CALLS {
+                let why = "The model asked for too many things at once. Ask in other words.";
+                return Err(refused("ai_too_long", why));
+            }
             let mut done = Vec::new();
             for call in turn.calls {
                 let id = call.id.clone();
-                let (text, is_error) = match self.answer(call, &mut last).await {
+                let (text, is_error) = match self.once(call, &mut had, &mut last).await {
                     Did::Told(text) => (text, false),
                     Did::Wrong(text) => (text, true),
                     Did::Over(answer) => return Ok(answer),
                 };
-                done.push(Done { id, text, is_error });
+                let one = Done { id, text, is_error };
+                chat.makes_room_for(&one)?;
+                done.push(one);
             }
             if chat.used.output > MOST_WRITTEN {
                 break;
@@ -443,6 +473,22 @@ impl<'a> Desk<'a> {
             };
             refused("nothing_proposed", why)
         })
+    }
+
+    /// What was read stays in the conversation, so it is told once.
+    async fn once(&self, call: Call, had: &mut BTreeSet<String>, last: &mut Option<Value>) -> Did {
+        let asked = match &call.input {
+            Ok(input) if call.name != "propose" => format!("{} {input}", call.name),
+            _ => return self.answer(call, last).await,
+        };
+        if had.contains(&asked) {
+            return Did::Wrong("You have the answer to this above.".to_owned());
+        }
+        let did = self.answer(call, last).await;
+        if matches!(did, Did::Told(_)) {
+            had.insert(asked);
+        }
+        did
     }
 
     async fn answer(&self, call: Call, last: &mut Option<Value>) -> Did {
@@ -468,7 +514,7 @@ impl<'a> Desk<'a> {
                 Err(err) => Did::Wrong(err.message),
             },
             name @ "search_catalog" => self.tool(name, input).await,
-            other => Did::Wrong(format!("There is no tool \"{other}\".")),
+            _ => Did::Wrong("There is no tool with this name.".to_owned()),
         }
     }
 
@@ -533,8 +579,10 @@ impl<'a> Desk<'a> {
             return Err("\"steps\" is a list, with a step at least.".to_owned());
         }
         let mut made = Value::Object(made);
-        let unknown = |mark: String| format!("There is no {mark}. Write the text itself.");
-        self.mask.restore(&mut made).map_err(unknown)?;
+        self.mask.restore(&mut made, READ_MOST)?;
+        if once_read(&made.to_string()) > READ_MOST {
+            return Err("The workflow is too large. Make it smaller.".to_owned());
+        }
         let checked = (self.known.check)(format!("{made:#}\n")).await;
         let checked = checked.ok_or("The check stopped halfway. Propose again.")?;
         let problems = &checked["problems"];
@@ -555,6 +603,12 @@ impl<'a> Desk<'a> {
             let place = text("at");
             let hint = text("suggestion");
             format!("- {} {place}: {} {hint}", text("severity"), text("message"))
+        });
+        // Whole lines: half of a value would not be found, to be hidden.
+        let mut room = MOST_SAID;
+        let lines = lines.map_while(|line| {
+            room = room.checked_sub(line.len())?;
+            Some(line)
         });
         let lines: Vec<String> = lines.collect();
         self.hide(&format!("It did not pass:\n{}", lines.join("\n")))
@@ -610,4 +664,25 @@ fn queries_of(texts: &Texts) -> Vec<Value> {
         json!({ "name": name, "params": query.params, "columns": columns })
     });
     told.collect()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_project_takes_every_place() {
+        let turns = Turns::default();
+        let take = |who: &str, project| turns.take(who.to_owned(), Some(project));
+        let code = |turn: Result<Turn<'_>, BlokError>| turn.err().unwrap().code;
+        let mut held: Vec<_> = ["a", "b", "c"].map(|who| take(who, "shop").unwrap()).into();
+        assert_eq!(code(take("d", "shop")), "studio_busy");
+        assert_eq!(code(take("a", "bank")), "already_asking");
+        held.extend(["d", "e", "f"].map(|who| take(who, "bank").unwrap()));
+        held.extend(["g", "h"].map(|who| take(who, "farm").unwrap()));
+        assert_eq!(code(take("i", "farm")), "studio_busy");
+        held.remove(0);
+        assert!(take("i", "shop").is_ok());
+    }
 }

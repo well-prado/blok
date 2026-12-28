@@ -247,11 +247,16 @@ async fn checked(
     text: String,
     room: Option<CheckRoom>,
 ) -> Option<Value> {
-    let _work = match &room {
+    let work = match &room {
         Some(of) => of.room.work(of.bytes).await,
         None => None,
     };
-    let check = move || check::text(&state, &file, &text);
+    // It goes on when nobody waits for it any more, and so does its memory.
+    let check = move || {
+        let checked = check::text(&state, &file, &text);
+        drop(work);
+        checked
+    };
     tokio::task::spawn_blocking(check).await.ok()
 }
 

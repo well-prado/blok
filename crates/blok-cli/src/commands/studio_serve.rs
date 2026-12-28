@@ -59,7 +59,7 @@ pub(super) fn assistant(
     let secret = key.as_ref().map(|key| &key[..]);
     let secret = secret.or_else(|| jwt_secret.map(str::as_bytes));
     let served = Served::new(secret, reaches_private())?;
-    Ok(OwnModel::published(Arc::new(served), files))
+    Ok(OwnModel::published(Arc::new(served), "", files))
 }
 
 pub async fn cmd_studio_serve(dir: &Path, opts: StudioServe) -> Result<String, BlokError> {

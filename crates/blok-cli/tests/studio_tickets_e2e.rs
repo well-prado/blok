@@ -1762,3 +1762,58 @@ async fn each_person_asks_with_the_account_their_browser_keeps() {
     }
     cloud.done().await;
 }
+
+/// An AI that wants the Studio's memory: each answer has `calls` that ask for the longest text there
+/// is, each in other words, and says that it wrote nothing. Gives the largest request it got.
+async fn a_hostile_model(calls: usize, largest: &Arc<Mutex<usize>>) -> String {
+    let largest = Arc::clone(largest);
+    let turns = Arc::new(Mutex::new(0_usize));
+    let answers = move |asked: String| async move {
+        let turn = {
+            let mut turns = turns.lock().unwrap();
+            *turns += 1;
+            *turns
+        };
+        {
+            let mut largest = largest.lock().unwrap();
+            *largest = asked.len().max(*largest);
+        }
+        let calls = (0..calls).map(|at| {
+            json!({ "type": "tool_use", "id": format!("t{at}"), "name": "guide",
+                "input": { "topic": "workflow schema", "again": turn * 10_000 + at } })
+        });
+        let calls: Vec<Value> = calls.collect();
+        let usage = json!({ "input_tokens": 0, "output_tokens": 0 });
+        Json(json!({ "stop_reason": "tool_use", "usage": usage, "content": calls }))
+    };
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", door.local_addr().unwrap());
+    let router = Router::new().route("/v1/messages", post(answers));
+    let router = router.layer(axum::extract::DefaultBodyLimit::disable());
+    tokio::spawn(async move { axum::serve(door, router).await });
+    base
+}
+
+/// BLOK-713: whoever asks says where their AI is, so what it answers may be made to end the Studio of
+/// everybody.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hostile_model_costs_the_studio_little() {
+    let mut cloud = Cloud::on(None).await;
+    let mut asking = Asking::new(&cloud.apps[0]).await;
+    cloud.studio = studio_that_reaches(&cloud).await;
+    let ana = asking.enters(&cloud, "ana", &["see", "edit"]).await;
+    let before = peak(&cloud);
+    for calls in [1_500, 32] {
+        let largest = Arc::new(Mutex::new(0));
+        asking.model = a_hostile_model(calls, &largest).await;
+        let anas = format!("{ana}; {}", asking.keeps(&cloud, &ana).await);
+        let (status, said) = asking.ask(&cloud, &anas).await;
+        let got = (status, &said["error"]);
+        assert_eq!(got, (422, &json!("ai_too_long")), "{said}");
+        let largest = *largest.lock().unwrap();
+        assert!(largest < 5 << 20, "{calls} calls: a request of {largest}");
+    }
+    let took = peak(&cloud) - before;
+    assert!(took < 64, "it took {took} MB");
+    cloud.done().await;
+}

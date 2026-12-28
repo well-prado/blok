@@ -223,7 +223,11 @@ impl Projects {
             Arc::clone(&self.disk),
         )?);
         let files = Arc::new(GitFiles::new(Arc::clone(&git)));
-        let model = OwnModel::published(Arc::clone(&self.served), Arc::clone(&files) as _);
+        let model = OwnModel::published(
+            Arc::clone(&self.served),
+            &grant.project,
+            Arc::clone(&files) as _,
+        );
         let server = server
             .files(files)
             .assistant(Arc::new(model))
