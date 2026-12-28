@@ -1544,6 +1544,16 @@ impl TraceStore for MemoryStore {
 
 #[async_trait]
 impl StudioMetadataStore for MemoryStore {
+    async fn put_new(&self, record: &MetadataRecord) -> Result<bool, BlokError> {
+        let at = (record.namespace.clone(), record.key.clone());
+        let mut state = self.write()?;
+        let none = !state.metadata.contains_key(&at);
+        if none {
+            state.metadata.insert(at, record.clone());
+        }
+        Ok(none)
+    }
+
     async fn replace(
         &self,
         was: &serde_json::Value,

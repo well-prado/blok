@@ -1237,8 +1237,21 @@ pub async fn assert_metadata_conformance<S: StudioMetadataStore>(store: &S) {
         .await
         .unwrap();
 
+    let late = MetadataRecord {
+        namespace: "dashboards".to_owned(),
+        key: "ops".to_owned(),
+        value: json!({ "title": "late" }),
+        updated_at_ms: 300,
+    };
+    assert!(!store.put_new(&late).await.unwrap(), "there is one");
     let rec = store.get("dashboards", "ops").await.unwrap().unwrap();
     assert_eq!(rec.value, json!({ "title": "Ops v2" }));
+    let first = MetadataRecord {
+        namespace: "first".to_owned(),
+        ..late
+    };
+    assert!(store.put_new(&first).await.unwrap());
+    assert!(store.get("first", "ops").await.unwrap().is_some());
     assert_eq!(store.list("dashboards").await.unwrap().len(), 1);
     assert!(store.delete("dashboards", "ops").await.unwrap());
     assert!(!store.delete("dashboards", "ops").await.unwrap());

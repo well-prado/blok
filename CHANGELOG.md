@@ -21,6 +21,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- The first tick of a new cron, when several replicas start together: one that started late took back the mark another had moved, so the tick waited or
+  counted as due after it ran. The first mark is now written once (BLOK-707).
 - `blokctl node search`, `blokctl catalog search` and the search of Studio put a word that starts with what you typed before one that only has it inside:
   "place" finds `open-meteo/search-place@1` first, not `google-docs/replace-text@1`. `node search` prints the 20 best and says how many more there are (BLOK-698).
 - The name of a block has the label "Block name" in Studio, so that it no longer reads like a field `name` of its node (BLOK-702).

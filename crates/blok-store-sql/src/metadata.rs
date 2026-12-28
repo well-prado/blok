@@ -67,6 +67,21 @@ impl StudioMetadataStore for SqlStore {
         self.pause_news.changes()
     }
 
+    async fn put_new(&self, record: &MetadataRecord) -> Result<bool, BlokError> {
+        let res = sqlx::query(
+            "INSERT INTO blok_studio_metadata (namespace, meta_key, value_json, updated_at_ms)
+             VALUES ($1, $2, $3, $4) ON CONFLICT (namespace, meta_key) DO NOTHING",
+        )
+        .bind(&record.namespace)
+        .bind(&record.key)
+        .bind(record.value.to_string())
+        .bind(to_i64(record.updated_at_ms))
+        .execute(&mut *self.conn().await?)
+        .await
+        .map_err(|e| map_sql_err("metadata.put_new", &e))?;
+        Ok(res.rows_affected() > 0)
+    }
+
     async fn replace(&self, was: &Value, record: &MetadataRecord) -> Result<bool, BlokError> {
         let res = sqlx::query(REPLACE)
             .bind(&record.namespace)
