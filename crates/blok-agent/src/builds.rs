@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use blok_cloud_core::types::{BuildSpec, BuildState, BuildStatus, GitSource};
 use tokio::sync::Semaphore;
 
-use crate::control::Control;
+use crate::control::{Control, GitAuth};
 use crate::runtime::{Runtime, podman_run as run};
 use crate::{AgentError, Result, check_id};
 
@@ -114,13 +114,12 @@ impl Builder {
             ));
         }
         run(&["git", "init", "--quiet", &dir]).await?;
-        // An empty header: the GitHub App does not reach the repository, so it has to be public.
-        let header = if spec.git.auth {
-            Some(self.control.git_auth(&spec.id).await?).filter(|h| !h.is_empty())
+        let auth = if spec.git.auth {
+            self.control.git_auth(&spec.id).await?
         } else {
-            None
+            GitAuth::default()
         };
-        fetch(&dir, &spec.git, header.as_deref()).await?;
+        fetch(&dir, &spec.git, &auth).await?;
         run(&["git", "-C", &dir, "checkout", "--quiet", "FETCH_HEAD"]).await?;
         let _ = writeln!(log, "checked out {} at {}", spec.git.url, spec.git.git_ref);
         if !context.join("Dockerfile").exists() {
@@ -140,17 +139,25 @@ impl Builder {
 }
 
 /// `git fetch` of the ref. The header goes in git's environment, which other users of the host
-/// cannot read, and never in its arguments, the log or the checkout's config.
-async fn fetch(dir: &str, git: &GitSource, header: Option<&str>) -> Result<()> {
+/// cannot read, and never in its arguments, the log or the checkout's config. A server's own
+/// authority is trusted for this fetch alone.
+async fn fetch(dir: &str, git: &GitSource, auth: &GitAuth) -> Result<()> {
     let mut cmd = tokio::process::Command::new("git");
     cmd.args(["-C", dir, "fetch", "--quiet", "--depth", "1", "--"])
         .args([&git.url, &git.git_ref])
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(std::process::Stdio::null());
-    if let Some(header) = header {
+    // Empty: the GitHub App does not reach the repository, so it has to be public.
+    if !auth.header.is_empty() {
         cmd.env("GIT_CONFIG_COUNT", "1")
             .env("GIT_CONFIG_KEY_0", format!("http.{}.extraHeader", git.url))
-            .env("GIT_CONFIG_VALUE_0", header);
+            .env("GIT_CONFIG_VALUE_0", &auth.header);
+    }
+    // In the environment, which wins over whatever the host set there.
+    if let Some(ca) = &auth.ca {
+        let file = Path::new(dir).join(".git/blok-ca.pem");
+        std::fs::write(&file, ca)?;
+        cmd.env("GIT_SSL_CAINFO", file);
     }
     let failed = |why: String| AgentError::Runtime(format!("git fetch {}: {why}", git.url));
     let out = cmd.output().await.map_err(|e| failed(e.to_string()))?;

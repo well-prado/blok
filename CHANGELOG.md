@@ -21,6 +21,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`blokctl cloud deploy` from a checkout of GitLab, Bitbucket or GitHub Enterprise links the project to it (CLOUD-630)**, as it does at GitHub, when the team
   connected that server in the panel: every push to the default branch then deploys. Only the address of `origin` is sent, without its user, password or token.
 
+- **A build on your own hosts fetches from a Git server with a certificate of your company's authority (CLOUD-631)**: the control plane sends that authority's
+  certificate with the access, and `blokctl agent` gives it to git for that fetch alone.
+
 ### Fixed
 
 - The first tick of a new cron, when several replicas start together: one that started late took back the mark another had moved, so the tick waited or
