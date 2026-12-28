@@ -1234,6 +1234,11 @@ async fn a_project_does_not_reach_past_itself() {
         let cancel = format!("/p_shop/__blok/api/runs/{run}/cancel");
         let why = json!({ "reason": "a test" });
         cloud.ask(Method::POST, &cancel, &cookie, &why).await;
+        // A busy machine takes its time to call the app; a second call would come right after.
+        let began = Instant::now();
+        while *heard.lock().unwrap() == 0 && began.elapsed() < Duration::from_secs(20) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(*heard.lock().unwrap(), 1, "it followed the app elsewhere");
 
