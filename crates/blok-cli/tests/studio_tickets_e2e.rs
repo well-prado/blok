@@ -1230,17 +1230,19 @@ async fn a_project_does_not_reach_past_itself() {
         let ticket = cloud.ticket(shop, EVERYTHING, |gives| {
             gives["project"]["url"] = json!(trap);
         });
-        let (_, _, cookie) = cloud.enter("p_shop", &ticket).await;
+        let (status, said, cookie) = cloud.enter("p_shop", &ticket).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
         let cancel = format!("/p_shop/__blok/api/runs/{run}/cancel");
         let why = json!({ "reason": "a test" });
-        cloud.ask(Method::POST, &cancel, &cookie, &why).await;
+        let answer = cloud.ask(Method::POST, &cancel, &cookie, &why).await;
         // A busy machine takes its time to call the app; a second call would come right after.
         let began = Instant::now();
         while *heard.lock().unwrap() == 0 && began.elapsed() < Duration::from_secs(20) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
-        assert_eq!(*heard.lock().unwrap(), 1, "it followed the app elsewhere");
+        // One call, and not where the app sends it on to.
+        assert_eq!(*heard.lock().unwrap(), 1, "{answer:?}\n{}", cloud.log());
 
         shop.one("ALTER TABLE blok_runs RENAME TO a_table_of_mine")
             .await;
