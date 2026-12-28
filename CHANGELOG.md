@@ -17,6 +17,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   account. The server keeps no key: it is sealed in a cookie of the person's browser, for 30 days. The AI must be at a public `https://` address, unless the
   Studio runs with `BLOK_HTTP_ALLOW_PRIVATE=1`.
 
+### Fixed
+
+- The canvas of Studio had two grids of dots, the one of the page and its own, one over the other. It now has only its own, which moves and zooms with the
+  blocks (BLOK-728).
+- Studio inside a panel (`--tickets`) asks for the workflows and the map together with who is in, one trip to the service less before the first screen (BLOK-729).
+
 ## [3.0.0-beta.46] — 2026-12-28
 
 An installer for Windows, more of n8n, folders of GitLab and Bitbucket on BLOK Cloud, and an app that finds its database sooner when it wakes.
