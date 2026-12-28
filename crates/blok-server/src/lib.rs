@@ -27,6 +27,7 @@ pub mod otlp;
 pub mod otlp_ingest;
 pub mod outbound;
 pub mod protection;
+mod public_cache;
 pub mod realtime;
 mod refusals;
 pub mod studio_api;

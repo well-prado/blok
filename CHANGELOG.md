@@ -21,6 +21,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - **A run that wakes reads the steps it finished in one query (BLOK-744)**: it read them one by one, so each wake of an old run cost more than the one before. With 2,000
   finished steps on Postgres, 27 ms where it took 601 ms.
+- **`blokctl serve` keeps a file of `public/` for a year only when its name surely changes with its content (BLOK-748)**: the files Vite's `.vite/manifest.json` lists under a
+  hashed name, which a page app's build always writes. Without a manifest, a file in `assets/` whose name ends in 8 characters that read like no word, size or date. Before,
+  `assets/user-Settings.js` and `assets/hero-1280x720.png` were kept for a year too. Every other file is checked on each use (`no-cache`), and an error for a hashed name
+  (404, 416) answers `no-store`. `blokctl dev` answers as before.
 
 ### Fixed
 

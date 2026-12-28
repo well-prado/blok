@@ -38,6 +38,9 @@ Container Apps) it answers 503 at `/ready` and still takes requests for 5 s firs
 balancer needs some seconds to stop sending them to a replica it removes. `BLOK_STOP_DELAY_SECONDS`
 sets that time, on any platform (0: none); keep it well under the platform's grace period.
 
+In a page app, `serve` lets browsers and CDNs keep the build's hashed files (`assets/index-B_4Xvezc.js`, as listed in Vite's
+`.vite/manifest.json`) for a year, and has every other file of `public/` checked on each use.
+
 ## A database that sleeps when nobody uses it
 
 Neon suspends a database after five minutes without a query and bills only the time it runs. An app

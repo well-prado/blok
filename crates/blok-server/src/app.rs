@@ -74,7 +74,8 @@ pub struct ServerConfig {
     /// Bearer an outside service (or its collector) sends to post OTLP spans to `/v1/traces`
     /// (`BLOK_OTLP_INGEST_TOKEN`, CLOUD-15); a `blok:studio` token is taken too.
     pub otlp_ingest_token: Option<Secret>,
-    /// Production: `nosniff`, `SAMEORIGIN`, referrer policy and HSTS on responses that set none.
+    /// Production: `nosniff`, `SAMEORIGIN`, referrer policy and HSTS on responses that set none, and
+    /// the strict rule for which `public/` files are kept for a year.
     pub security_headers: bool,
     /// Behind an edge (`BLOK_ORIGIN_SECRET`): only requests with the edge's secret header pass.
     pub origin_secret: Option<Secret>,
@@ -590,7 +591,11 @@ impl BlokServerBuilder {
             engine: Arc::clone(&self.engine),
             clock: Arc::clone(&self.clock),
         });
-        (self.public_dir.clone(), self.inertia.clone(), limits)
+        let public = self.public_dir.clone().map(|dir| PublicDir {
+            dir,
+            production: self.config.security_headers,
+        });
+        (public, self.inertia.clone(), limits)
     }
 
     /// A Studio that asks who calls needs a way to answer it: its keys, or the app's tokens.
@@ -1185,9 +1190,17 @@ struct Unrouted {
     clock: Arc<dyn Clock>,
 }
 
+/// The app's `public/` folder.
+#[derive(Clone)]
+struct PublicDir {
+    dir: PathBuf,
+    /// `serve`: its files say how long to keep them ([`crate::public_cache`]).
+    production: bool,
+}
+
 /// What answers a path no route has: `public/`, the page app, the limits.
 type Fallback = (
-    Option<PathBuf>,
+    Option<PublicDir>,
     Option<Arc<blok_http::Inertia>>,
     Option<Unrouted>,
 );
@@ -1229,16 +1242,23 @@ async fn answer_unrouted(
     peer: Option<ConnectInfo<SocketAddr>>,
     (method, headers, uri): (Method, HeaderMap, Uri),
 ) -> Response {
-    let res = match dir {
-        Some(dir) => {
+    let res = match &dir {
+        Some(public) => {
+            let dir = public.dir.clone();
             serve_public_spa(dir, pages, method.clone(), headers.clone(), uri.clone()).await
         }
         None => StatusCode::NOT_FOUND.into_response(),
     };
-    match &limits {
+    let res = match &limits {
         Some(on) if res.status() == StatusCode::NOT_FOUND => {
             let by = (on.limits.as_ref(), on.engine.as_ref(), on.clock.as_ref());
             count_unrouted(by, (&method, &uri, &headers), peer.as_ref(), res).await
+        }
+        _ => res,
+    };
+    match dir {
+        Some(public) if public.production => {
+            crate::public_cache::settle(public.dir, uri.path(), res).await
         }
         _ => res,
     }
