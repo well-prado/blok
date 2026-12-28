@@ -27,7 +27,7 @@ pub(crate) async fn settle(root: PathBuf, path: &str, mut res: Response) -> Resp
     let failed = res.status().is_client_error() || res.status().is_server_error();
     if failed {
         let name = path.rsplit('/').next().unwrap_or(path);
-        if stem_of(Path::new(name)).is_some_and(ends_in_hash) {
+        if stem_of(Path::new(name)).is_some_and(|stem| ends_in_digest(stem) || ends_in_hash(stem)) {
             // What a file's own answer says (a 416) is replaced; what the app says of errors stays.
             if served.is_some() || !res.headers().contains_key(header::CACHE_CONTROL) {
                 res.headers_mut().insert(header::CACHE_CONTROL, NEVER);
@@ -51,12 +51,19 @@ fn stem_of(file: &Path) -> Option<&str> {
     file.file_stem()?.to_str()
 }
 
-/// Whether the name of `file` carries its content hash: the build's own manifest says so when there
-/// is one, else its folder and a strict look at the name.
+/// Whether the name of `file` carries its content hash: a whole digest does, anywhere. For a short
+/// one the build's own manifest says so when there is one, else its folder and a strict look at the
+/// name.
 fn is_hashed(root: &Path, file: &Path) -> bool {
-    let Some(stem) = stem_of(file).filter(|stem| ends_in_hash(stem)) else {
+    let Some(stem) = stem_of(file) else {
         return false;
     };
+    if ends_in_digest(stem) {
+        return true;
+    }
+    if !ends_in_hash(stem) {
+        return false;
+    }
     if let Some((out_dir, manifest)) = manifest_for(root, file) {
         let rel = file.strip_prefix(&out_dir).ok().and_then(Path::to_str);
         return rel.is_some_and(|rel| lists_hashed(&manifest, &rel.replace('\\', "/"), stem));
@@ -104,6 +111,16 @@ fn lists_hashed(manifest: &Value, rel: &str, stem: &str) -> bool {
             let source = text("src").and_then(|src| Path::new(src).file_stem()?.to_str());
             text("name") != Some(stem) && source != Some(stem)
         })
+}
+
+/// `<name>-<md5>` or `<name>.<md5>` in lowercase hex, as Expo's web build (Metro) writes its code,
+/// styles, images and fonts.
+fn ends_in_digest(stem: &str) -> bool {
+    let Some((name, digest)) = stem.rsplit_once(['-', '.']) else {
+        return false;
+    };
+    let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    !name.is_empty() && digest.len() == 32 && digest.bytes().all(hex)
 }
 
 /// `<name>-<8 or more of A-Z a-z 0-9 _ ->`, with a digit or an uppercase letter among them.
@@ -178,6 +195,23 @@ mod tests {
             assert!(!surely_ends_in_hash(plain), "{plain}");
         }
         assert!(!ends_in_hash("my-component") && !ends_in_hash("apple-touch-icon"));
+    }
+
+    #[test]
+    fn a_whole_digest_is_a_hash_and_nothing_shorter() {
+        let digest = "5382db2ad1a7a14605282666bc8cb06b";
+        assert!(ends_in_digest(&format!("__common-{digest}")));
+        assert!(ends_in_digest(&format!("Ionicons.{digest}")));
+        for plain in [
+            digest.to_owned(),
+            format!("-{digest}"),
+            format!("a-{}", &digest[1..]),
+            format!("a-{}", digest.to_uppercase()),
+            format!("a-{digest}0"),
+            "icon-3l3v5riyuja8t".to_owned(),
+        ] {
+            assert!(!ends_in_digest(&plain), "{plain}");
+        }
     }
 
     #[test]

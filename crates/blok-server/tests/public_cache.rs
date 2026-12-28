@@ -85,6 +85,22 @@ async fn a_hashed_file_is_kept_for_a_year_whole_in_part_or_unchanged() {
 }
 
 #[tokio::test]
+async fn an_expo_build_is_kept_wherever_its_files_are() {
+    let code = "_expo/static/js/web/entry-60f8a7d9fb5a2879efcecd7d8e67199b.js";
+    let font = "assets/fonts/Ionicons.b4eb097d35f44ed943676fd56f6bdc51.ttf";
+    let icon = "icon-3l3v5riyuja8t.png";
+    let dir = public("expo", &[(code, "x"), (font, "x"), (icon, "x")]);
+    let app = app(&dir, true, false);
+    for (file, expected) in [(code, YEAR), (font, YEAR), (icon, "no-cache")] {
+        let (found, _) = ask(&app, &format!("/{file}"), &[]).await;
+        assert_eq!(found, is(StatusCode::OK, expected), "{file}");
+    }
+    let gone = "/_expo/static/js/web/entry-00f8a7d9fb5a2879efcecd7d8e67199b.js";
+    let (missing, _) = ask(&app, gone, &[("accept", "*/*")]).await;
+    assert_eq!(missing, is(StatusCode::NOT_FOUND, "no-store"));
+}
+
+#[tokio::test]
 async fn a_plain_name_is_checked_on_each_use() {
     let names = [
         "index.html",
