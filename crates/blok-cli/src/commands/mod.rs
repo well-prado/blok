@@ -60,6 +60,7 @@ pub mod objects;
 pub mod obs;
 pub mod obs_templates;
 mod observability_files;
+mod page_head;
 pub mod prove;
 pub mod query_types;
 pub mod queue;

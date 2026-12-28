@@ -15,6 +15,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - A folder that `blokctl edge` serves by itself (`static`) finds a file whose address arrives encoded, like `/%5Bid%5D-x.js`, as `serve` does with `public/`
   since beta.47 (BLOK-727). An encoded `..`, `/`, `\` or zero byte names no file.
+- `blokctl check` warns about a favicon, a `theme-color` or another tag in the head of `client/index.html`, which no page gets: pages are answered with
+  `templates/app.html` (BLOK-726).
+- The Studio of a published app that edits through Git reads the project's access rules, so a route's form offers them (BLOK-710).
+- A Studio of many projects (`--tickets`) counts the memory of a request until its work ends, also when the browser closed it before (BLOK-716).
 - On Windows and macOS a hidden file of `public/` is not served under another name the system gives it either (BLOK-730).
 
 ## [3.0.0-beta.47] — 2026-12-28

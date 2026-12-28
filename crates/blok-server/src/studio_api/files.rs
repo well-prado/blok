@@ -91,6 +91,10 @@ pub trait ProjectFiles: Send + Sync {
     fn queries(&self) -> Result<Option<BTreeMap<String, QueryText>>, BlokError> {
         Ok(None)
     }
+    /// `blok.json` as it is where a save goes, in the same case. Not what a route sends.
+    fn settings(&self) -> Result<Option<QueryText>, BlokError> {
+        Ok(None)
+    }
     /// Whether `key` is the one made when this process started.
     fn allows(&self, key: &str) -> bool;
     /// Names this process to who knows its key, without telling the key.

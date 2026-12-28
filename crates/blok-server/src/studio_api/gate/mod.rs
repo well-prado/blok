@@ -32,6 +32,7 @@ pub(crate) use self::lines::PanelLines;
 use self::panel::NoGrant;
 pub use self::panel::{GitToken, Grant, GrantedGit, Panel};
 pub use self::room::Room;
+use self::room::Turn;
 use self::sessions::{NotOpened, Revoked, Session, Sessions, hash_of};
 pub use self::sessions::{OpensProjects, ProjectStudio};
 use super::access::sign_in::is_this_machine;
@@ -220,11 +221,25 @@ async fn in_turn(gate: &Gate, session: &Arc<Session>, rest: &str, req: Request) 
         let answer = inside(session, lines, rest, req, gate.clock.now_ms()).await;
         return until_it_is_sent(while_somebody_is_in(answer, session), slot);
     }
-    let answer = inside(session, lines, rest, req, gate.clock.now_ms()).await;
+    let (session, rest, now) = (Arc::clone(session), rest.to_owned(), gate.clock.now_ms());
+    let work = async move { inside(&session, lines, &rest, req, now).await };
+    let Some((answer, slot)) = to_its_end(work, turn).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
     if is_live(&answer) {
         return answer;
     }
-    until_it_is_sent(answer, turn.slot)
+    until_it_is_sent(answer, slot)
+}
+
+/// Does `work`, which holds its `turn` until it is over, and not only until the browser closes the
+/// request (BLOK-716): what it began in a thread goes on, and takes memory, all the same.
+async fn to_its_end(
+    work: impl Future<Output = Response> + Send + 'static,
+    turn: Turn,
+) -> Option<(Response, OwnedSemaphorePermit)> {
+    let done = tokio::spawn(async move { (work.await, turn.only_the_slot()) });
+    done.await.ok()
 }
 
 /// How much of a body `req` brings, at most.
@@ -614,6 +629,7 @@ fn did_not_open(project: &str, err: &BlokError) -> Response {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     #[test]
@@ -632,5 +648,25 @@ mod tests {
         ] {
             assert_eq!(project_of(path), None, "{path}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_closed_request_keeps_its_place_while_its_work_goes_on() {
+        let place = Arc::new(tokio::sync::Semaphore::new(1));
+        let room = Room::new(None);
+        let turn = room.turn("ana", Some(&place), 0).await.unwrap();
+        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+        let work = async move {
+            let _ = finished.await;
+            StatusCode::OK.into_response()
+        };
+        // The browser goes away with the work half done.
+        let soon = Duration::from_millis(20);
+        let left = tokio::time::timeout(soon, to_its_end(work, turn)).await;
+        assert!(left.is_err());
+        assert_eq!(place.available_permits(), 0);
+        finish.send(()).unwrap();
+        let free = tokio::time::timeout(Duration::from_secs(5), place.acquire()).await;
+        assert!(free.is_ok());
     }
 }

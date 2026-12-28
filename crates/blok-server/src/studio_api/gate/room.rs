@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 const MB: u64 = 1024 * 1024;
 /// What the process takes with nothing open.
@@ -30,13 +30,13 @@ pub struct Room {
 }
 
 /// A request's turn; the memory is free again once the answer is made.
-pub(super) struct Turn<'a> {
+pub(super) struct Turn {
     /// Kept until the answer is sent: one who reads slowly holds their own requests alone.
     pub slot: OwnedSemaphorePermit,
-    _holds: (Option<SemaphorePermit<'a>>, OwnedSemaphorePermit),
+    _holds: (Option<OwnedSemaphorePermit>, OwnedSemaphorePermit),
 }
 
-impl Turn<'_> {
+impl Turn {
     /// Gives the memory back before the answer is made, and keeps the person's place.
     pub fn only_the_slot(self) -> OwnedSemaphorePermit {
         self.slot
@@ -75,17 +75,17 @@ impl Room {
 
     /// The turn of a request of `person` that takes `more` than one that only reads, and also waits
     /// for its project's own `reads`; `None` when it did not come in time.
-    pub(super) async fn turn<'a>(
-        &'a self,
+    pub(super) async fn turn(
+        &self,
         person: &str,
-        reads: Option<&'a Semaphore>,
+        reads: Option<&Arc<Semaphore>>,
         more: u64,
-    ) -> Option<Turn<'a>> {
+    ) -> Option<Turn> {
         let slots = self.slots(person);
         let turn = async {
             let slot = slots.acquire_owned().await.ok()?;
             let read = match reads {
-                Some(reads) => Some(reads.acquire().await.ok()?),
+                Some(reads) => Some(Arc::clone(reads).acquire_owned().await.ok()?),
                 None => None,
             };
             let work = self.work(A_READ.saturating_add(more)).await?;
@@ -113,7 +113,7 @@ impl Room {
 mod tests {
     use super::*;
 
-    async fn waits(turn: impl Future<Output = Option<Turn<'_>>>) -> bool {
+    async fn waits(turn: impl Future<Output = Option<Turn>>) -> bool {
         let soon = Duration::from_millis(50);
         tokio::time::timeout(soon, turn).await.is_err()
     }
