@@ -43,6 +43,9 @@ When the project lacks a Node for it, **Bring** shows what would come in, and th
 The AI gets your words and the names and contracts of the Nodes. The values written in the workflow, the runs and the secrets stay on your computer, so do not
 write a secret in the words. Your AI account pays for each ask.
 
+A published Studio that edits through Git asks too, with the key each person puts in its **Settings**. It uses only what the project already has: bring a new
+Node with `blokctl dev`. See [where that key is](studio.md#asking-in-words).
+
 ## Try it before you save
 
 **Run** runs the draft with a request you write, a case of its tests or the last request it had, on the Nodes, the connections and the database of

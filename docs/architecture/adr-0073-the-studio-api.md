@@ -410,3 +410,17 @@ The Studio of BLOK-547 opens a project by its database alone, so three screens w
   enough to change it, and the marks turn back into the same texts on the way in. A mark that does not exist is refused.
 - **Bringing a connector is a plan of the person**, with the same dialog as from the catalog. The ask is made again after it.
 - **Plain HTTP and two APIs, no SDK.** Most services and local servers speak one of the two. Redirects are not followed, since the key would go along.
+
+## Addendum: asking in words in a published app (BLOK-697)
+
+- **Each person still brings their account.** One of the app's, or of the panel's, would make somebody pay for what others ask, and would need prices and limits
+  that nobody asked for.
+- **The key is in the person's browser, sealed by the server.** A table of keys would make the app's database, and the panel's one Studio, worth
+  stealing. The browser alone, in the page's storage, would give the key to any script that got in. Sealed in an `HttpOnly` cookie, neither half is of use
+  alone. The person's id goes into the seal, so the cookie of one is nothing in the session of another. The price: a browser holds only about 4 KB, and each browser asks once.
+- **The server reaches only public addresses over HTTPS.** Under `dev` the address is the person's own computer. Here it is typed by somebody and called by a server, so it goes
+  through the guard of `http/request@1`, at the moment it is called too.
+- **It proposes with what the project has.** Nothing is brought into a published app, so the model has no tool that offers it, and says what is missing.
+- **Spaces while the model thinks.** An ask takes up to 6 minutes and proxies close a silent request much sooner. JSON ignores the spaces; the cost is that the status is
+  already sent, so a late error comes with 200 and the page looks at the body. An event stream would say the same with a second protocol for one route.
+- **The check waits for its turn like any other.** An ask holds no memory of the shared Studio while the model writes, and stops when the session ends.

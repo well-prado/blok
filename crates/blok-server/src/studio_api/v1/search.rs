@@ -2,6 +2,7 @@
 //! key (BLOK-440): its workflows, their blocks, its nodes, its runs, its connections, and what the
 //! caller may do here.
 
+use crate::studio_api::ask::Person;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
@@ -202,7 +203,8 @@ async fn connections(
 
 /// What can be done from anywhere, when the caller may: the id Studio acts on, and words for it.
 fn actions(state: &StudioState, caller: Option<&Caller>, asked: &[String], most: usize) -> Hits {
-    let can = can(state, caller);
+    // None of these asks a model, so whose account it would be does not matter.
+    let can = can(state, caller, &Person::default());
     let opens = |permission| caller.is_none_or(|c| c.may(permission));
     let may = |what: &str| can[what] == true;
     let all = [

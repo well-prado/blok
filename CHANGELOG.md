@@ -13,6 +13,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Asking for a workflow in words also works in a published app (BLOK-697)**, in a Studio that edits through Git, alone or with `--tickets`. Each person uses their own AI
+  account. The server keeps no key: it is sealed in a cookie of the person's browser, for 30 days. The AI must be at a public `https://` address, unless the
+  Studio runs with `BLOK_HTTP_ALLOW_PRIVATE=1`.
 - **An installer for Windows (BLOK-703).** `irm https://raw.githubusercontent.com/well-prado/blok/main/install.ps1 | iex` checks the SHA-256, installs
   `blokctl` and adds it to the PATH. Each release is now installed on Linux, macOS (Apple Silicon and Intel) and Windows, and follows the start of the guide there.
 - **About 140 more operations of services, SQL Server and older ways of writing an expression come over from n8n (BLOK-685)**: Salesforce, Pipedrive, Zendesk, Stripe,

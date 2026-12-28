@@ -37,6 +37,7 @@ pub use self::sessions::{OpensProjects, ProjectStudio};
 use super::access::sign_in::is_this_machine;
 use super::access::{Caller, as_http_request, came_from, refuse};
 use super::screens::{HOME, Screens, framed_by};
+use super::v1::{CheckRoom, KeptByBrowser};
 
 const API: &str = "/__blok/api/v1";
 const PUBLISH: &str = "/__blok/api/v1/publish";
@@ -46,6 +47,7 @@ const BODY_MOST: u64 = 2 * 1024 * 1024;
 const EDITS: [&str; 7] = [
     "/files", "/drafts", "/changes", "/layout", "/tests", "/publish", "/check",
 ];
+const ASK: &str = "/__blok/api/v1/ask";
 const LIVE: &str = "/__blok/api/v1/live";
 const SESSION: &str = "/__blok/api/v1/session";
 const TICKET_BODY_MAX: usize = 4096;
@@ -57,6 +59,8 @@ const REVOKE_BODY_MAX: usize = 1024 * 1024;
 const TOO_MUCH: &str = "answer_too_large";
 /// What a byte of a request's body may take once read.
 const EACH_BYTE_SENT: u64 = 64;
+/// What a check takes besides the app's workflows.
+const A_CHECK: u64 = 16 * 1024 * 1024;
 const ERROR_MAX: usize = 64 * 1024;
 /// What an answer of the API may do when a browser is made to show it as a page: nothing. Values of
 /// a run are somebody's, and every project here has the same origin.
@@ -204,6 +208,18 @@ async fn in_turn(gate: &Gate, session: &Arc<Session>, rest: &str, req: Request) 
         let message = "The Studio is busy. Try again in a moment.";
         return refuse(StatusCode::SERVICE_UNAVAILABLE, "studio_busy", message);
     };
+    if rest == ASK {
+        // Its turn told that there was room. A model takes minutes, in which the others are not to
+        // wait: each of its checks waits for its own room.
+        let slot = turn.only_the_slot();
+        let mut req = req;
+        req.extensions_mut().insert(CheckRoom {
+            room: Arc::clone(&gate.sessions.room),
+            bytes: A_CHECK + session.project.studio.weight,
+        });
+        let answer = inside(session, lines, rest, req, gate.clock.now_ms()).await;
+        return until_it_is_sent(while_somebody_is_in(answer, session), slot);
+    }
     let answer = inside(session, lines, rest, req, gate.clock.now_ms()).await;
     if is_live(&answer) {
         return answer;
@@ -407,6 +423,8 @@ async fn inside(
         return StatusCode::BAD_REQUEST.into_response();
     };
     let peer = parts.extensions.remove::<ConnectInfo<SocketAddr>>();
+    let checks = parts.extensions.remove::<CheckRoom>();
+    let kept = KeptByBrowser::of(&session.person, &parts.headers);
     let mut inner = Request::new(body);
     *inner.method_mut() = parts.method;
     *inner.uri_mut() = uri;
@@ -423,6 +441,10 @@ async fn inside(
     if let Some(peer) = peer {
         inner.extensions_mut().insert(peer);
     }
+    if let Some(checks) = checks {
+        inner.extensions_mut().insert(checks);
+    }
+    inner.extensions_mut().insert(kept);
     inner.extensions_mut().insert(session.caller.clone());
     let router = session.project.router.clone();
     let answer = match router.oneshot(inner).await {
@@ -486,6 +508,20 @@ fn until_it_ends(answer: Response, session: &Arc<Session>, now_ms: u64) -> Respo
     let ends = Box::pin(async move {
         // Nothing is ever sent: it changes when no session holds the other half.
         let _ = tokio::time::timeout(left, alive.changed()).await;
+        drop(project);
+    });
+    let body = body.into_data_stream().take_until(ends);
+    Response::from_parts(parts, Body::from_stream(body))
+}
+
+/// An answer that takes minutes ends when nobody has the session any more, or whoever was taken out of
+/// the project would still get it. One of the same person that takes its place goes on with it.
+fn while_somebody_is_in(answer: Response, session: &Arc<Session>) -> Response {
+    let project = Arc::clone(&session.project);
+    let mut alive = session.alive.subscribe();
+    let (parts, body) = answer.into_parts();
+    let ends = Box::pin(async move {
+        let _ = alive.changed().await;
         drop(project);
     });
     let body = body.into_data_stream().take_until(ends);

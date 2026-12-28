@@ -4,6 +4,8 @@
 use std::time::Duration;
 
 use blok_domain::{BlokError, ErrorCategory};
+use blok_engine::releases::once_read;
+use blok_server::OutboundGuard;
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -13,8 +15,12 @@ use super::{NODE, refused};
 /// The most one answer may write.
 const MAX_TOKENS: u32 = 16_000;
 /// The longest answer read, in bytes.
-const MAX_BODY: usize = 4 << 20;
+const MAX_BODY: usize = 512 << 10;
+/// What an answer may take once read: a short text of many brackets takes far more than its size.
+const MAX_READ: usize = 8 << 20;
 const ONE_ANSWER: Duration = Duration::from_mins(3);
+const TOO_LONG: &str = "The model's answer is too long.";
+const UNREACHED: &str = "The model's address could not be reached.";
 const CLAUDE_API: &str = "2026-10-21";
 
 /// A tool the model asks to use.
@@ -48,6 +54,8 @@ pub(super) struct Turn {
 pub(super) struct Chat<'a> {
     account: &'a Kept,
     client: reqwest::Client,
+    /// What keeps a server's own network out of reach; `None` on the person's computer.
+    reaches: Option<OutboundGuard>,
     system: String,
     tools: Value,
     messages: Vec<Value>,
@@ -58,12 +66,18 @@ impl<'a> Chat<'a> {
     /// `tools` are `{ name, description, input_schema }`.
     pub(super) fn new(
         account: &'a Kept,
+        reaches: Option<OutboundGuard>,
         system: String,
         tools: &[Value],
         first: &str,
     ) -> Result<Self, BlokError> {
+        let client = reqwest::Client::builder();
+        let client = match &reaches {
+            Some(guard) => guard.over(client),
+            None => client,
+        };
         // A redirect would carry the key to an address the person did not name.
-        let client = reqwest::Client::builder()
+        let client = client
             .timeout(ONE_ANSWER)
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -82,6 +96,7 @@ impl<'a> Chat<'a> {
         let mut chat = Self {
             account,
             client,
+            reaches,
             system,
             tools,
             messages,
@@ -180,9 +195,20 @@ impl<'a> Chat<'a> {
                 to.json(&body)
             }
         };
-        let answer = request.send().await.map_err(|e| away(&e))?;
+        let request = request.build().map_err(|e| away(&e))?;
+        if let Some(guard) = &self.reaches
+            && guard.refuses(request.url()).await.is_some()
+        {
+            return Err(failed("ai_unavailable", UNREACHED));
+        }
+        let answer = self.client.execute(request).await;
+        let answer = answer.map_err(|e| away(&e))?;
         let status = answer.status().as_u16();
         let body = read(answer).await?;
+        let text = String::from_utf8_lossy(&body);
+        if once_read(&text) > MAX_READ {
+            return Err(failed("ai_unavailable", TOO_LONG));
+        }
         if status == 200 {
             return serde_json::from_slice(&body).map_err(|_| {
                 failed(
@@ -233,7 +259,7 @@ fn away(e: &reqwest::Error) -> BlokError {
     let why = if e.is_timeout() {
         "The model took too long to answer."
     } else {
-        "The model's address could not be reached."
+        UNREACHED
     };
     failed("ai_unavailable", why)
 }
@@ -242,7 +268,7 @@ async fn read(mut answer: reqwest::Response) -> Result<Vec<u8>, BlokError> {
     let mut body = Vec::new();
     while let Some(piece) = answer.chunk().await.map_err(|e| away(&e))? {
         if body.len() + piece.len() > MAX_BODY {
-            return Err(failed("ai_unavailable", "The model's answer is too long."));
+            return Err(failed("ai_unavailable", TOO_LONG));
         }
         body.extend_from_slice(&piece);
     }

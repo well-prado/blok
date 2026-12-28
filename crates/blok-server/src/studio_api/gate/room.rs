@@ -36,6 +36,13 @@ pub(super) struct Turn<'a> {
     _holds: (Option<SemaphorePermit<'a>>, SemaphorePermit<'a>),
 }
 
+impl Turn<'_> {
+    /// Gives the memory back before the answer is made, and keeps the person's place.
+    pub fn only_the_slot(self) -> OwnedSemaphorePermit {
+        self.slot
+    }
+}
+
 impl Room {
     /// Of a process that has `memory` bytes, a quarter of which is left alone: what is freed does not
     /// go back to the system at once.

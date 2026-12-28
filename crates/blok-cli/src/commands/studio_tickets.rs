@@ -25,6 +25,8 @@ use serde_json::Value;
 use super::dev::shutdown_signal;
 use super::obs::backend::line_row;
 use super::studio_published::Published;
+use super::studio_serve::reaches_private;
+use crate::assistant::{OwnModel, Served};
 use crate::connection_store::looked::LookedAt;
 use crate::project::ConnectionStoreKind;
 use crate::studio_git::{self, Disk, Git, GitFiles, GitShelf};
@@ -76,6 +78,8 @@ struct Projects {
     room: Arc<Room>,
     /// For the copies of the repositories.
     disk: Arc<Disk>,
+    /// Asking in words, each person with their own AI account.
+    served: Arc<Served>,
 }
 
 impl Projects {
@@ -109,12 +113,14 @@ pub(super) async fn serve(
         let message = format!("Set {SECRET} to the secret the panel knows this Studio by.");
         return Err(refused("missing_secret", message));
     }
+    let served = Served::new(Some(secret.trim().as_bytes()), reaches_private())?;
     let panel = Panel::new(panel, secret.trim())?;
     let from = panel.origin().to_owned();
     let room = Arc::new(Room::new(memory()));
     let opener = Arc::new(Projects {
         room: Arc::clone(&room),
         disk: Arc::new(Disk::new(Some(disk()))),
+        served: Arc::new(served),
         trying: panel.is_here(),
         panel: from.clone(),
     });
@@ -216,8 +222,11 @@ impl Projects {
             kept,
             Arc::clone(&self.disk),
         )?);
+        let files = Arc::new(GitFiles::new(Arc::clone(&git)));
+        let model = OwnModel::published(Arc::clone(&self.served), Arc::clone(&files) as _);
         let server = server
-            .files(Arc::new(GitFiles::new(Arc::clone(&git))))
+            .files(files)
+            .assistant(Arc::new(model))
             .shelf(Arc::new(GitShelf(Arc::clone(&git))))
             .publisher(git);
         Ok((server, Some(token)))

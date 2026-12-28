@@ -61,6 +61,32 @@ impl OutboundGuard {
         self.trusted.contains(&normal_host(host))
     }
 
+    /// `client`, which then reaches no internal address that DNS answers. Before each request,
+    /// [`Self::refuses`] looks at what no DNS does.
+    pub fn over(&self, client: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+        client.dns_resolver(Arc::new(GuardedResolver {
+            guard: self.clone(),
+        }))
+    }
+
+    /// Why nothing goes to `url` from a client of [`Self::over`].
+    pub async fn refuses(&self, url: &reqwest::Url) -> Option<String> {
+        let proxied = crate::http_client::proxy_configured(|name| std::env::var(name).ok());
+        self.refuse(url, proxied).await
+    }
+
+    /// Why `url` is refused: as written, and, behind a proxy, as DNS answers it here (the proxy
+    /// would resolve it out of the guard's sight).
+    pub(crate) async fn refuse(&self, url: &reqwest::Url, proxied: bool) -> Option<String> {
+        if let Some(why) = self.refuse_url(url) {
+            return Some(why);
+        }
+        if proxied {
+            return self.refuse_by_dns(url).await;
+        }
+        None
+    }
+
     /// Why `url` may not be sent to, when its host is an internal IP literal nobody trusted.
     pub fn refuse_url(&self, url: &reqwest::Url) -> Option<String> {
         let host = url.host_str()?;

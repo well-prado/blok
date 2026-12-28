@@ -277,7 +277,7 @@ async fn without_a_key_nobody_asks_and_the_key_is_never_told() {
     let (status, refused) = app.ask("add a number").await;
     assert_eq!((status, &refused["error"]), (422, &json!("no_ai_key")));
     let (_, none) = app.call(Method::GET, "/ai/key", None).await;
-    assert_eq!(none, json!({ "set": false }));
+    assert_eq!(none, json!({ "set": false, "keptIn": "computer" }));
 
     let account = json!({ "provider": "anthropic", "apiKey": AI_KEY, "apiBase": address });
     let not_mine = app.call_as("wrong", Method::PUT, "/ai/key", Some(account.clone()));
@@ -308,7 +308,7 @@ async fn without_a_key_nobody_asks_and_the_key_is_never_told() {
     assert_eq!(refused["message"], "bad key [key]");
 
     let (_, gone) = app.call(Method::DELETE, "/ai/key", None).await;
-    assert_eq!(gone, json!({ "set": false }));
+    assert_eq!(gone, json!({ "set": false, "keptIn": "computer" }));
     assert!(!app.may_ask().await);
     assert!(!file.exists());
 }

@@ -1,28 +1,35 @@
 //! A workflow asked for in words (BLOK-451): the person's own model writes it, on the nodes there
 //! are, and `blokctl check` has the last word. The model sees names and contracts. The values of a
 //! workflow stay here (`mask.rs`), and so do runs, connections and secrets, which nothing in this
-//! folder reads.
+//! folder reads. Under `blokctl dev` the project is a folder and the account a file of the person's;
+//! in the Studio of a published app the project is its last release and its repository, and the
+//! account is in the person's browser (BLOK-697).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory, NodeContract, Shape};
-use blok_server::studio_api::ask::{Account, Ask, Assistant, Check, Known};
+use blok_engine::releases::once_read;
+use blok_server::OutboundGuard;
+use blok_server::studio_api::ask::{Account, Ask, Assistant, Browser, Known, Person};
+use blok_server::studio_api::files::ProjectFiles;
 use serde_json::{Map, Value, json};
-use tokio::sync::Mutex;
 
 mod account;
 mod mask;
 mod model;
+mod seal;
 
 use crate::commands::query_types::query_rows;
 use crate::mcp::tools::{Kind, Tools};
 use crate::project::{cli_io, home_dir, load_queries, load_templates};
-use account::Accounts;
+use account::{Accounts, Kept, bad, made_of};
 use mask::Mask;
 use model::{Call, Chat, Done};
+use seal::Seal;
 
 const NODE: &str = "studio.ask";
 const PROMPT: &str = include_str!("prompt.md");
@@ -38,48 +45,261 @@ fn refused(code: &str, why: impl Into<String>) -> BlokError {
     BlokError::new(code, why.into(), NODE, ErrorCategory::Validation)
 }
 
-pub(crate) struct OwnModel {
-    dir: PathBuf,
-    accounts: Accounts,
-    tools: Tools,
-    /// One ask at a time: a second window does not spend twice.
-    turn: Mutex<()>,
+/// Asks at once in the Studio of published apps, each with its conversation in memory.
+const AT_ONCE: usize = 8;
+/// The most a workflow may take there once read: past it no model answers it whole either.
+const READ_MOST: usize = 8 << 20;
+
+/// What the prompt says of finding nodes, and of one the project lacks.
+const FINDS: [&str; 2] = [
+    "; `search_catalog` finds others (Slack, Stripe, e-mail)",
+    "If the best node is not in the project yet, call `bring` with its connector, or with the node alone, and stop: the person decides.",
+];
+/// The same where the app is published, and nothing can be brought into it.
+const FINDS_NOTHING: [&str; 2] = [
+    ", and there are no others here",
+    "If the project lacks the node for it, do not work around that: call no tool, and say in one sentence what is missing and that it is brought with `blokctl dev`, where the project is.",
+];
+
+const LACKS: &str = "The project does not have it, and nothing can be brought in here.";
+
+/// The people who are asking now: each asks one thing at a time, so a second window does not spend
+/// twice.
+#[derive(Default)]
+struct Turns(Mutex<BTreeSet<String>>);
+
+struct Turn<'a> {
+    of: &'a Turns,
+    who: String,
 }
+
+impl Turns {
+    fn take(&self, who: String, most: usize) -> Result<Turn<'_>, BlokError> {
+        let wait = |code, why| BlokError::new(code, why, NODE, ErrorCategory::Conflict);
+        let mut asking = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if asking.contains(&who) {
+            let why = "Another window is asking. Wait for its answer.";
+            return Err(wait("already_asking", why));
+        }
+        if asking.len() >= most {
+            let why = "Many people are asking now. Try again in a minute.";
+            return Err(wait("studio_busy", why));
+        }
+        asking.insert(who.clone());
+        Ok(Turn { of: self, who })
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut asking = self.of.0.lock().unwrap_or_else(PoisonError::into_inner);
+        asking.remove(&self.who);
+    }
+}
+
+/// What the Studio of published apps asks with, once for all of its projects.
+pub(crate) struct Served {
+    seal: Seal,
+    /// `None` when the operator lets it reach the network it is in.
+    reaches: Option<OutboundGuard>,
+    turns: Turns,
+}
+
+impl Served {
+    /// `secret` seals the accounts; without one they last as long as this process. `opened`: whether
+    /// a model of the server's own network may be asked (`BLOK_HTTP_ALLOW_PRIVATE`).
+    pub(crate) fn new(secret: Option<&[u8]>, opened: bool) -> Result<Self, BlokError> {
+        Ok(Self {
+            seal: Seal::new(secret)?,
+            reaches: (!opened).then(OutboundGuard::default),
+            turns: Turns::default(),
+        })
+    }
+
+    fn account(&self, person: &Person) -> Option<Kept> {
+        let (who, kept) = (person.id.as_ref()?, person.kept.as_ref()?);
+        self.seal.open(kept, who, now())
+    }
+
+    /// Refuses an address of this server's network where it is typed; what a name leads to is
+    /// looked at on each request.
+    fn takes(&self, account: &Kept) -> Result<(), BlokError> {
+        let Some(guard) = &self.reaches else {
+            return Ok(());
+        };
+        let url = reqwest::Url::parse(account.base()).ok();
+        let is_public = url.is_some_and(|url| {
+            let is_here = url.host_str() == Some("localhost");
+            url.scheme() == "https" && !is_here && guard.refuse_url(&url).is_none()
+        });
+        if is_public {
+            return Ok(());
+        }
+        let why = "The address starts with https:// and is on the internet: this Studio is on a server, which does not reach your computer.";
+        Err(bad(why))
+    }
+}
+
+fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.unwrap_or_default().as_secs()
+}
+
+/// Where the project is, and who keeps the account.
+enum Place {
+    Here {
+        dir: PathBuf,
+        accounts: Accounts,
+        tools: Box<Tools>,
+        turns: Turns,
+    },
+    Published {
+        served: Arc<Served>,
+        files: Arc<dyn ProjectFiles>,
+    },
+}
+
+pub(crate) struct OwnModel(Place);
 
 impl OwnModel {
     pub(crate) fn new(dir: &Path) -> Result<Self, BlokError> {
-        Ok(Self {
+        Ok(Self(Place::Here {
             dir: dir
                 .canonicalize()
                 .map_err(|e| cli_io("open the project", &e))?,
             accounts: Accounts::new(home_dir()),
             // It has no tool that reads the app, so there is no address to give.
-            tools: Tools::new(dir, "", false)?,
-            turn: Mutex::new(()),
+            tools: Box::new(Tools::new(dir, "", false)?),
+            turns: Turns::default(),
+        }))
+    }
+
+    /// For a published app, whose repository's queries are in `files`.
+    pub(crate) fn published(served: Arc<Served>, files: Arc<dyn ProjectFiles>) -> Self {
+        Self(Place::Published { served, files })
+    }
+
+    /// `account` as the page gets it: it says where the key is, or will be.
+    fn told(&self, mut account: Value) -> Value {
+        account["keptIn"] = json!(match self.0 {
+            Place::Here { .. } => "computer",
+            Place::Published { .. } => "browser",
+        });
+        account
+    }
+
+    fn account_of(&self, person: &Person) -> Option<Kept> {
+        match &self.0 {
+            Place::Here { accounts, .. } => accounts.read(),
+            Place::Published { served, .. } => served.account(person),
+        }
+    }
+
+    /// The person's turn; nobody signs in to `blokctl dev`, so there everybody is one.
+    fn turn(&self, person: &Person) -> Result<Turn<'_>, BlokError> {
+        let who = person.id.clone().unwrap_or_default();
+        match &self.0 {
+            Place::Here { turns, .. } => turns.take(who, usize::MAX),
+            Place::Published { served, .. } => served.turns.take(who, AT_ONCE),
+        }
+    }
+
+    fn prompt(&self) -> String {
+        let [others, missing] = match self.0 {
+            Place::Here { .. } => FINDS,
+            Place::Published { .. } => FINDS_NOTHING,
+        };
+        let prompt = PROMPT.replace("{{others}}", others);
+        prompt.replace("{{missing}}", missing)
+    }
+
+    fn tools(&self) -> Vec<Value> {
+        let mut tools: Vec<Value> = serde_json::from_str(TOOLS).unwrap_or_default();
+        if matches!(self.0, Place::Published { .. }) {
+            tools.retain(|tool| tool["name"] != "search_catalog" && tool["name"] != "bring");
+        }
+        tools
+    }
+
+    /// Where a model's address may lead.
+    fn reaches(&self) -> Option<OutboundGuard> {
+        match &self.0 {
+            Place::Here { .. } => None,
+            Place::Published { served, .. } => served.reaches.clone(),
+        }
+    }
+
+    /// The queries and the templates of the project. A published app's templates are not read.
+    async fn texts(&self) -> Result<Texts, BlokError> {
+        let files = match &self.0 {
+            Place::Here { dir, .. } => {
+                return Ok(Texts {
+                    queries: load_queries(dir).unwrap_or_default(),
+                    templates: load_templates(dir)
+                        .unwrap_or_default()
+                        .into_keys()
+                        .collect(),
+                    rows: query_rows(dir),
+                });
+            }
+            Place::Published { files, .. } => Arc::clone(files),
+        };
+        let read = tokio::task::spawn_blocking(move || files.queries()).await;
+        let read = read.map_err(|e| BlokError::unexpected(e.to_string(), NODE))??;
+        let queries = read.unwrap_or_default().into_iter();
+        Ok(Texts {
+            queries: queries.map(|(name, one)| (name, one.text)).collect(),
+            ..Texts::default()
         })
     }
 }
 
+#[derive(Default)]
+struct Texts {
+    queries: BTreeMap<String, String>,
+    templates: Vec<String>,
+    rows: Vec<(String, Shape)>,
+}
+
 #[async_trait]
 impl Assistant for OwnModel {
-    fn is_ready(&self) -> bool {
-        self.accounts.read().is_some()
+    fn account(&self, person: &Person) -> Value {
+        self.told(match &self.0 {
+            Place::Here { accounts, .. } => accounts.show(),
+            Place::Published { served, .. } => match served.account(person) {
+                Some(kept) => kept.shown(),
+                None => json!({ "set": false }),
+            },
+        })
     }
 
-    fn account(&self) -> Result<Value, BlokError> {
-        Ok(self.accounts.show())
+    fn keep(&self, person: &Person, account: &Account) -> Result<(Value, Browser), BlokError> {
+        let served = match &self.0 {
+            Place::Here { accounts, .. } => {
+                return Ok((self.told(accounts.keep(account)?), Browser::Same));
+            }
+            Place::Published { served, .. } => served,
+        };
+        let Some(who) = &person.id else {
+            let why = "This Studio does not know who you are. Sign in with a key of it.";
+            return Err(refused("no_person", why));
+        };
+        let made = made_of(account, served.account(person))?;
+        served.takes(&made)?;
+        let (sealed, seconds) = served.seal.close(&made, who, now())?;
+        let shown = self.told(made.shown());
+        Ok((shown, Browser::Keep { sealed, seconds }))
     }
 
-    fn keep(&self, account: &Account) -> Result<Value, BlokError> {
-        self.accounts.keep(account)
+    fn forget(&self) -> Result<(Value, Browser), BlokError> {
+        Ok(match &self.0 {
+            Place::Here { accounts, .. } => (self.told(accounts.forget()?), Browser::Same),
+            Place::Published { .. } => (self.told(json!({ "set": false })), Browser::Forget),
+        })
     }
 
-    fn forget(&self) -> Result<Value, BlokError> {
-        self.accounts.forget()
-    }
-
-    async fn write(&self, ask: Ask, known: Known) -> Result<Value, BlokError> {
-        let Some(account) = self.accounts.read() else {
+    async fn write(&self, person: Person, ask: Ask, known: Known) -> Result<Value, BlokError> {
+        let Some(account) = self.account_of(&person) else {
             let why = "There is no AI key. Save yours in the settings first.";
             return Err(refused("no_ai_key", why));
         };
@@ -88,14 +308,20 @@ impl Assistant for OwnModel {
             let why = format!("Say what you want in up to {LONGEST_WORDS} characters.");
             return Err(refused("invalid_words", why));
         }
-        let _turn = self.turn.try_lock().map_err(|_| {
-            let why = "Another window is asking. Wait for its answer.";
-            BlokError::new("already_asking", why, NODE, ErrorCategory::Conflict)
-        })?;
-        let desk = Desk::new(self, &ask, &known)?;
+        if matches!(self.0, Place::Published { .. }) && once_read(&ask.text) > READ_MOST {
+            let why = "This workflow is too large to ask about. Edit it in your editor.";
+            return Err(refused("ai_too_long", why));
+        }
+        let _turn = self.turn(&person)?;
+        let desk = Desk::new(self, &ask, &known, &self.texts().await?)?;
         let first = desk.brief(words);
-        let tools: Vec<Value> = serde_json::from_str(TOOLS).unwrap_or_default();
-        let mut chat = Chat::new(&account, PROMPT.to_owned(), &tools, &first)?;
+        let mut chat = Chat::new(
+            &account,
+            self.reaches(),
+            self.prompt(),
+            &self.tools(),
+            &first,
+        )?;
         let answer = tokio::time::timeout(WHOLE_ASK, desk.converse(&mut chat)).await;
         let mut answer = answer.map_err(|_| {
             let why = "The model took too long. Ask for less at a time.";
@@ -135,17 +361,23 @@ struct Proposal {
 }
 
 impl<'a> Desk<'a> {
-    fn new(of: &'a OwnModel, ask: &Ask, known: &'a Known) -> Result<Self, BlokError> {
+    fn new(
+        of: &'a OwnModel,
+        ask: &Ask,
+        known: &'a Known,
+        texts: &Texts,
+    ) -> Result<Self, BlokError> {
         let Ok(Value::Object(now)) = serde_json::from_str(&ask.text) else {
             let why = "The workflow is not a JSON object.";
             return Err(refused("invalid_workflow", why));
         };
-        let queries = load_queries(&of.dir).unwrap_or_default();
-        let templates = load_templates(&of.dir).unwrap_or_default();
+        let Texts {
+            queries, templates, ..
+        } = texts;
         let mut names: BTreeSet<&str> = known.nodes.iter().map(|node| node.id.as_str()).collect();
         names.extend(known.workflows.iter().map(|workflow| workflow.id.as_str()));
         names.extend(known.connections.iter().map(String::as_str));
-        names.extend(queries.keys().chain(templates.keys()).map(String::as_str));
+        names.extend(queries.keys().chain(templates).map(String::as_str));
         let (mut shown, mask) =
             Mask::over(&Value::Object(now.clone()), &|text| names.contains(text));
         if let Some(fields) = shown.as_object_mut() {
@@ -156,8 +388,8 @@ impl<'a> Desk<'a> {
             "workflows": known.workflows.iter()
                 .map(|one| json!({ "id": one.id, "description": one.description, "input": one.input }))
                 .collect::<Vec<_>>(),
-            "queries": queries_of(&of.dir, &queries),
-            "templates": templates.keys().collect::<Vec<_>>(),
+            "queries": queries_of(texts),
+            "templates": templates,
             "connections": known.connections,
         });
         Ok(Self {
@@ -231,13 +463,20 @@ impl<'a> Desk<'a> {
             },
             "bring" => self.bring(&text("kind"), &text("name")).await,
             "node_contract" => self.contract(&text("id")).await,
-            name @ ("search_catalog" | "guide") => self.tool(name, input).await,
+            "guide" => match crate::mcp::guide::read(input["topic"].as_str()) {
+                Ok(text) => Did::Told(text),
+                Err(err) => Did::Wrong(err.message),
+            },
+            name @ "search_catalog" => self.tool(name, input).await,
             other => Did::Wrong(format!("There is no tool \"{other}\".")),
         }
     }
 
     async fn tool(&self, name: &str, input: Value) -> Did {
-        match self.of.tools.call(name, input).await {
+        let Place::Here { tools, .. } = &self.of.0 else {
+            return Did::Wrong(LACKS.to_owned());
+        };
+        match tools.call(name, input).await {
             Ok(text) => Did::Told(text),
             Err(err) => Did::Wrong(self.hide(&err.message)),
         }
@@ -262,7 +501,10 @@ impl<'a> Desk<'a> {
         if self.known.nodes.iter().any(|node| node.id == name) {
             return Did::Wrong(format!("The project has {name} already."));
         }
-        match self.of.tools.offers(of, name).await {
+        let Place::Here { tools, .. } = &self.of.0 else {
+            return Did::Wrong(LACKS.to_owned());
+        };
+        match tools.offers(of, name).await {
             Ok(true) => Did::Over(json!({ "needs": { "kind": kind, "name": name } })),
             Ok(false) => Did::Wrong(format!(
                 "The catalog has no {kind} {name}. Find it with search_catalog."
@@ -293,7 +535,8 @@ impl<'a> Desk<'a> {
         let mut made = Value::Object(made);
         let unknown = |mark: String| format!("There is no {mark}. Write the text itself.");
         self.mask.restore(&mut made).map_err(unknown)?;
-        let checked = checked(&self.known.check, format!("{made:#}\n")).await?;
+        let checked = (self.known.check)(format!("{made:#}\n")).await;
+        let checked = checked.ok_or("The check stopped halfway. Propose again.")?;
         let problems = &checked["problems"];
         let is_there = |code: &str| list(problems).iter().any(|one| one["code"] == code);
         if is_there("unknown-node") || is_there("unreadable-file") {
@@ -318,20 +561,16 @@ impl<'a> Desk<'a> {
     }
 
     fn hide(&self, message: &str) -> String {
-        let here = self.of.dir.to_string_lossy();
-        self.mask.hide(&message.replace(here.as_ref(), "."))
+        let Place::Here { dir, .. } = &self.of.0 else {
+            return self.mask.hide(message);
+        };
+        self.mask
+            .hide(&message.replace(dir.to_string_lossy().as_ref(), "."))
     }
 }
 
 fn list(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
-}
-
-/// Away from the requests: it reads the project's files.
-async fn checked(check: &Check, text: String) -> Result<Value, String> {
-    let check = Check::clone(check);
-    let done = tokio::task::spawn_blocking(move || check(&text)).await;
-    done.map_err(|_| "The check stopped halfway. Propose again.".to_owned())
 }
 
 /// A node in the list: its id, what it does and what it needs.
@@ -359,11 +598,10 @@ fn whole(node: &NodeContract) -> Value {
 }
 
 /// Each query's parameters and columns, never its text, where somebody may have written a value.
-fn queries_of(dir: &Path, texts: &BTreeMap<String, String>) -> Vec<Value> {
-    let rows = query_rows(dir);
-    let (parsed, _) = blok_engine::queries::named_queries(texts);
+fn queries_of(texts: &Texts) -> Vec<Value> {
+    let (parsed, _) = blok_engine::queries::named_queries(&texts.queries);
     let told = parsed.iter().map(|(name, query)| {
-        let columns = rows.iter().find_map(|(of, row)| match row {
+        let columns = texts.rows.iter().find_map(|(of, row)| match row {
             Shape::Object(row) if of == name => {
                 Some(row.fields.iter().map(|f| &f.name).collect::<Vec<_>>())
             }
