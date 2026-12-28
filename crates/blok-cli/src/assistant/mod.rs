@@ -45,10 +45,9 @@ fn refused(code: &str, why: impl Into<String>) -> BlokError {
     BlokError::new(code, why.into(), NODE, ErrorCategory::Validation)
 }
 
-/// Asks at once in the Studio of published apps. Each takes about 12 MB at most (its conversation,
-/// the request made of it, the workflow twice and a proposal), and together they fit in the quarter
-/// of the memory that the Studio of many projects leaves alone.
-const AT_ONCE: usize = 8;
+/// Asks at once in the Studio of published apps. Three that fill all they may took about 60 MB, so
+/// together they fit in the quarter of the memory that the Studio of many projects leaves alone.
+const AT_ONCE: usize = 6;
 /// Of them, those of one project, so that no project keeps the others waiting.
 const OF_A_PROJECT: usize = 3;
 /// The most a workflow may take once read: past it no model writes it whole either.
@@ -680,7 +679,6 @@ mod tests {
         assert_eq!(code(take("d", "shop")), "studio_busy");
         assert_eq!(code(take("a", "bank")), "already_asking");
         held.extend(["d", "e", "f"].map(|who| take(who, "bank").unwrap()));
-        held.extend(["g", "h"].map(|who| take(who, "farm").unwrap()));
         assert_eq!(code(take("i", "farm")), "studio_busy");
         held.remove(0);
         assert!(take("i", "shop").is_ok());

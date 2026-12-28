@@ -280,9 +280,9 @@ saves it. `blokctl dev` has these routes, and so has a published Studio that [ed
   request stops it too.
 - **An answer that takes over 15 seconds starts with spaces**, so that no proxy gives up on it, and its status is then 200 even when it fails: look for
   `error` in the body.
-- In a published Studio the model never answers `needs`, since nothing is brought in there, and it is not told the templates nor the columns of a query. Eight
+- In a published Studio the model never answers `needs`, since nothing is brought in there, and it is not told the templates nor the columns of a query. Six
   people ask at once at most, three of them in one project (`409 studio_busy`).
-- **A conversation takes 4 MB at most**, counted here whatever the provider says, and one answer 32 calls (`ai_too_long`).
+- **A conversation takes 2 MB at most**, counted here whatever the provider says, and one answer 32 calls (`ai_too_long`).
 - Errors: `invalid_ai_account`, `no_ai_key`, `ai_key_refused`, `ai_model_unknown`, `ai_limit`, `ai_refused`, `ai_declined`, `ai_too_long`, `ai_unavailable` (502), and
   `nothing_proposed`, whose `message` is what the model said instead.
 

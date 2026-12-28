@@ -1813,7 +1813,17 @@ async fn a_hostile_model_costs_the_studio_little() {
         let largest = *largest.lock().unwrap();
         assert!(largest < 5 << 20, "{calls} calls: a request of {largest}");
     }
+    // As many at once as a project may have.
+    let mut browsers = Vec::new();
+    for who in ["bia", "caio", "davi"] {
+        let cookie = asking.enters(&cloud, who, &["see", "edit"]).await;
+        browsers.push(format!("{cookie}; {}", asking.keeps(&cloud, &cookie).await));
+    }
+    let asks = browsers.iter().map(|cookie| asking.ask(&cloud, cookie));
+    for (status, said) in futures::future::join_all(asks).await {
+        assert_eq!((status, &said["error"]), (422, &json!("ai_too_long")));
+    }
     let took = peak(&cloud) - before;
-    assert!(took < 64, "it took {took} MB");
+    assert!(took < 96, "it took {took} MB");
     cloud.done().await;
 }

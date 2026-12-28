@@ -19,7 +19,7 @@ const MAX_TOKENS: u32 = 16_000;
 const MAX_BODY: usize = 512 << 10;
 /// What a whole conversation may take, counted here and not as the provider says. An answer counts as
 /// what it takes once read: a short text of many brackets takes far more than its size.
-const MAX_KEPT: usize = 4 << 20;
+const MAX_KEPT: usize = 2 << 20;
 /// What a block of the conversation takes besides its text.
 const EACH: usize = 1_000;
 const ONE_ANSWER: Duration = Duration::from_mins(3);

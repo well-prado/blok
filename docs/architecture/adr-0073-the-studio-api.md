@@ -425,4 +425,4 @@ The Studio of BLOK-547 opens a project by its database alone, so three screens w
   already sent, so a late error comes with 200 and the page looks at the body. An event stream would say the same with a second protocol for one route.
 - **The check waits for its turn like any other.** An ask holds no memory of the shared Studio while the model writes, and stops when the session ends.
 - **The person's AI is not trusted either (BLOK-713, BLOK-714).** Its address is whatever somebody typed. So the calls of an answer, the size of the conversation, what a mark may
-  add and the asks of one project are limited here, and none of them by the usage that the provider tells. Eight asks then fit in the memory nobody else counts on.
+  add and the asks of one project are limited here, and none of them by the usage that the provider tells. Six asks then fit in the memory nobody else counts on.
