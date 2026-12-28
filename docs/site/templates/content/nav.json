@@ -297,6 +297,11 @@
         "title": "BLOK Cloud"
       },
       {
+        "href": "/docs/guides-pipelines",
+        "slug": "guides-pipelines",
+        "title": "Deploying from your own pipeline"
+      },
+      {
         "href": "/docs/guides-deploy",
         "slug": "guides-deploy",
         "title": "Deploying an app"
