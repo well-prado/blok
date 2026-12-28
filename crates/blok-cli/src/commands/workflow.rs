@@ -276,12 +276,24 @@ async fn query_types_report(
     out: &mut Report,
 ) -> Vec<String> {
     use crate::commands::query_types::{
-        check_query_steps, describe_project, lost_types, type_query_steps, write_query_types,
+        check_query_steps, describe_project, lost_types, null_json_reads, type_query_steps,
+        write_query_types,
     };
     match describe_project(project_dir, &loaded.queries, db).await {
         Ok(report) => {
             let mut problems =
                 check_query_steps(project_dir, &loaded.workflows, &report, db.is_some());
+            if db.is_some() {
+                let contracts = with_system_contracts(&loaded.contracts);
+                let workflows = loaded.workflows.clone();
+                let found =
+                    null_json_reads(workflows, &contracts, &loaded.queries, &report.columns);
+                let head = format!(
+                    "\nNull JSON: {} warning(s); a jsonb column of these queries has no type of its own and may be null. Prove it is there, or type the column in the step's \"output\".\n",
+                    found.len()
+                );
+                out.findings(false, &head, found);
+            }
             type_query_steps(&mut loaded.workflows, &report.columns);
             let lost = match db {
                 Some(_) => 0,

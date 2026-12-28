@@ -11,6 +11,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.48] — 2026-12-28
+
+What building a delivery app on BLOK 3 found: commands that keep your files as you wrote them, and a check and a log that tell the truth sooner.
+
+### Added
+
+- **`blokctl check --db` warns about a read inside a `jsonb` column that may be null (BLOK-741)**: `${quote.rows.0.slot.from}` failed the run with `workflow_ref` the first
+  time `slot` was null, and nothing said so before. Prove it is there with an `if` or a `fail`, or type the column in the step's `output`.
+
 ### Changed
 
 - **An app that waits for its database at boot says where the time went (BLOK-737)**: `blok: the database answered after 12.1 s (its name was found after 11.9 s)`, and a wait

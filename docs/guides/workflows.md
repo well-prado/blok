@@ -215,6 +215,9 @@ template against the contracts, and refuses a name or a type that does not fit.
 A step that was skipped has no output, so whatever reads it needs the same `if`, or asks `${discount} != null` first.
 `blokctl check` says so when one is missing.
 
+The same goes for a value that may be null. `blokctl check` refuses `${order.rows.0.customer.name}` when `customer` may be null, and with `--db`
+warns when `customer` is a `jsonb` column, whose type the database does not know. Test it with an `if` or a `fail`, or give the column a type in the step's `output`.
+
 To end the run on purpose, use a `fail` entry. Its code goes in the trigger's `errors` like any other:
 
 ```json
