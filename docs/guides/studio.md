@@ -235,9 +235,11 @@ blokctl studio serve --tickets https://cloud.example.com --host 0.0.0.0 --port 4
   `"git": { "repository": "ana/shop", "branch": "main", "folder"?, "publish"?, "api"?, "token" }`. Make the token for that repository alone and
   short: every ticket brings a new one, and it stays in memory. Without `git`, `edit` is not given.
 - **A repository elsewhere than on github.com goes in `git_server`**, never in `git`:
-  `"git_server": { "server": "gitlab", "url": "https://git.example.com", "repository", "branch", "publish"?, "user"?, "token" }`, or `"server": "github"` with
+  `"git_server": { "server": "gitlab", "url": "https://git.example.com", "repository", "branch", "publish"?, "user"?, "ca"?, "token" }`, or `"server": "github"` with
   `"api"` for GitHub Enterprise. A Studio from before 3.0.0-beta.46 reads only `git` and would send the token to GitHub. An address in Studio's own
-  network (`10.0.0.5`, `localhost`, by a name too) is refused, and so is any redirect to it.
+  network (`10.0.0.5`, `localhost`, by a name too) is refused, and so is any redirect to it. `ca` is the
+  certificate (PEM) of a company's own authority, trusted for that project alone. When the server refuses the token, the page asks the panel for another
+  ticket and tries once more, so a token the panel renews may end at any time.
 - **Workflows and nodes come from the project's last release**, which `serve` keeps in the database, so they are what runs and not what a folder has.
 - **It changes nothing of a project's tables.** An app on a BLOK older than this feature is told to publish again.
 - Database addresses, keys and sessions stay in memory and out of the log. When the service restarts, the page asks for another ticket.

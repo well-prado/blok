@@ -109,6 +109,8 @@ struct Where {
     publish: Option<StudioPublish>,
     /// Somebody else named the server: it is refused inside this process's own network.
     guarded: bool,
+    /// The authority (PEM) its certificate is of, when that is not a public one.
+    ca: Option<String>,
 }
 
 impl Where {
@@ -164,6 +166,7 @@ impl Where {
             server,
             url,
             guarded: false,
+            ca: None,
             repository: git.repository.clone(),
             branch: format!("blok-studio/{base}"),
             base,
@@ -339,6 +342,7 @@ impl Git {
         "the panel".clone_into(&mut at.kept_in);
         // An address that somebody else named, and not one of the services everybody knows.
         at.guarded = !trying && (git.url.is_some() || git.api.is_some());
+        at.ca.clone_from(&git.ca);
         let secrets = FromPanel {
             token,
             user: git.user.clone(),

@@ -1,4 +1,4 @@
-import { v1 } from "@/api/client";
+import { renewsWith, v1 } from "@/api/client";
 import type { About } from "@/api/types";
 
 /** What the page and the panel around it say to each other (docs/guides/studio.md). */
@@ -47,4 +47,5 @@ export const needsTicket = (about: Pick<About, "ticketsFrom" | "signedIn"> | und
 export async function enter(panel: string): Promise<void> {
 	await v1("/session", { method: "POST", body: { ticket: await askTicket(panel) } });
 	came = true;
+	renewsWith(() => enter(panel));
 }

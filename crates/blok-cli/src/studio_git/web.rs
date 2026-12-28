@@ -103,6 +103,16 @@ impl Web {
             .timeout(TIMEOUT)
             .user_agent("blok-studio")
             .redirect(Policy::custom(hop));
+        if let Some(pem) = &at.ca {
+            client = blok_server::with_authority(client, pem).ok_or_else(|| {
+                let why = "The certificate of the Git server's authority cannot be read.";
+                refuse(
+                    "invalid_studio_git",
+                    ErrorCategory::Configuration,
+                    why.to_owned(),
+                )
+            })?;
+        }
         if let Some(guard) = &guard {
             client = blok_server::outbound::guarded(client, guard);
         }
@@ -387,12 +397,24 @@ mod tests {
     use crate::studio_git::FromPanel;
 
     fn web(server: &str, url: &str, guarded: bool) -> Web {
+        made(server, url, guarded, None).unwrap()
+    }
+
+    fn made(server: &str, url: &str, guarded: bool, ca: Option<&str>) -> Result<Web, BlokError> {
         let git = json!({ "server": server, "url": url, "repository": "ana/shop" });
         let mut at = Where::read(&serde_json::from_value(git).unwrap()).unwrap();
         at.guarded = guarded;
+        at.ca = ca.map(str::to_owned);
         let token = Arc::new(blok_server::studio_api::gate::GitToken::default());
         token.set("a-token");
-        Web::new(&at, Arc::new(FromPanel { token, user: None })).unwrap()
+        Web::new(&at, Arc::new(FromPanel { token, user: None }))
+    }
+
+    #[test]
+    fn an_authority_that_does_not_read_is_said_and_not_left_out() {
+        let of = |ca| made("gitlab", "https://git.example.com", true, ca).err();
+        assert_eq!(of(Some("nothing")).unwrap().code, "invalid_studio_git");
+        assert!(of(None).is_none());
     }
 
     /// CLOUD-627: a panel's customer names their server, and it is never one beside Studio.

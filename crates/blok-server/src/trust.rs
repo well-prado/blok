@@ -31,6 +31,12 @@ pub fn with_extra_roots(builder: ClientBuilder) -> ClientBuilder {
     trusting(builder, &EXTRA)
 }
 
+/// `builder`, which also trusts the authorities in `pem`; `None` when none of it can be read.
+pub fn with_authority(builder: ClientBuilder, pem: &str) -> Option<ClientBuilder> {
+    let found = usable(Certificate::from_pem_bundle(pem.as_bytes()).ok()?);
+    (!found.is_empty()).then(|| trusting(builder, &found))
+}
+
 fn trusting(builder: ClientBuilder, roots: &[Certificate]) -> ClientBuilder {
     roots
         .iter()

@@ -88,6 +88,9 @@ pub struct GrantedGit {
     /// Bitbucket: the email of the account the token is of, for an API token.
     #[serde(default)]
     pub user: Option<String>,
+    /// The authority (PEM) of a server whose certificate no public one signed.
+    #[serde(default)]
+    pub ca: Option<String>,
     /// The narrowest there is, and short where the server has such: each ticket brings one.
     pub token: String,
 }
@@ -103,7 +106,7 @@ impl std::fmt::Debug for GrantedGit {
 
 impl GrantedGit {
     /// What makes it another project to open; the token does not.
-    pub(super) fn parts(&self) -> [&str; 8] {
+    pub(super) fn parts(&self) -> [&str; 9] {
         [
             &self.repository,
             &self.branch,
@@ -113,6 +116,7 @@ impl GrantedGit {
             self.server.as_deref().unwrap_or_default(),
             self.url.as_deref().unwrap_or_default(),
             self.user.as_deref().unwrap_or_default(),
+            self.ca.as_deref().unwrap_or_default(),
         ]
     }
 }
