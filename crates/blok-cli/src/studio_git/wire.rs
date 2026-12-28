@@ -7,9 +7,10 @@ use std::sync::Arc;
 
 use blok_domain::{BlokError, ErrorCategory};
 use reqwest::{Method, Url};
+use tokio::sync::OwnedSemaphorePermit;
 
 use super::disk::Disk;
-use super::pack::{self, NewObject, Oid, Store};
+use super::pack::{self, NewObject, Oid, Store, Work};
 use super::refuse;
 use super::web::{Web, away_of};
 
@@ -231,8 +232,8 @@ impl Wire {
         if wants.is_empty() {
             return Store::empty();
         }
-        let _room = self.disk.take(PACK_MOST + pack::STORE_MOST).await?;
-        self.fetch_in_room(wants, part).await
+        let room = self.disk.take(PACK_MOST + pack::STORE_MOST).await?;
+        self.opened(wants, part, Some(room)).await
     }
 
     /// The same, for who has room on the disk already.
@@ -240,6 +241,16 @@ impl Wire {
         &self,
         wants: &[Oid],
         part: Part,
+    ) -> Result<Store, BlokError> {
+        self.opened(wants, part, None).await
+    }
+
+    /// `room` goes with the files, also while they are opened for somebody who left.
+    async fn opened(
+        &self,
+        wants: &[Oid],
+        part: Part,
+        room: Option<OwnedSemaphorePermit>,
     ) -> Result<Store, BlokError> {
         if wants.is_empty() {
             return Store::empty();
@@ -285,7 +296,15 @@ impl Wire {
         }
         let mut file = reading.file;
         file.seek(SeekFrom::Start(0)).map_err(io)?;
-        let read = tokio::task::spawn_blocking(move || Store::read(file)).await;
+        let most = match part {
+            // Twice as many come from two branches, and the server may send a few more.
+            Part::History(back) => Some(back.saturating_mul(2) + 1_000),
+            Part::Trees | Part::Objects => None,
+        };
+        let waiting = pack::Waiting::default();
+        let work = Work::new(most, Arc::clone(&waiting.0));
+        let read = move || Store::read(file, work).map(|store| store.in_room(room));
+        let read = tokio::task::spawn_blocking(read).await;
         let read = read.map_err(|e| BlokError::unexpected(format!("{e}"), super::NODE))?;
         read.map_err(|why| match why {
             pack::Bad::TooLarge => self.too_large(),

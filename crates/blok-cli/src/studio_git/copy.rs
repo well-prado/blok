@@ -16,8 +16,8 @@ use crate::commands::studio_files::{DRAFTS, Files, LAYOUT};
 use crate::project::cli_io;
 
 /// A file larger than this is no workflow or handler.
-const FILE_MOST: u64 = 2 * 1024 * 1024;
-const ALL_MOST: u64 = 64 * 1024 * 1024;
+pub(super) const FILE_MOST: u64 = 2 * 1024 * 1024;
+pub(super) const ALL_MOST: u64 = 64 * 1024 * 1024;
 /// Of what a commit may hold, which one change may read whole. The text of 1,000 workflows is under
 /// 7 MB.
 const OURS_MOST: u64 = 16 * 1024 * 1024;

@@ -2,7 +2,7 @@
 //! written by Git's own protocol, the same on all of them; only its pull requests, its rules and
 //! its tests are asked of the API each has.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Seek, SeekFrom, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ use zip::write::SimpleFileOptions;
 
 use super::bitbucket::Bitbucket;
 use super::bitbucket_server::BitbucketServer;
-use super::copy::is_read;
+use super::copy::{ALL_MOST, FILE_MOST, is_read};
 use super::disk::Disk;
 use super::gitlab::GitLab;
 use super::host::{FileGap, Files, Gap, Host, Joined, Made, NewCommit, Pull, Tests, Tip};
@@ -29,6 +29,12 @@ use super::{Server, Where, branch_protected, refuse};
 const BACK: [u32; 2] = [1_000, 50_000];
 /// Files whose changed lines are counted.
 const COUNTED: usize = 200;
+/// A longer text is a file somebody made with a program, and its lines are not counted.
+const TEXT_COUNTED: usize = 512 * 1024;
+/// The files after this long have no count: the server chose what they hold.
+const COUNTING_MOST: Duration = Duration::from_secs(5);
+/// Commits that are shown, the newest.
+const SHOWN: usize = 1_000;
 /// The rules of a branch seldom change, and publishing asks its server again.
 const RULES_FOR: Duration = Duration::from_secs(30);
 
@@ -64,6 +70,19 @@ fn oid(name: &str) -> Result<Oid, BlokError> {
     Oid::read(name).ok_or_else(|| refuse("git_away", ErrorCategory::Dependency, why.to_owned()))
 }
 
+/// Does `work` on what a server sent beside the requests of others (BLOK-722).
+async fn beside<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, BlokError> + Send + 'static,
+) -> Result<T, BlokError> {
+    let done = tokio::task::spawn_blocking(work).await;
+    done.map_err(|e| BlokError::unexpected(format!("{e}"), super::NODE))?
+}
+
+/// The folder of the commit `name`.
+fn tree(store: &Store, name: Oid) -> Result<Oid, BlokError> {
+    trees::commit(store, name).map(|one| one.tree)
+}
+
 /// What `store` has of a file, as text.
 fn text_of(store: &Store, entry: Option<&Entry>) -> Option<String> {
     let entry = entry.filter(|entry| entry.is_plain())?;
@@ -88,7 +107,7 @@ fn moved(changed: Vec<Changed>) -> Vec<(Changed, Option<String>)> {
             from.insert(one.path.clone(), old);
         }
     }
-    let took: Vec<String> = from.values().cloned().collect();
+    let took: HashSet<String> = from.values().cloned().collect();
     let stays = changed.into_iter().filter(|one| !took.contains(&one.path));
     stays
         .map(|one| {
@@ -155,9 +174,11 @@ impl Elsewhere {
     /// The files between two commits, with how many lines each changed.
     async fn files(&self, from: Oid, to: Oid) -> Result<Vec<FileGap>, BlokError> {
         let store = self.wire.fetch(&[from, to], Part::Trees).await?;
-        let tree = |name: Oid| trees::commit(&store, &name.to_string()).map(|one| one.tree);
-        let changed = Trees::new(&store).changed(tree(from)?, tree(to)?)?;
-        let changed = moved(changed);
+        let changed = beside(move || {
+            let (from, to) = (tree(&store, from)?, tree(&store, to)?);
+            Trees::new(&store).changed(from, to).map(moved)
+        });
+        let changed = changed.await?;
         let both = changed.iter().take(COUNTED);
         let both = both
             .flat_map(|(one, _)| [&one.before, &one.after])
@@ -169,6 +190,11 @@ impl Elsewhere {
         wants.sort_unstable();
         wants.dedup();
         let texts = self.wire.fetch(&wants, Part::Objects).await?;
+        beside(move || Ok(Self::counted(changed, &texts))).await
+    }
+
+    fn counted(changed: Vec<(Changed, Option<String>)>, texts: &Store) -> Vec<FileGap> {
+        let until = Instant::now() + COUNTING_MOST;
         let shown = |(at, (one, from)): (usize, (Changed, Option<String>))| {
             let action = match (&one.before, &one.after) {
                 _ if from.is_some() => "move",
@@ -176,10 +202,17 @@ impl Elsewhere {
                 (_, None) => "delete",
                 _ => "edit",
             };
-            let count = (at < COUNTED && from.is_none()).then(|| {
-                let text = |entry: &Option<Entry>| text_of(&texts, entry.as_ref());
-                lines(text(&one.before).as_deref(), text(&one.after).as_deref())
-            });
+            let count = || {
+                let text = |entry: &Option<Entry>| text_of(texts, entry.as_ref());
+                let (before, after) = (text(&one.before), text(&one.after));
+                let long = |text: &Option<String>| {
+                    text.as_ref().is_some_and(|text| text.len() > TEXT_COUNTED)
+                };
+                let counts = !long(&before) && !long(&after);
+                counts.then(|| lines(before.as_deref(), after.as_deref()))
+            };
+            let counts = at < COUNTED && from.is_none() && Instant::now() < until;
+            let count = counts.then(count).flatten();
             let count = count.or_else(|| from.is_some().then_some((0, 0)));
             FileGap {
                 path: one.path,
@@ -189,7 +222,7 @@ impl Elsewhere {
                 removed: count.map(|(_, removed)| removed),
             }
         };
-        Ok(changed.into_iter().enumerate().map(shown).collect())
+        changed.into_iter().enumerate().map(shown).collect()
     }
 
     /// Sends a commit of `tree` and moves `branch` there from `old`; `None` when it was no longer
@@ -224,14 +257,22 @@ impl Elsewhere {
             .ok_or_else(|| self.apart())?
             .from;
         let store = self.wire.fetch(&[from, our, their], Part::Trees).await?;
-        let tree = |name: Oid| trees::commit(&store, &name.to_string()).map(|one| one.tree);
-        let mut all = Trees::new(&store);
-        let Ok(made) = all.joined(tree(from)?, tree(our)?, tree(their)?)? else {
+        let made = beside(move || {
+            let mut all = Trees::new(&store);
+            let trees = (
+                tree(&store, from)?,
+                tree(&store, our)?,
+                tree(&store, their)?,
+            );
+            let made = all.joined(trees.0, trees.1, trees.2)?;
+            Ok(made.ok().map(|made| (made, all.made)))
+        });
+        let Some((made, objects)) = made.await? else {
             return Ok(None);
         };
         let now = chrono::Utc::now().timestamp();
         let commit = trees::new_commit(made, &[our, their], (who, now), message);
-        Ok(Some((commit, all.made)))
+        Ok(Some((commit, objects)))
     }
 
     fn apart(&self) -> BlokError {
@@ -254,7 +295,7 @@ impl Elsewhere {
                 .wire
                 .fetch(&[base, studio], Part::History(back))
                 .await?;
-            known = trees::history(&store);
+            known = beside(move || Ok(trees::history(&store))).await?;
             if trees::apart(&known, base, studio).is_some() {
                 break;
             }
@@ -269,6 +310,8 @@ impl Elsewhere {
         store: &Store,
     ) -> std::io::Result<std::fs::File> {
         let mut zip = zip::ZipWriter::new(tempfile::tempfile()?);
+        // The same file may be there under many names: what is over is refused once it is opened.
+        let mut left = ALL_MOST;
         for (path, entry) in files {
             let options = SimpleFileOptions::default();
             let path = match folder {
@@ -277,8 +320,14 @@ impl Elsewhere {
             };
             // What is no text, or too large to have come, is there all the same: Studio says so.
             let body = entry.is_plain().then(|| store.get(entry.name, Kind::Blob));
+            let body = body.flatten().filter(|body| body.len() as u64 <= FILE_MOST);
+            let body = body.unwrap_or_else(|| vec![0xff]);
             zip.start_file(path, options)?;
-            zip.write_all(body.flatten().as_deref().unwrap_or(&[0xff]))?;
+            zip.write_all(&body)?;
+            let Some(less) = left.checked_sub(body.len() as u64) else {
+                break;
+            };
+            left = less;
         }
         let mut file = zip.finish()?;
         file.seek(SeekFrom::Start(0))?;
@@ -325,9 +374,10 @@ impl Host for Elsewhere {
         if apart.ahead.is_empty() {
             return Ok(None);
         }
-        let commits = apart.ahead.iter().map(|one| {
+        let shown = apart.ahead.len().saturating_sub(SHOWN);
+        let commits = apart.ahead.iter().skip(shown).map(|one| {
             let at = Some(one.at.saturating_mul(1000));
-            Made::new(one.name.to_string(), &one.message, &one.by, at)
+            Made::new(one.name.to_string(), &one.title, &one.by, at)
         });
         let joined = self.site.pulls(&self.wire.web, false).await?;
         Ok(Some(Gap {
@@ -344,32 +394,34 @@ impl Host for Elsewhere {
             .wire
             .fetch_in_room(&[oid(commit)?], Part::Trees)
             .await?;
-        let root = trees::commit(&store, commit)?.tree;
-        let mut trees = Trees::new(&store);
-        let project = trees.find(root, &self.at.folder)?;
-        let project = project.filter(Entry::is_folder);
-        let files = match project {
-            Some(project) => trees.files(project.name, &|path| is_read(path) || leads(path))?,
-            None => Vec::new(),
-        };
-        drop(trees);
-        drop(store);
+        let (name, folder) = (oid(commit)?, self.at.folder.clone());
+        let files = beside(move || {
+            let mut trees = Trees::new(&store);
+            let project = trees.find(tree(&store, name)?, &folder)?;
+            match project.filter(Entry::is_folder) {
+                Some(project) => trees.files(project.name, &|path| is_read(path) || leads(path)),
+                None => Ok(Vec::new()),
+            }
+        });
+        let files = files.await?;
         let plain = files.iter().filter(|(_, entry)| entry.is_plain());
         let mut wants: Vec<Oid> = plain.map(|(_, entry)| entry.name).collect();
         wants.sort_unstable();
         wants.dedup();
         let store = self.wire.fetch_in_room(&wants, Part::Objects).await?;
         let folder = self.at.folder.clone();
-        let zipped = move || Self::zipped(&folder, &files, &store);
-        let zipped = tokio::task::spawn_blocking(zipped).await;
-        let zipped = zipped.map_err(|e| BlokError::unexpected(format!("{e}"), super::NODE))?;
-        zipped.map_err(|e| crate::project::cli_io("keep the repository's files", &e))
+        let zipped = move || {
+            let zipped = Self::zipped(&folder, &files, &store);
+            zipped.map_err(|e| crate::project::cli_io("keep the repository's files", &e))
+        };
+        beside(zipped).await
     }
 
     async fn text(&self, path: &str, commit: &str) -> Result<Option<String>, BlokError> {
-        let store = self.wire.fetch(&[oid(commit)?], Part::Trees).await?;
-        let root = trees::commit(&store, commit)?.tree;
-        let Some(entry) = Trees::new(&store).find(root, path)?.filter(Entry::is_plain) else {
+        let (name, path) = (oid(commit)?, path.to_owned());
+        let store = self.wire.fetch(&[name], Part::Trees).await?;
+        let entry = beside(move || Trees::new(&store).find(tree(&store, name)?, &path));
+        let Some(entry) = entry.await?.filter(Entry::is_plain) else {
             return Ok(None);
         };
         let store = self.wire.fetch(&[entry.name], Part::Objects).await?;
@@ -382,8 +434,9 @@ impl Host for Elsewhere {
         let over = match &new.files {
             Files::Of(tip) | Files::Over(tip, _) => &tip.commit,
         };
-        let store = self.wire.fetch(&[oid(over)?], Part::Trees).await?;
-        let mut tree = trees::commit(&store, over)?.tree;
+        let over = oid(over)?;
+        let store = self.wire.fetch(&[over], Part::Trees).await?;
+        let mut root = tree(&store, over)?;
         let mut objects = Vec::new();
         if let Files::Over(_, changed) = &new.files {
             let mut names = BTreeMap::new();
@@ -394,14 +447,18 @@ impl Host for Elsewhere {
                 names.insert(path.clone(), blob.as_ref().map(|blob| blob.name));
                 objects.extend(blob);
             }
-            let mut all = Trees::new(&store);
-            tree = all.with(tree, &names)?;
-            objects.extend(all.made);
+            let made = beside(move || {
+                let mut all = Trees::new(&store);
+                Ok((all.with(root, &names)?, all.made))
+            });
+            let made = made.await?;
+            root = made.0;
+            objects.extend(made.1);
         }
         let parents = new.parents.iter().map(|parent| oid(parent));
         let parents: Vec<Oid> = parents.collect::<Result<_, _>>()?;
         let now = chrono::Utc::now().timestamp();
-        let commit = trees::new_commit(tree, &parents, (new.who, now), new.message);
+        let commit = trees::new_commit(root, &parents, (new.who, now), new.message);
         match self.push(&self.at.branch, new.end, commit, objects).await? {
             Ok(made) => Ok(Some(made.to_string())),
             Err(None) => Ok(None),

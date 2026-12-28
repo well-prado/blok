@@ -10,6 +10,17 @@ use super::refuse;
 
 /// Files that differ, or folders gone through: more is no change made in Studio.
 const MOST: usize = 5000;
+/// Of all that one look goes through, for a server that names the same folder again and again
+/// (BLOK-721): folders, what they have, their bytes, and the files that are listed.
+const FOLDERS_MOST: usize = MOST * 4;
+const ENTRIES_MOST: usize = 150_000;
+const BYTES_MOST: usize = 16 * 1024 * 1024;
+const FILES_MOST: usize = 50_000;
+/// Of the paths made of their names.
+const PATHS_MOST: usize = 8 * 1024 * 1024;
+/// Of a commit's words that are kept, in bytes: its first line, and who made it.
+const TITLE_MOST: usize = 300;
+const NAME_MOST: usize = 100;
 /// Folders in folders.
 const DEEP: usize = 100;
 const FILE: &[u8] = b"100644";
@@ -55,24 +66,27 @@ fn too_many() -> BlokError {
     refuse("git_too_large", ErrorCategory::Validation, why.to_owned())
 }
 
-fn read_folder(body: &[u8]) -> Option<Folder> {
+/// What a folder has, up to `most`.
+fn read_folder(body: &[u8], most: &mut usize) -> Result<Folder, BlokError> {
     let (mut left, mut folder) = (body, Folder::new());
     while !left.is_empty() {
-        let space = left.iter().position(|byte| *byte == b' ')?;
-        let end = left.iter().position(|byte| *byte == 0)?;
-        let name = left.get(space + 1..end)?;
-        let oid = left.get(end + 1..end + 21)?.try_into().ok()?;
-        let mode = left.get(..space)?.to_vec();
-        folder.insert(
-            name.to_vec(),
-            Entry {
-                mode,
-                name: Oid(oid),
-            },
-        );
-        left = left.get(end + 21..)?;
+        Left::take(most, 1)?;
+        let (name, entry, rest) = read_entry(left).ok_or_else(broken)?;
+        folder.insert(name.to_vec(), entry);
+        left = rest;
     }
-    Some(folder)
+    Ok(folder)
+}
+
+/// The first entry of a folder, its name, and what comes after it.
+fn read_entry(left: &[u8]) -> Option<(&[u8], Entry, &[u8])> {
+    let space = left.iter().position(|byte| *byte == b' ')?;
+    let end = left.iter().position(|byte| *byte == 0)?;
+    let entry = Entry {
+        mode: left.get(..space)?.to_vec(),
+        name: Oid(left.get(end + 1..end + 21)?.try_into().ok()?),
+    };
+    Some((left.get(space + 1..end)?, entry, left.get(end + 21..)?))
 }
 
 /// Git has them in order of name, where a folder's ends with `/`.
@@ -104,32 +118,49 @@ pub(super) struct Commit {
     pub parents: Vec<Oid>,
     pub by: String,
     pub at: i64,
-    pub message: String,
+    /// The first line of its message.
+    pub title: String,
+}
+
+/// The first `most` bytes of `words`, or a little less.
+fn cut(words: &[u8], most: usize) -> String {
+    let some = String::from_utf8_lossy(words.get(..most).unwrap_or(words));
+    some.trim_end_matches('\u{fffd}').chars().collect()
 }
 
 fn read_commit(name: Oid, body: &[u8]) -> Option<Commit> {
-    let text = String::from_utf8_lossy(body);
-    let (head, message) = text.split_once("\n\n").unwrap_or((&text, ""));
-    let of = |key: &str| {
-        let key = key.to_owned();
-        head.lines().filter_map(move |line| line.strip_prefix(&key))
-    };
-    let author = of("author ").next().unwrap_or_default();
-    let by = author.split(" <").next().unwrap_or_default();
-    // `Ana <ana@example.com> 1766880000 -0300`
-    let at = author.rsplit(' ').nth(1).and_then(|at| at.parse().ok());
+    let mut lines = body.split(|byte| *byte == b'\n');
+    let (mut tree, mut parents, mut by, mut at) = (None, Vec::new(), String::new(), None);
+    let named = |oid: &[u8]| std::str::from_utf8(oid).ok().and_then(Oid::read);
+    for line in lines.by_ref().take_while(|line| !line.is_empty()) {
+        if let Some(oid) = line.strip_prefix(b"tree ") {
+            tree = tree.or(Some(named(oid)?));
+        } else if let Some(oid) = line.strip_prefix(b"parent ") {
+            parents.push(named(oid)?);
+        } else if let Some(author) = line.strip_prefix(b"author ").filter(|_| at.is_none()) {
+            // `Ana <ana@example.com> 1766880000 -0300`
+            let end = author.iter().position(|byte| *byte == b'<');
+            by = cut(
+                author.get(..end.unwrap_or(author.len()))?.trim_ascii(),
+                NAME_MOST,
+            );
+            let when = author.rsplit(|byte| *byte == b' ').nth(1);
+            let when = when.and_then(|when| std::str::from_utf8(when).ok());
+            at = Some(when.and_then(|when| when.parse().ok()).unwrap_or_default());
+        }
+    }
+    parents.shrink_to_fit();
     Some(Commit {
         name,
-        tree: Oid::read(of("tree ").next()?)?,
-        parents: of("parent ").map(Oid::read).collect::<Option<_>>()?,
-        by: by.to_owned(),
+        tree: tree?,
+        parents,
+        by,
         at: at.unwrap_or_default(),
-        message: message.to_owned(),
+        title: cut(lines.next().unwrap_or_default(), TITLE_MOST),
     })
 }
 
-pub(super) fn commit(store: &Store, name: &str) -> Result<Commit, BlokError> {
-    let name = Oid::read(name).ok_or_else(broken)?;
+pub(super) fn commit(store: &Store, name: Oid) -> Result<Commit, BlokError> {
     let body = store.get(name, Kind::Commit);
     body.and_then(|body| read_commit(name, &body))
         .ok_or_else(broken)
@@ -172,18 +203,14 @@ pub(super) fn apart(known: &HashMap<Oid, Commit>, base: Oid, studio: Oid) -> Opt
             next.extend(&one.parents);
         }
     }
-    // Where Studio's branch took the other in, it met it twice: the later one counts.
-    let before_another = |name: &Oid| {
-        let mut older = HashSet::new();
-        let others = met.iter().filter(|other| *other != name);
-        let mut next: Vec<Oid> = others.copied().collect();
-        while let Some(one) = next.pop() {
-            let parents = known.get(&one).into_iter().flat_map(|one| &one.parents);
-            next.extend(parents.filter(|parent| older.insert(**parent)));
-        }
-        older.contains(name)
-    };
-    let last = met.iter().copied().filter(|name| !before_another(name));
+    // Where Studio's branch took the other in, it met it twice: the later one counts. A commit is
+    // never before itself, so one walk tells all that are before another.
+    let (mut older, mut next) = (HashSet::new(), Vec::from_iter(met.iter().copied()));
+    while let Some(one) = next.pop() {
+        let parents = known.get(&one).into_iter().flat_map(|one| &one.parents);
+        next.extend(parents.filter(|parent| older.insert(**parent)));
+    }
+    let last = met.iter().copied().filter(|name| !older.contains(name));
     let from = last.max_by_key(|name| known.get(name).map(|one| one.at))?;
     ahead.reverse();
     Some(Apart { from, ahead })
@@ -194,7 +221,28 @@ pub(super) struct Trees<'a> {
     pub store: &'a Store,
     /// The folders that were made, to be sent.
     pub made: Vec<NewObject>,
-    seen: usize,
+    left: Left,
+}
+
+/// What a look may still go through.
+struct Left {
+    folders: usize,
+    entries: usize,
+    bytes: usize,
+    paths: usize,
+}
+
+impl Left {
+    fn take(of: &mut usize, some: usize) -> Result<(), BlokError> {
+        *of = of.checked_sub(some).ok_or_else(too_many)?;
+        Ok(())
+    }
+
+    /// The path `name` under `under`.
+    fn path(&mut self, under: &str, name: &str) -> Result<String, BlokError> {
+        Self::take(&mut self.paths, under.len() + name.len())?;
+        Ok(format!("{under}{name}"))
+    }
 }
 
 /// The two sides changed the same file.
@@ -206,7 +254,12 @@ impl<'a> Trees<'a> {
         Self {
             store,
             made: Vec::new(),
-            seen: 0,
+            left: Left {
+                folders: FOLDERS_MOST,
+                entries: ENTRIES_MOST,
+                bytes: BYTES_MOST,
+                paths: PATHS_MOST,
+            },
         }
     }
 
@@ -214,16 +267,15 @@ impl<'a> Trees<'a> {
         let Some(name) = name else {
             return Ok(Folder::new());
         };
-        self.seen += 1;
-        if self.seen > MOST * 4 {
-            return Err(too_many());
-        }
+        Left::take(&mut self.left.folders, 1)?;
         let made = self.made.iter().find(|one| one.name == name);
         let body = match made {
             Some(one) => Some(one.body().to_vec()),
             None => self.store.get(name, Kind::Tree),
         };
-        body.and_then(|body| read_folder(&body)).ok_or_else(broken)
+        let body = body.ok_or_else(broken)?;
+        Left::take(&mut self.left.bytes, body.len())?;
+        read_folder(&body, &mut self.left.entries)
     }
 
     /// The entry `path` of the folder `root`.
@@ -259,7 +311,7 @@ impl<'a> Trees<'a> {
                 let Ok(name) = String::from_utf8(name) else {
                     continue;
                 };
-                let path = format!("{under}{name}");
+                let path = self.left.path(&under, &name)?;
                 if entry.is_folder() {
                     let path = format!("{path}/");
                     if wanted(&path) && path.matches('/').count() <= DEEP {
@@ -267,6 +319,9 @@ impl<'a> Trees<'a> {
                     }
                 } else if wanted(&path) {
                     files.push((path, entry));
+                    if files.len() > FILES_MOST {
+                        return Err(too_many());
+                    }
                 }
             }
         }
@@ -289,7 +344,7 @@ impl<'a> Trees<'a> {
                 if before == after {
                     continue;
                 }
-                let path = format!("{under}{}", String::from_utf8_lossy(&name));
+                let path = self.left.path(&under, &String::from_utf8_lossy(&name))?;
                 let folder = |one: &Option<Entry>| {
                     let folder = one.as_ref().filter(|one| one.is_folder());
                     folder.map(|one| one.name)
@@ -452,8 +507,13 @@ pub(super) fn new_commit(
 mod tests {
     use std::io::{Seek, Write};
 
-    use super::super::pack::write;
+    use super::super::pack::{Waiting, Work, write};
     use super::*;
+
+    fn opened(file: std::fs::File) -> Store {
+        let waiting = Waiting::default();
+        Store::read(file, Work::new(None, waiting.0.clone())).unwrap()
+    }
 
     type Files<'a> = &'a [(&'a str, &'a str)];
 
@@ -483,7 +543,7 @@ mod tests {
         let mut file = tempfile::tempfile().unwrap();
         file.write_all(&write(&all).unwrap()).unwrap();
         file.rewind().unwrap();
-        (Store::read(file).unwrap(), roots)
+        (opened(file), roots)
     }
 
     fn list(trees: &mut Trees<'_>, root: Oid) -> Vec<(String, Oid)> {
@@ -577,7 +637,7 @@ mod tests {
                 parents: parents.iter().map(|n| name(*n)).collect(),
                 by: String::new(),
                 at: i64::from(*n),
-                message: String::new(),
+                title: String::new(),
             };
             all.iter()
                 .map(|one_of| (name(one_of.0), one(one_of)))

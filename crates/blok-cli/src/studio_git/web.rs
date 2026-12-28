@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use blok_domain::{BlokError, ErrorCategory};
+use blok_engine::releases::once_read;
 use blok_engine::{SecretReader, SecretStore};
 use blok_server::OutboundGuard;
 use reqwest::redirect::Policy;
@@ -14,7 +15,9 @@ use super::{NODE, Server, Where, refuse};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// Nothing asked of its API is so large, unless somebody made it so.
-const ANSWER_MOST: usize = 16 * 1024 * 1024;
+const ANSWER_MOST: usize = 8 * 1024 * 1024;
+/// What that takes once read, whatever its text (BLOK-721).
+const READ_MOST: usize = 32 * 1024 * 1024;
 const HOPS_MOST: usize = 5;
 
 pub(super) struct Web {
@@ -250,7 +253,12 @@ impl Web {
     pub(super) async fn said(&self, answer: Response) -> Result<Said, BlokError> {
         let status = answer.status();
         let body = self.body(answer, ANSWER_MOST).await?;
-        let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        let text = std::str::from_utf8(&body).unwrap_or_default();
+        if once_read(text) > READ_MOST {
+            let why = format!("{} answered more than Studio reads at once.", self.label);
+            return Err(refuse("git_too_large", ErrorCategory::Validation, why));
+        }
+        let body = serde_json::from_str(text).unwrap_or(Value::Null);
         Ok(Said { status, body })
     }
 
@@ -303,7 +311,10 @@ impl Web {
         let text = String::from_utf8_lossy(&body);
         let said = Said {
             status: StatusCode::OK,
-            body: serde_json::from_str(&text).unwrap_or(Value::Null),
+            body: (once_read(&text) <= READ_MOST)
+                .then(|| serde_json::from_str(&text).ok())
+                .flatten()
+                .unwrap_or(Value::Null),
         };
         let mut why = said.message();
         // A page is for a browser.
@@ -415,6 +426,26 @@ mod tests {
         let of = |ca| made("gitlab", "https://git.example.com", true, ca).err();
         assert_eq!(of(Some("nothing")).unwrap().code, "invalid_studio_git");
         assert!(of(None).is_none());
+    }
+
+    /// BLOK-721: a map takes hundreds of times the bytes it came in.
+    #[tokio::test]
+    async fn an_answer_that_would_fill_the_memory_is_refused_before_it_is_read() {
+        let web = web("gitlab", "https://git.example.com", true);
+        let said = async |body: String| {
+            let answer = axum::http::Response::new(body);
+            web.said(Response::from(answer)).await
+        };
+        let small = format!("[{}{{}}]", "{\"a\":1},".repeat(900_000));
+        assert!(small.len() < ANSWER_MOST);
+        let long = "x".repeat(ANSWER_MOST + 1);
+        for body in [small, long] {
+            assert_eq!(said(body).await.err().unwrap().code, "git_too_large");
+        }
+        // As many merge requests as a page has, each with a long text.
+        let one = json!({ "iid": 1, "description": "x".repeat(20_000), "author": { "id": 1 } });
+        let page = said(json!(vec![one; 100]).to_string()).await.unwrap();
+        assert_eq!(page.body[99]["iid"], 1);
     }
 
     /// CLOUD-627: a panel's customer names their server, and it is never one beside Studio.

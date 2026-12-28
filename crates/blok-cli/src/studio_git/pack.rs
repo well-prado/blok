@@ -5,19 +5,24 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use blok_domain::BlokError;
 use flate2::bufread::ZlibDecoder;
 use sha1::{Digest, Sha1};
+use tokio::sync::OwnedSemaphorePermit;
 
 /// Of all the objects of a pack, opened.
 pub(super) const STORE_MOST: u64 = 160 * 1024 * 1024;
 /// A larger one is left out: no workflow, and no folder anybody looks at.
 const OBJECT_MOST: u64 = 8 * 1024 * 1024;
 const OBJECTS_MOST: u32 = 300_000;
-/// Of what is opened only to go past it.
-const PASSED_MOST: u64 = 1024 * 1024 * 1024;
+/// Of all that is opened, read again as a base and made, kept or not: a pack of a few bytes may ask
+/// for the same large object a hundred thousand times (BLOK-722).
+const WORK_MOST: u64 = 1024 * 1024 * 1024;
+const TIME_MOST: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) struct Oid(pub [u8; 20]);
@@ -91,6 +96,44 @@ pub(super) enum Bad {
     Disk(io::Error),
 }
 
+/// What opening one pack may still cost.
+pub(super) struct Work {
+    left: u64,
+    objects: u32,
+    until: Instant,
+    stopped: Arc<AtomicBool>,
+}
+
+impl Work {
+    /// Of a pack of up to `objects`, until `stopped`.
+    pub(super) fn new(objects: Option<u32>, stopped: Arc<AtomicBool>) -> Self {
+        Self {
+            left: WORK_MOST,
+            objects: objects.unwrap_or(OBJECTS_MOST).min(OBJECTS_MOST),
+            until: Instant::now() + TIME_MOST,
+            stopped,
+        }
+    }
+
+    fn spend(&mut self, bytes: u64) -> Result<(), Bad> {
+        self.left = self.left.checked_sub(bytes).ok_or(Bad::TooLarge)?;
+        if Instant::now() > self.until || self.stopped.load(Ordering::Relaxed) {
+            return Err(Bad::TooLarge);
+        }
+        Ok(())
+    }
+}
+
+/// Ends the work of whoever no longer waits for it: a thread is not stopped by itself.
+#[derive(Default)]
+pub(super) struct Waiting(pub Arc<AtomicBool>);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Place {
     kind: Kind,
@@ -103,21 +146,14 @@ pub(super) struct Store {
     file: Mutex<File>,
     end: u64,
     by_name: HashMap<Oid, Place>,
-}
-
-/// An object that says how it differs from another.
-struct Delta {
-    base: Oid,
-    offset: u64,
-    /// Where its instructions are in the store.
-    how: Place,
+    /// Its room on the disk, for as long as the file is there.
+    _room: Option<OwnedSemaphorePermit>,
 }
 
 /// The pack, while it is read.
 struct Source {
     file: BufReader<File>,
-    /// What was opened and dropped.
-    passed: u64,
+    work: Work,
 }
 
 impl Source {
@@ -165,16 +201,16 @@ impl Source {
         self.file.fill_buf().map_err(Bad::Disk)?;
         let mut packed = ZlibDecoder::new(&mut self.file);
         if size > OBJECT_MOST {
-            let left = PASSED_MOST.saturating_sub(self.passed);
-            let went = io::copy(&mut (&mut packed).take(left + 1), &mut io::sink());
-            let went = went.map_err(|_| Bad::Broken)?;
-            self.passed += went;
-            return if went > left {
-                Err(Bad::TooLarge)
-            } else {
-                Ok(None)
-            };
+            // Its size is only what it says: a part at a time.
+            loop {
+                let went = io::copy(&mut (&mut packed).take(OBJECT_MOST), &mut io::sink());
+                match went.map_err(|_| Bad::Broken)? {
+                    0 => return Ok(None),
+                    went => self.work.spend(went)?,
+                }
+            }
         }
+        self.work.spend(size)?;
         let mut body = Vec::new();
         let read = (&mut packed).take(size + 1).read_to_end(&mut body);
         read.map_err(|_| Bad::Broken)?;
@@ -195,6 +231,7 @@ impl Store {
             file: Mutex::new(tempfile::tempfile()?),
             end: 0,
             by_name: HashMap::new(),
+            _room: None,
         })
     }
 
@@ -202,24 +239,32 @@ impl Store {
         Self::new().map_err(|e| crate::project::cli_io("keep the repository's files", &e))
     }
 
+    /// The store that has `room` until it goes.
+    pub(super) fn in_room(self, room: Option<OwnedSemaphorePermit>) -> Self {
+        Self {
+            _room: room,
+            ..self
+        }
+    }
+
     /// Opens the pack in `file`.
-    pub(super) fn read(file: File) -> Result<Self, Bad> {
+    pub(super) fn read(file: File, work: Work) -> Result<Self, Bad> {
         let mut from = Source {
             file: BufReader::with_capacity(64 * 1024, file),
-            passed: 0,
+            work,
         };
         let head: [u8; 8] = from.exactly()?;
         if head != *b"PACK\0\0\0\x02" {
             return Err(Bad::Broken);
         }
         let count = u32::from_be_bytes(from.exactly()?);
-        if count > OBJECTS_MOST {
+        if count > from.work.objects {
             return Err(Bad::TooLarge);
         }
         let mut store = Self::new().map_err(Bad::Disk)?;
         // Where each object is in the pack: a delta names its base by that.
         let mut names: HashMap<u64, Oid> = HashMap::new();
-        let mut waiting: Vec<Delta> = Vec::new();
+        let mut waiting: HashMap<Oid, Vec<Place>> = HashMap::new();
         for _ in 0..count {
             let offset = from.at()?;
             let (kind, size) = from.head()?;
@@ -238,7 +283,7 @@ impl Store {
                 names.insert(offset, store.put(kind, &body)?);
             }
         }
-        store.settle(waiting, &mut names)?;
+        store.settle(waiting, &mut from.work)?;
         Ok(store)
     }
 
@@ -247,7 +292,7 @@ impl Store {
         from: &mut Source,
         (kind, size, offset): (u8, u64, u64),
         names: &mut HashMap<u64, Oid>,
-        waiting: &mut Vec<Delta>,
+        waiting: &mut HashMap<Oid, Vec<Place>>,
     ) -> Result<(), Bad> {
         let base = if kind == 7 {
             Some(Oid(from.exactly()?))
@@ -262,49 +307,52 @@ impl Store {
             return Ok(());
         };
         if self.by_name.contains_key(&base) {
-            if let Some((kind, body)) = self.changed(base, &how)? {
+            if let Some((kind, body)) = self.changed(base, &how, &mut from.work)? {
                 names.insert(offset, self.put(kind, &body)?);
             }
             return Ok(());
         }
         let how = self.keep(Kind::Blob, &how)?;
-        waiting.push(Delta { base, offset, how });
+        waiting.entry(base).or_default().push(how);
         Ok(())
     }
 
-    /// Those whose base came after them.
+    /// Those whose base came after them, each once: a base that came asks for the ones made of it.
     fn settle(
         &mut self,
-        mut waiting: Vec<Delta>,
-        names: &mut HashMap<u64, Oid>,
+        mut waiting: HashMap<Oid, Vec<Place>>,
+        work: &mut Work,
     ) -> Result<(), Bad> {
-        loop {
-            let before = waiting.len();
-            let mut still = Vec::new();
-            for one in waiting {
-                if !self.by_name.contains_key(&one.base) {
-                    still.push(one);
-                    continue;
-                }
-                let how = self.at(one.how).map_err(Bad::Disk)?;
-                if let Some((kind, body)) = self.changed(one.base, &how)? {
-                    names.insert(one.offset, self.put(kind, &body)?);
+        let known = waiting
+            .keys()
+            .filter(|base| self.by_name.contains_key(base));
+        let mut came: Vec<Oid> = known.copied().collect();
+        while let Some(base) = came.pop() {
+            for one in waiting.remove(&base).unwrap_or_default() {
+                work.spend(one.size as u64)?;
+                let how = self.at(one).map_err(Bad::Disk)?;
+                if let Some((kind, body)) = self.changed(base, &how, work)? {
+                    came.push(self.put(kind, &body)?);
                 }
             }
-            if still.is_empty() || still.len() == before {
-                return Ok(());
-            }
-            waiting = still;
         }
+        Ok(())
     }
 
     /// The object `base` after `how`.
-    fn changed(&self, base: Oid, how: &[u8]) -> Result<Option<(Kind, Vec<u8>)>, Bad> {
+    fn changed(
+        &self,
+        base: Oid,
+        how: &[u8],
+        work: &mut Work,
+    ) -> Result<Option<(Kind, Vec<u8>)>, Bad> {
         let Some(place) = self.by_name.get(&base).copied() else {
             return Ok(None);
         };
+        work.spend(place.size as u64)?;
         let base = self.at(place).map_err(Bad::Disk)?;
         let made = apply(&base, how)?;
+        work.spend(made.as_ref().map_or(0, Vec::len) as u64)?;
         Ok(made.map(|body| (place.kind, body)))
     }
 
@@ -471,7 +519,12 @@ mod tests {
     use std::io::{Seek, SeekFrom, Write};
     use std::process::{Command, Stdio};
 
-    use super::{Bad, Kind, NewObject, Oid, Store, apply, write};
+    use super::{Bad, Kind, NewObject, Oid, Store, Waiting, Work, apply, write};
+
+    fn opened(pack: &[u8]) -> Result<Store, Bad> {
+        let waiting = Waiting::default();
+        Store::read(file(pack), Work::new(None, waiting.0.clone()))
+    }
 
     fn file(bytes: &[u8]) -> std::fs::File {
         let mut file = tempfile::tempfile().unwrap();
@@ -492,7 +545,7 @@ mod tests {
         assert_eq!(objects[1].name.to_string(), known);
         assert_eq!(Oid::read(known), Some(objects[1].name));
         assert_eq!(Oid::read(&known.replace('b', "é")), None);
-        let store = Store::read(file(&write(&objects).unwrap())).unwrap();
+        let store = opened(&write(&objects).unwrap()).unwrap();
         for one in &objects {
             assert_eq!(store.get(one.name, Kind::Blob).unwrap(), one.body);
             assert!(store.get(one.name, Kind::Tree).is_none());
@@ -531,14 +584,14 @@ mod tests {
             let pack = git(&args, names.as_bytes());
             let all: usize = texts.iter().map(String::len).sum();
             assert!(pack.len() < all / 10, "it has deltas");
-            let store = Store::read(file(&pack)).unwrap();
+            let store = opened(&pack).unwrap();
             for (name, text) in names.lines().zip(&texts) {
                 let body = store.get(Oid::read(name).unwrap(), Kind::Blob).unwrap();
                 assert_eq!(body, text.as_bytes());
             }
             // Cut anywhere, it is refused and nothing breaks.
             for end in (0..pack.len() - 21).step_by(37) {
-                assert!(Store::read(file(&pack[..end])).is_err(), "{end}");
+                assert!(opened(&pack[..end]).is_err(), "{end}");
             }
         }
     }
@@ -568,7 +621,7 @@ mod tests {
     fn a_pack_that_promises_too_much_is_refused() {
         let mut pack = b"PACK\0\0\0\x02".to_vec();
         pack.extend_from_slice(&u32::MAX.to_be_bytes());
-        assert!(matches!(Store::read(file(&pack)), Err(Bad::TooLarge)));
-        assert!(matches!(Store::read(file(b"<html>")), Err(Bad::Broken)));
+        assert!(matches!(opened(&pack), Err(Bad::TooLarge)));
+        assert!(matches!(opened(b"<html>"), Err(Bad::Broken)));
     }
 }

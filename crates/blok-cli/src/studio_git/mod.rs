@@ -13,6 +13,8 @@ mod files;
 mod github;
 mod gitlab;
 mod host;
+#[cfg(test)]
+mod hostile;
 mod pack;
 mod publish;
 mod trees;
