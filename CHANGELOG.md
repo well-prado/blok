@@ -11,6 +11,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.46] — 2026-12-28
+
+An installer for Windows, more of n8n, folders of GitLab and Bitbucket on BLOK Cloud, and an app that finds its database sooner when it wakes.
+
+### Upgrade
+
+- In an app made with `blokctl new --blueprint saas` or `internal-tool`, add `"query": { "type": "object", "properties": { "returnTo": { "type":
+  "string" } } }` to the `http` trigger of `auth/page-login` and `auth/page-signup`, so that its pages pass `tsc` (BLOK-701).
+
 ### Added
 
 - **An installer for Windows (BLOK-703).** `irm https://raw.githubusercontent.com/well-prado/blok/main/install.ps1 | iex` checks the SHA-256, installs
@@ -33,8 +42,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
   "place" finds `open-meteo/search-place@1` first, not `google-docs/replace-text@1`. `node search` prints the 20 best and says how many more there are (BLOK-698).
 - The name of a block has the label "Block name" in Studio, so that it no longer reads like a field `name` of its node (BLOK-702).
 - The first page of an app made with `blokctl new --blueprint saas` or `internal-tool` leads to its resources, to sign in and to create an account (BLOK-699).
-- The sign-in and sign-up pages of those apps pass `tsc`. In an app you already have, add `"query": { "type": "object", "properties": { "returnTo": { "type":
-  "string" } } }` to the `http` trigger of `auth/page-login` and `auth/page-signup` (BLOK-701).
+- The sign-in and sign-up pages of those apps pass `tsc` (BLOK-701).
 - An app that wakes before its network does finds its Postgres within half a second of the network opening. `serve` opened one connection and
   the system asked again ever more rarely, so up to 8 s went by for nothing. It now says in the log when the database took over 1 s to answer (BLOK-695).
 - **Studio no longer shows an optional connection as one to fill in (BLOK-704).** Connections, its number in the menu and the notices listed in red the
