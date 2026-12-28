@@ -807,6 +807,7 @@ dependencies = [
  "chrono",
  "flate2",
  "futures",
+ "percent-encoding",
  "reqwest",
  "serde",
  "serde_json",

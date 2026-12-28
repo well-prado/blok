@@ -24,6 +24,11 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **A guide for deploying to BLOK Cloud from your own pipeline (CLOUD-626)**: ready files for GitLab CI, Bitbucket Pipelines and GitHub Actions, and what a
   runner in a closed network needs to reach ([docs/guides/pipelines.md](docs/guides/pipelines.md)).
 
+### Fixed
+
+- **A file of `public/` is found when its address arrives encoded (BLOK-725)**: `/%5Bid%5D-x.js` now gets `[id]-x.js`, and `%20` a space. A CDN encodes the
+  brackets a browser sends, so an Expo app with an `[id]` route broke on BLOK Cloud and worked locally. An encoded `..`, `/`, `\` or zero byte still names no file.
+
 ## [3.0.0-beta.46] — 2026-12-28
 
 An installer for Windows, more of n8n, folders of GitLab and Bitbucket on BLOK Cloud, and an app that finds its database sooner when it wakes.
