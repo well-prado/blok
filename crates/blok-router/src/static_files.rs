@@ -52,13 +52,22 @@ fn safe_relative(path: &str) -> Option<PathBuf> {
     let mut rel = PathBuf::new();
     for segment in path.split('/').filter(|s| !s.is_empty()) {
         let name = percent_decode_str(segment).decode_utf8().ok()?;
-        let hidden = name.starts_with('.') && name != ".well-known";
-        if hidden || name.contains(['/', '\\', '\0']) {
+        if is_hidden(&name) || name.contains(['/', '\\', '\0']) {
             return None;
         }
         rel.push(name.as_ref());
     }
     Some(rel)
+}
+
+fn is_hidden(name: &str) -> bool {
+    name.starts_with('.') && name != ".well-known"
+}
+
+/// Windows and macOS may give a hidden file a name that does not start with a dot (BLOK-730).
+fn hidden_by_another_name(inside: &Path) -> bool {
+    let mut names = inside.components().map(|c| c.as_os_str().to_string_lossy());
+    cfg!(any(windows, target_os = "macos")) && names.any(|name| is_hidden(&name))
 }
 
 /// A file of the folder, open, and what its headers say.
@@ -75,7 +84,8 @@ fn open(root: &Path, mut path: PathBuf) -> Option<Found> {
     }
     // A link that leads out of the folder is not served.
     let path = std::fs::canonicalize(&path).ok()?;
-    if !path.starts_with(std::fs::canonicalize(root).ok()?) || !path.is_file() {
+    let inside = path.strip_prefix(std::fs::canonicalize(root).ok()?).ok()?;
+    if hidden_by_another_name(inside) || !path.is_file() {
         return None;
     }
     let file = File::open(&path).ok()?;

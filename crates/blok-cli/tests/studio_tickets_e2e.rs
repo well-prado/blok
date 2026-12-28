@@ -1876,3 +1876,104 @@ async fn a_hostile_model_costs_the_studio_little() {
     assert!(took < 96, "it took {took} MB");
     cloud.done().await;
 }
+
+/// BLOK-732: the database of a project is its owner's, and may stop answering in the middle of a
+/// statement. The work that waits for it holds the memory all projects share, and must end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_that_goes_silent_keeps_nobody_else_out() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Ok(postgres) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let cloud = Cloud::on(Some(&postgres)).await;
+    let [shop, bank] = &cloud.apps;
+    let frozen = Arc::new(AtomicBool::new(false));
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = door.local_addr().unwrap().port();
+    let to = reqwest::Url::parse(&shop.dsn).unwrap();
+    let real = format!("{}:{}", to.host_str().unwrap(), to.port().unwrap_or(5432));
+    let ice = Arc::clone(&frozen);
+    tokio::spawn(async move {
+        loop {
+            let (client, _) = door.accept().await.unwrap();
+            let server = tokio::net::TcpStream::connect(&real).await.unwrap();
+            let ((mut cr, mut cw), (mut sr, mut sw)) = (client.into_split(), server.into_split());
+            let on = Arc::clone(&ice);
+            let ice = Arc::new(AtomicBool::new(false));
+            let mute = Arc::clone(&ice);
+            tokio::spawn(async move {
+                let mut buf = vec![0; 65536];
+                loop {
+                    let n = cr.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    if on.load(Ordering::Relaxed)
+                        && String::from_utf8_lossy(&buf[..n]).contains("blok_run")
+                    {
+                        mute.store(true, Ordering::Relaxed);
+                    }
+                    if sw.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            tokio::spawn(async move {
+                let mut buf = vec![0; 65536];
+                loop {
+                    let n = sr.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    while ice.load(Ordering::Relaxed) {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    if cw.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let mut dsn = to.clone();
+    dsn.set_host(Some("127.0.0.1")).unwrap();
+    dsn.set_port(Some(port)).unwrap();
+    let mut mine = Vec::new();
+    for id in ["p_1", "p_2"] {
+        let ticket = cloud.ticket(shop, EVERYTHING, |gives| {
+            gives["project"]["id"] = json!(id);
+            gives["database_url"] = json!(dsn.as_str());
+        });
+        let (status, said, cookie) = cloud.enter(id, &ticket).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+        mine.push((id, cookie));
+    }
+    let ticket = cloud.ticket(bank, EVERYTHING, |gives| {
+        gives["who"]["id"] = json!("usr_2")
+    });
+    let (_, _, victim) = cloud.enter("p_bank", &ticket).await;
+    let look = "/p_bank/__blok/api/v1/runs";
+    assert_eq!(cloud.get(look, &victim).await.0, StatusCode::OK);
+    frozen.store(true, Ordering::Relaxed);
+    let asks = mine.iter().flat_map(|one| [one, one]).map(|(id, cookie)| {
+        let url = format!("{}/{id}/__blok/api/v1/runs", cloud.studio.base);
+        Client::new()
+            .get(url)
+            .header("cookie", cookie)
+            .timeout(Duration::from_secs(3))
+            .send()
+    });
+    let left = futures::future::join_all(asks).await;
+    assert!(left.iter().all(Result::is_err), "the browser closed them");
+    // Each statement is given up after 20 s, and its memory is free for the others.
+    let began = Instant::now();
+    loop {
+        let (status, said) = cloud.get(look, &victim).await;
+        if status == StatusCode::OK {
+            break;
+        }
+        assert!(began.elapsed() < Duration::from_secs(40), "{status} {said}");
+    }
+    cloud.done().await;
+}

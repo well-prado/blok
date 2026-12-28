@@ -6,6 +6,7 @@
 // that stands for what their JSON takes once read, which can be far more than its text.
 
 use std::ops::ControlFlow;
+use std::time::{Duration, Instant};
 
 use sqlx_core::bytes::{Buf, BufMut, Bytes, BytesMut};
 
@@ -20,6 +21,10 @@ const TOO_LARGE: &[u8] = b"\"[TOO LARGE]\"";
 const OBJECT: usize = 600;
 const ITEM: usize = 32;
 
+/// How long one statement may take until its last answer (BLOK-732). `statement_timeout` is asked of
+/// the server, which is the customer's; a little more than what Studio asks for there.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(20);
+
 /// The limit of a connection, and what the statement it runs used of it.
 #[derive(Debug)]
 pub(crate) struct Answers {
@@ -27,6 +32,9 @@ pub(crate) struct Answers {
     used: usize,
     /// A row with a large value, until all of it arrived.
     row: Option<LargeRow>,
+    /// When the first answer of the statement was waited for. One that was too late leaves it as it
+    /// is, so that nothing more is waited for on this connection, which the pool then closes.
+    asked: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -47,7 +55,14 @@ impl Answers {
             max,
             used: 0,
             row: None,
+            asked: None,
         }
+    }
+
+    /// How much longer the statement's answers are waited for.
+    pub(crate) fn patience(&mut self) -> Duration {
+        let asked = self.asked.get_or_insert_with(Instant::now);
+        ANSWERS_WITHIN.saturating_sub(asked.elapsed())
     }
 
     /// The next message, or how much of it to wait for. `None` leaves an ordinary one to be read as
@@ -91,7 +106,10 @@ impl Answers {
     /// Counts a message in, and refuses the one that is too much.
     pub(crate) fn count(&mut self, message: &ReceivedMessage) -> Result<(), Error> {
         match message.format {
-            BackendMessageFormat::ReadyForQuery => self.used = 0,
+            BackendMessageFormat::ReadyForQuery => {
+                self.used = 0;
+                self.asked = None;
+            }
             BackendMessageFormat::DataRow => self.used += weight(&message.contents),
             _ => {}
         }
