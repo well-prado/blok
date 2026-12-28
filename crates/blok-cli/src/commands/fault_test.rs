@@ -2,7 +2,7 @@
 //! workflows under every fault the fault kit (`blok_engine::testkit`) has — a crash before and
 //! after each step with effects, a step delivered twice, a lost lease, the run stopped, a step
 //! failing for good, an undo delivered twice — on the project's real nodes, a fresh test database for each run
-//! and a memory journal, and fails when a run did not end once, ran a step with effects twice or failed an undo.
+//! that also keeps its journal, and fails when a run did not end once, ran a step with effects twice or failed an undo.
 //! The workflow's own test file lends its connections and setup, as it does to `blokctl test`; a
 //! clean run that fails fails the command, with no plan run.
 
@@ -52,8 +52,8 @@ pub async fn cmd_test_faults(project_dir: &Path, run: FaultRun<'_>) -> Result<St
     } = run;
     let input = read_input(run.input)?;
     let project = BlokProjectConfig::load(project_dir)?;
-    let journal: Arc<dyn RunJournal> = Arc::new(MemoryStore::new());
-    let mut kit = FaultKit::new(Arc::clone(&journal), 1_000_000);
+    // Each bench puts its own database in this one's place.
+    let mut kit = FaultKit::new(Arc::new(MemoryStore::new()), 1_000_000);
     if live.is_on() {
         kit = kit.told_by(Arc::new(move |total, outcome| {
             live.tell("fault", json!({ "total": total, "outcome": outcome }));
@@ -76,7 +76,6 @@ pub async fn cmd_test_faults(project_dir: &Path, run: FaultRun<'_>) -> Result<St
         database,
         live,
         file: &file,
-        journal,
         kit: &kit,
         held: Mutex::new((test_workers(), None)),
     };
@@ -95,7 +94,6 @@ struct Benches<'a> {
     database: Option<&'a str>,
     live: Live,
     file: &'a NodeTestFile,
-    journal: Arc<dyn RunJournal>,
     kit: &'a FaultKit,
     held: Mutex<(SharedWorkers, Option<TestBench>)>,
 }
@@ -116,9 +114,11 @@ impl FaultStage for Benches<'_> {
             live: self.live,
             secrets: None,
         };
-        let configure = |builder: blok_engine::EngineBuilder, _: &Arc<blok_store_sql::SqlStore>| {
+        // The journal is the bench's own database, so a block commits with it, as under `serve`.
+        let configure = |builder: blok_engine::EngineBuilder,
+                         db: &Arc<blok_store_sql::SqlStore>| {
+            self.kit.use_journal(Arc::clone(db) as Arc<dyn RunJournal>);
             builder
-                .journal(Arc::clone(&self.journal))
                 .clock(self.kit.clock())
                 .outer_layer(self.kit.outer())
                 .layer(self.kit.ledger())

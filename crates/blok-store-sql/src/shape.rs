@@ -178,9 +178,18 @@ impl Shapes {
         let types: Vec<PgTypeInfo> = kinds.chars().map(bound_type).collect();
         let described = match prepare(&mut conn, sql, &types).await {
             Err(sqlx::Error::Database(e))
-                if kinds.contains('t') && e.code().as_deref() != Some(LOCK_TIMED_OUT) =>
+                if kinds.contains(['t', 'i']) && e.code().as_deref() != Some(LOCK_TIMED_OUT) =>
             {
-                cast(&mut conn, sql, kinds).await
+                // Texts and nulls first; then whole numbers too, which arrive as `bigint` where a
+                // function may take only `integer` (`make_interval`, BLOK-711).
+                match cast(&mut conn, sql, kinds, &['t']).await {
+                    Err(sqlx::Error::Database(e))
+                        if kinds.contains('i') && e.code().as_deref() != Some(LOCK_TIMED_OUT) =>
+                    {
+                        cast(&mut conn, sql, kinds, &['t', 'i']).await
+                    }
+                    done => done,
+                }
             }
             prepared => prepared.map(|p| Described::Columns(p.columns)),
         };
@@ -245,13 +254,19 @@ async fn prepare_in(
     })
 }
 
-/// `sql` with each text parameter cast to the type Postgres gives it when nobody says one.
-async fn cast(conn: &mut PgConnection, sql: &str, kinds: &str) -> Result<Described, sqlx::Error> {
+/// `sql` with each parameter of a kind in `open` cast to the type Postgres gives it when nobody
+/// says one.
+async fn cast(
+    conn: &mut PgConnection,
+    sql: &str,
+    kinds: &str,
+    open: &[char],
+) -> Result<Described, sqlx::Error> {
     let unsaid = PgTypeInfo::with_oid(Oid(0));
     let types: Vec<PgTypeInfo> = kinds
         .chars()
         .map(|kind| match kind {
-            't' => unsaid.clone(),
+            kind if open.contains(&kind) => unsaid.clone(),
             kind => bound_type(kind),
         })
         .collect();
@@ -259,7 +274,7 @@ async fn cast(conn: &mut PgConnection, sql: &str, kinds: &str) -> Result<Describ
     let casts: Vec<Option<&str>> = kinds
         .chars()
         .zip(&given)
-        .map(|(kind, ty)| (kind == 't').then(|| ty.name()))
+        .map(|(kind, ty)| open.contains(&kind).then(|| ty.name()))
         .collect();
     let sql = cast_params(sql, &casts);
     // Described again as it will run: the casts must hold, and its columns are the ones sent.

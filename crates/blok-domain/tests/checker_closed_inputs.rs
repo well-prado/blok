@@ -337,3 +337,44 @@ fn auth_has_the_callers_fields_only() {
         "{refused:?}"
     );
 }
+
+/// BLOK-719: a value written in the workflow is held to the bounds of its field, which would
+/// refuse it at each run; one that is read at run time is not known here.
+#[test]
+fn a_fixed_value_keeps_to_the_bounds_of_its_field() {
+    let node: NodeContract = serde_json::from_value(json!({
+        "id": "crypto/random@1", "output": { "type": "object" },
+        "input": { "type": "object", "properties": {
+            "bytes": { "type": "integer", "minimum": 8, "maximum": 64 },
+            "name": { "type": "string", "minLength": 2, "maxLength": 5, "pattern": "^[a-z]+$" }
+        } }
+    }))
+    .unwrap();
+    let nodes = BTreeMap::from([(node.id.clone(), node)]);
+    let found = |inputs: Value| {
+        let wf = workflow(json!({ "name": "w", "steps": [
+            { "name": "made", "node": "crypto/random@1", "inputs": inputs }
+        ] }));
+        check_workflows(&[("workflows/w@1".to_owned(), wf)], &nodes).0
+    };
+    for (inputs, why) in [
+        (json!({ "bytes": 6 }), "must be >= 8"),
+        (json!({ "bytes": 65 }), "must be <= 64"),
+        (json!({ "name": "a" }), "must have length >= 2"),
+        (json!({ "name": "abcdef" }), "must have length <= 5"),
+        (json!({ "name": "AB" }), "must match pattern"),
+    ] {
+        let said = found(inputs.clone());
+        assert!(
+            said.len() == 1 && said[0].contains(why),
+            "{inputs}: {said:?}"
+        );
+    }
+    for fine in [
+        json!({ "bytes": 8, "name": "abc" }),
+        json!({ "bytes": "${request.body.bytes}", "name": "${request.body.name}" }),
+        json!({ "name": "A${request.body.name}" }),
+    ] {
+        assert!(found(fine.clone()).is_empty(), "{fine}");
+    }
+}

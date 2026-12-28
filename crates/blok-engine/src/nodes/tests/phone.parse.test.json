@@ -16,6 +16,12 @@
     { "name": "a national number of another default country", "input": { "phone": "020 7946 0018", "defaultCountry": "gb" },
       "expect": { "output": { "valid": true, "e164": "+442079460018", "country": "GB" } } },
     { "name": "a shared calling code", "input": { "phone": "00 1 415 555 2671" }, "expect": { "output": { "valid": true, "e164": "+14155552671", "country": "" } } },
+    { "name": "too short for Canada", "input": { "phone": "123456", "defaultCountry": "CA" }, "expect": { "output": { "valid": false, "e164": "" } } },
+    { "name": "a Canadian number", "input": { "phone": "(604) 555-0123", "defaultCountry": "CA" }, "expect": { "output": { "valid": true, "e164": "+16045550123", "country": "CA" } } },
+    { "name": "a United States number with its trunk 1", "input": { "phone": "1 415 555 2671", "defaultCountry": "US" }, "expect": { "output": { "valid": true, "e164": "+14155552671" } } },
+    { "name": "an area code no +1 country has", "input": { "phone": "+1 123 555 2671" }, "expect": { "output": { "valid": false } } },
+    { "name": "a Russian number with its trunk 8", "input": { "phone": "8 912 345-67-89", "defaultCountry": "RU" }, "expect": { "output": { "valid": true, "e164": "+79123456789" } } },
+    { "name": "one digit missing in Portugal", "input": { "phone": "+351 912 345 67" }, "expect": { "output": { "valid": false } } },
     { "name": "too long for E.164", "input": { "phone": "+49 1234 5678 9012 345" }, "expect": { "output": { "valid": false } } },
     { "name": "unknown default country", "input": { "phone": "123456", "defaultCountry": "ZZ" }, "expect": { "error": "unknown_country" } }
   ]

@@ -4,9 +4,10 @@
 //! a mobile has 9 digits starting with 9, a landline 8 starting with 2 to 5; a national number
 //! may carry the trunk `0` and a carrier code (`0 21 11 98765-4321`), and the node gives the
 //! type and the national format `(11) 98765-4321`. Other countries are read by their calling
-//! code (`+351 912 345 678`, or `defaultCountry` for a number without one): the node checks only
-//! E.164's length (6 to 15 digits with the code) and gives `type` `unknown`; it does not know
-//! their numbering plans. Special numbers (0800, 4004, 190) are not valid phones here.
+//! code (`+351 912 345 678`, or `defaultCountry` for a number without one): the node checks
+//! how many digits a number of that country has where that is fixed ([`digits_of`]), else only
+//! E.164's length (6 to 15 digits with the code), and gives `type` `unknown`; it does not know
+//! the rest of their numbering plans. Special numbers (0800, 4004, 190) are not valid phones here.
 //! A text that is not a number gives `valid: false`, not an error.
 
 use std::sync::Arc;
@@ -26,7 +27,7 @@ pub fn contract() -> NodeContract {
     parse(
         ID,
         json!({
-            "description": "Reads a phone number into E.164 (default country BR), with its type (mobile or landline) and whether it is valid.",
+            "description": "Reads a phone number into E.164 (default country BR), with its type (mobile or landline) and whether it is valid. Outside Brazil valid says only that its length is right.",
             "input": { "type": "object", "additionalProperties": false, "required": ["phone"],
                 "properties": {
                     "phone": { "type": "string", "maxLength": 64 },
@@ -157,16 +158,51 @@ fn brazil(national: &str) -> Option<Value> {
     }))
 }
 
-/// A number of another country, checked for E.164's length only.
+/// The fewest and most national digits a person's number has in the countries of `code`, for the
+/// ones where that is fixed; the rest have E.164's own length alone.
+fn digits_of(code: &str) -> (usize, usize) {
+    match code {
+        "1" | "7" | "30" | "57" | "90" | "91" => (10, 10),
+        "27" | "34" | "41" | "48" | "56" | "61" | "351" => (9, 9),
+        "33" => (9, 13), // A French machine's number is longer.
+        "31" => (9, 11), // As a Dutch one's.
+        "44" => (9, 10),
+        "45" | "852" => (8, 8),
+        "52" | "54" => (10, 11), // The old mobile `1` of Mexico, the `9` of Argentina.
+        _ => (4, 15),
+    }
+}
+
+/// Whether a national number of the +1 countries is written as their plan has it: neither the
+/// area nor the exchange starts with 0 or 1.
+fn north_american(national: &str) -> bool {
+    let digits = national.as_bytes();
+    [0, 3]
+        .iter()
+        .all(|at| digits.get(*at).is_some_and(|d| *d >= b'2'))
+}
+
+/// A number of another country, checked by its length.
 fn other(read: &Read, default_country: &str) -> Option<Value> {
     let keeps_zero = read.code == "39"; // Italy keeps the leading 0 of its numbers.
+    // What is dialed before a number inside its country: 0 in most. A Russian number may itself
+    // start with the 8, so it is one only before a whole number.
+    let trunk = match read.code {
+        "1" => '1',
+        "7" if read.national.len() == 11 => '8',
+        _ => '0',
+    };
     let national = if keeps_zero {
         read.national.as_str()
     } else {
-        read.national.strip_prefix('0').unwrap_or(&read.national)
+        read.national.strip_prefix(trunk).unwrap_or(&read.national)
     };
     let total = read.code.len() + national.len();
-    if !(6..=15).contains(&total) || national.len() < 4 {
+    let (fewest, most) = digits_of(read.code);
+    if !(6..=15).contains(&total) || !(fewest..=most).contains(&national.len()) {
+        return None;
+    }
+    if read.code == "1" && !north_american(national) {
         return None;
     }
     let country = if code_of(default_country) == Some(read.code) {

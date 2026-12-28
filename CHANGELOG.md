@@ -11,6 +11,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.47] — 2026-12-28
+
+Studio edits projects of GitLab, Bitbucket and GitHub Enterprise, asks an AI for a workflow in a published app, and a check that finds more before a run does.
+
+### Upgrade
+
+- `blokctl check` now refuses a value written in a workflow that is outside the bounds of its field in the node's contract (BLOK-719), such as `"bytes": 6` where
+  the least is 8. That step failed each time it ran. Change the value, or the node.
+- `phone/parse@1` answers `valid: false` for a number outside Brazil with fewer or more digits than its country has, where that count is fixed (BLOK-717).
+
 ### Added
 
 - **Studio edits and publishes projects of GitLab, Bitbucket, Bitbucket Data Center and GitHub Enterprise (CLOUD-627)**, as it does those of GitHub: blok.json
@@ -31,6 +41,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - The canvas of Studio had two grids of dots, the one of the page and its own, one over the other. It now has only its own, which moves and zooms with the
   blocks (BLOK-728).
 - Studio inside a panel (`--tickets`) asks for the workflows and the map together with who is in, one trip to the service less before the first screen (BLOK-729).
+- **The access rule of a route with `live` holds in full (BLOK-718)**: when the rule has an `allow`, a caller it refuses now gets its 403 before the first event.
+  Only the rule's node was asked, so a rule that relied on `allow` let the caller read the stream.
+- `blokctl check` compares a value written in a workflow with the least, the most, the length, the pattern and the format its field takes (BLOK-719).
+- A query whose parameter is a whole number and goes to something that takes only `integer`, like `make_interval(mins => $1)`, runs as `blokctl check --db`
+  says it does, with no cast in the SQL (BLOK-711).
+- `phone/parse@1` reads a number written with the code of its country and a zero or one before the area, and checks how many digits it has where its country fixes that (BLOK-717).
+- `queue/enqueue@1` in a step inside several `each` and sub-workflows no longer fails because the id it makes for the job is over 200 characters (BLOK-723).
+- `blokctl test --faults` knows that a `transaction` block is one commit, and keeps its journal in the test's database, as `serve` does: a crash inside the
+  block, which undoes it whole, is no longer told as a step that ran twice (BLOK-709).
 
 ## [3.0.0-beta.46] — 2026-12-28
 

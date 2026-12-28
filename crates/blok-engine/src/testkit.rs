@@ -12,10 +12,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
-use blok_domain::{BlokError, CODE_WORKFLOW_SUSPENDED, Principal, UnitKind};
+use blok_domain::{BlokError, CODE_WORKFLOW_SUSPENDED, DB_READ, DB_TOUCH, Principal, UnitKind};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -26,6 +27,7 @@ use crate::ports::{
     Clock, FixedClock, RUN_LEASE_MS, RunCancel, RunEventKind, RunJournal, RunLease, RunRecord,
     RunStatus, SignalTarget,
 };
+use crate::tx::TxBlock;
 
 /// One fault, at the `k`-th step with effects the run reaches (from 1), or its `k`-th undo step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -149,8 +151,9 @@ struct KitState {
     fired: bool,
     /// The journal took the request to stop the run.
     stopped: bool,
-    /// Handler calls of steps with effects.
-    ledger: Vec<StepId>,
+    /// Handler calls of steps with effects, each with whether what it wrote was committed when it
+    /// only wrote the database: a call that was rolled back did nothing.
+    ledger: Vec<(StepId, Option<Arc<AtomicBool>>)>,
 }
 
 /// A step: the run it is in, and its key there.
@@ -172,7 +175,7 @@ fn place(reached: &mut Vec<StepId>, step: StepId) -> usize {
 pub struct FaultKit {
     state: Arc<Mutex<KitState>>,
     clock: Arc<FixedClock>,
-    journal: Arc<dyn RunJournal>,
+    journal: Arc<Mutex<Arc<dyn RunJournal>>>,
     auth: Option<Principal>,
     told: Option<Arc<Told>>,
 }
@@ -192,10 +195,24 @@ impl FaultKit {
         Self {
             state: Arc::new(Mutex::new(KitState::default())),
             clock: Arc::new(FixedClock::new(now_ms)),
-            journal,
+            journal: Arc::new(Mutex::new(journal)),
             auth: None,
             told: None,
         }
+    }
+
+    /// From now on the engine under test writes to `journal`: a stage that gives each run a
+    /// database of its own keeps its journal there too, as `serve` does.
+    pub fn use_journal(&self, journal: Arc<dyn RunJournal>) {
+        *self
+            .journal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = journal;
+    }
+
+    fn journal(&self) -> Arc<dyn RunJournal> {
+        let held = self.journal.lock();
+        Arc::clone(&held.unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
     /// Tells `told` each plan's outcome as it comes, with how many plans there are.
@@ -252,7 +269,7 @@ impl FaultKit {
     /// simple route) has nothing to stop.
     async fn stop_run(&self, current: &str) {
         let root = self.state().root.clone();
-        let run = self.journal.get_run(&root).await.ok().flatten();
+        let run = self.journal().get_run(&root).await.ok().flatten();
         let ended = run.is_some_and(|run| run.status == RunStatus::Completed);
         let run_id = if ended { current.to_owned() } else { root };
         let cancel = RunCancel {
@@ -262,13 +279,13 @@ impl FaultKit {
             undo: true,
         };
         let target = SignalTarget::Run(run_id);
-        let asked = self.journal.cancel_run(&target, &cancel, false).await;
+        let asked = self.journal().cancel_run(&target, &cancel, false).await;
         self.state().stopped = asked.is_ok() && !ended;
     }
 
     /// Another worker claims the run: its generation moves on, so the holder's writes fail.
     async fn steal_lease(&self, run_id: &str) -> Result<(), BlokError> {
-        let Some(run) = self.journal.get_run(run_id).await? else {
+        let Some(run) = self.journal().get_run(run_id).await? else {
             return Ok(());
         };
         let lease_end = run.lease.lease_until_ms.unwrap_or_default();
@@ -285,7 +302,7 @@ impl FaultKit {
             lease: thief,
             ..run
         };
-        self.journal.start_run(&stolen).await.map(|_| ())
+        self.journal().start_run(&stolen).await.map(|_| ())
     }
 }
 
@@ -327,17 +344,19 @@ impl FaultLayer {
             state.met = Some(step_key(&call.options));
         }
         let act = match (plan, undo) {
+            // A transaction block is one commit: nothing stops it between its steps, nor is one
+            // of them delivered again without the others.
+            (Some(FaultPlan::Cancel(_) | FaultPlan::StepTwice(_)), false)
+                if call.options.transaction.is_some() =>
+            {
+                Act::Pass
+            }
             (Some(FaultPlan::CrashBefore(k)), false) if k == count => Act::CrashBefore,
             (Some(FaultPlan::CrashAfter(k)), false) if k == count => Act::CrashAfter,
             (Some(FaultPlan::StepTwice(k)), false) if k == count => Act::Twice,
             (Some(FaultPlan::LoseLease(k)), false) if k == count => Act::LoseLease,
             (Some(FaultPlan::Fail(k)), false) if k == count => Act::Fail,
-            // A transaction block is one commit: nothing stops it between its steps.
-            (Some(FaultPlan::Cancel(k)), false)
-                if k == count && call.options.transaction.is_none() =>
-            {
-                Act::Cancel
-            }
+            (Some(FaultPlan::Cancel(k)), false) if k == count => Act::Cancel,
             (Some(FaultPlan::UndoTwice(k)), true) if k == count => Act::Twice,
             // Undos only run when the run fails: its last step does.
             (Some(FaultPlan::UndoTwice(_)), false) if count == state.last => Act::Fail,
@@ -372,6 +391,12 @@ impl StepLayer for FaultLayer {
                 let layers = next.layers;
                 Next::new(layers).run(req).await?;
                 Next::new(layers).run(again).await
+            }
+            // The block already holds the database: its commit would be refused, so it ends as if
+            // it had stopped here.
+            Act::LoseLease if in_begun_block(&req.options) => {
+                next.run(req).await?;
+                Err(crash())
             }
             Act::LoseLease => {
                 self.kit
@@ -414,14 +439,27 @@ impl StepLayer for LedgerLayer {
             }
         }
         let counts = contract.kind == UnitKind::Node && contract.changes_state();
+        // Only the database takes back what a block did.
+        let only_db = contract
+            .effects
+            .iter()
+            .all(|e| ["db", DB_READ, DB_TOUCH].contains(&e.as_str()));
+        let block = req.options.transaction.as_ref().filter(|_| only_db);
+        let landed = block.map(TxBlock::landed);
         let result = next.run(req).await;
         // A step that waits for the run it started is called again when that run ends.
         let waits = matches!(&result, Err(f) if f.error.code == CODE_WORKFLOW_SUSPENDED);
         if counts && !waits {
-            self.kit.state().ledger.push(step);
+            self.kit.state().ledger.push((step, landed));
         }
         result
     }
+}
+
+/// Whether the step runs in a `transaction` block that already ran one.
+fn in_begun_block(options: &CallOptions) -> bool {
+    let block = options.transaction.as_ref().and_then(TxBlock::running);
+    block.is_some_and(|open| !open.is_new())
 }
 
 fn step_id(options: &CallOptions) -> StepId {
@@ -486,7 +524,7 @@ pub async fn run_with_faults_on(
     kit.arm(None);
     let base_id = format!("{run_prefix}-clean");
     let refused = drive(kit, &*stage.next().await?, workflow, input, &base_id).await?;
-    let base = kit.journal.get_run(&base_id).await?;
+    let base = kit.journal().get_run(&base_id).await?;
     let clean_error = match &base {
         Some(run) => run.error.clone(),
         None => refused.map(|err| format!("[{}] {}", err.code, err.message)),
@@ -593,7 +631,7 @@ async fn next_due(kit: &FaultKit) -> Result<Option<RunRecord>, BlokError> {
     // The children that have not ended, by id.
     let mut open: Vec<String> = Vec::new();
     for run_id in kit.runs().into_iter().rev() {
-        let Some(run) = kit.journal.get_run(&run_id).await? else {
+        let Some(run) = kit.journal().get_run(&run_id).await? else {
             continue;
         };
         let waits = run.status == RunStatus::Waiting;
@@ -642,7 +680,7 @@ async fn check(
     expected: Option<(Option<RunStatus>, Option<Value>)>,
 ) -> Result<FaultOutcome, BlokError> {
     let mut problems = Vec::new();
-    let run = kit.journal.get_run(run_id).await?;
+    let run = kit.journal().get_run(run_id).await?;
     let status = run.as_ref().map(|r| r.status);
     let ended = matches!(
         status,
@@ -681,11 +719,11 @@ async fn check(
     }
     problems.extend(repeated_steps(&kit.state().ledger, run_id));
     for id in kit.runs() {
-        let events = kit.journal.list_events(&id).await?;
+        let events = kit.journal().list_events(&id).await?;
         if let Some(failed) = events.iter().find(|e| e.kind == RunEventKind::UndoFailed) {
             problems.push(format!("undo \"{}\" failed", failed.step_key));
         }
-        let started = kit.journal.get_run(&id).await?.filter(|_| id != run_id);
+        let started = kit.journal().get_run(&id).await?.filter(|_| id != run_id);
         if let Some(run) = started.filter(|run| is_open(run.status)) {
             problems.push(format!(
                 "the run it started, {id}, did not end: {}",
@@ -709,10 +747,15 @@ const fn is_open(status: RunStatus) -> bool {
 }
 
 /// A step with effects whose handler ran more than once, named with its run when that is not
-/// `root`.
-fn repeated_steps(ledger: &[StepId], root: &str) -> Vec<String> {
+/// `root`. A call whose writes were rolled back does not count.
+fn repeated_steps(ledger: &[(StepId, Option<Arc<AtomicBool>>)], root: &str) -> Vec<String> {
     let mut calls: BTreeMap<&StepId, usize> = BTreeMap::new();
-    for step in ledger {
+    let stayed = |landed: &Option<Arc<AtomicBool>>| {
+        landed
+            .as_ref()
+            .is_none_or(|landed| landed.load(Ordering::SeqCst))
+    };
+    for (step, _) in ledger.iter().filter(|(_, landed)| stayed(landed)) {
         *calls.entry(step).or_default() += 1;
     }
     calls

@@ -470,6 +470,18 @@ fn member_keys(schema: &JsonSchema) -> Vec<String> {
     keys
 }
 
+/// What keeps a text or a number, written as it is in a workflow, out of `schema`: its length,
+/// pattern, format or bounds.
+pub(crate) fn out_of_bounds(schema: &JsonSchema, value: &Value) -> Option<String> {
+    let mut errors = Vec::new();
+    match value {
+        Value::String(text) => validate_string(schema, text, "", &mut errors),
+        Value::Number(number) => validate_number(schema, number, "", &mut errors),
+        _ => {}
+    }
+    (!errors.is_empty()).then(|| errors.join(", "))
+}
+
 fn validate_string(schema: &JsonSchema, text: &str, path: &str, errors: &mut Vec<String>) {
     let char_len = text.chars().count();
     if let Some(min) = schema.min_length

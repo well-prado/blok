@@ -35,6 +35,8 @@ const FAILED: &str = "#error";
 #[derive(Clone)]
 pub struct TxBlock {
     open: Option<Arc<OpenBlock>>,
+    /// Set once what the block wrote is committed; the fault kit reads it.
+    landed: Arc<AtomicBool>,
 }
 
 pub(crate) struct OpenBlock {
@@ -58,11 +60,24 @@ impl TxBlock {
         let held = Mutex::new(BlockJournal::default());
         Self {
             open: Some(Arc::new(OpenBlock { tx, held })),
+            landed: Arc::default(),
         }
     }
 
     pub(crate) fn replay() -> Self {
-        Self { open: None }
+        Self {
+            open: None,
+            landed: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    pub(crate) fn land(&self) {
+        self.landed.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether the block committed, once it did.
+    pub(crate) fn landed(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.landed)
     }
 
     /// The running block, whose journal writes wait for its commit; none on a replay.
@@ -86,6 +101,11 @@ impl OpenBlock {
 
     pub(crate) fn hold_event(&self, event: RunEvent) {
         self.held().events.push(event);
+    }
+
+    /// Whether no step of the block ended yet.
+    pub(crate) fn is_new(&self) -> bool {
+        self.held().steps.is_empty()
     }
 
     /// What the block's commit writes, under `marker`.
@@ -357,7 +377,8 @@ async fn call_as_step(
 ) -> Result<StepOutcome, StepFailure> {
     let handler = Arc::clone(&req.handler);
     let tx = db.begin().await.map_err(failure)?;
-    req.options.transaction = Some(TxBlock::open(Arc::clone(&tx)));
+    let block = TxBlock::open(Arc::clone(&tx));
+    req.options.transaction = Some(block.clone());
     let ran = next.run(req).await;
     let keep = match &ran {
         Ok(_) => true,
@@ -365,6 +386,7 @@ async fn call_as_step(
     };
     if keep {
         once.commit(&tx).await.map_err(failure)?;
+        block.land();
     } else {
         // A rollback that fails still ends: the connection rolls back when dropped.
         let _ = tx.rollback().await;
@@ -407,7 +429,8 @@ impl TxStepLayer {
             .await
             .map_err(failure)?;
         let tx = db.begin().await.map_err(failure)?;
-        req.options.transaction = Some(TxBlock::open(Arc::clone(&tx)));
+        let block = TxBlock::open(Arc::clone(&tx));
+        req.options.transaction = Some(block.clone());
         match next.run(req).await {
             Ok(outcome) => {
                 let held = BlockJournal {
@@ -420,12 +443,13 @@ impl TxStepLayer {
                         error,
                         attempts: outcome.attempts,
                     })?;
+                block.land();
                 Ok(outcome)
             }
             Err(failed) if keeps_writes(handler.contract(), &failed.error) => {
                 let detail = Some(failed.error.code.clone());
                 let event = event(RunEventKind::Failed, detail);
-                Err(commit_refusal(journal, &tx, &fence, event, failed).await)
+                Err(commit_refusal(journal, (&tx, &block), &fence, event, failed).await)
             }
             Err(failed) => {
                 // A rollback that fails still ends: the connection rolls back when dropped.
@@ -479,7 +503,7 @@ async fn done_before(
 /// counted when it did not.
 async fn commit_refusal(
     journal: &DeferredJournal,
-    tx: &Arc<dyn SqlTransaction>,
+    (tx, block): (&Arc<dyn SqlTransaction>, &TxBlock),
     fence: &Fence,
     event: RunEvent,
     failed: StepFailure,
@@ -491,7 +515,10 @@ async fn commit_refusal(
         ..BlockJournal::default()
     };
     match commit_alone(journal, tx, fence, &held).await {
-        Ok(()) => failed,
+        Ok(()) => {
+            block.land();
+            failed
+        }
         Err(error) => StepFailure { error, ..failed },
     }
 }
