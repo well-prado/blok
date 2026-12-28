@@ -753,6 +753,16 @@ pub trait RunJournal: Send + Sync {
         updated_at_ms: u64,
     ) -> Result<(), BlokError>;
     async fn get_step(&self, run_id: &str, step_key: &str) -> Result<Option<Value>, BlokError>;
+    /// The steps the run finished, as many as fit in `max_bytes`, the oldest first where the store knows their age: what a resumed run
+    /// reads at once instead of one by one. One missing here is asked for with `get_step`, so a
+    /// store without a cheap way may answer none.
+    async fn finished_steps(
+        &self,
+        _run_id: &str,
+        _max_bytes: u64,
+    ) -> Result<Vec<(String, Value)>, BlokError> {
+        Ok(Vec::new())
+    }
     async fn save_step(
         &self,
         fence: &Fence,

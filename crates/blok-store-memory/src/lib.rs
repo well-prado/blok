@@ -616,6 +616,25 @@ impl RunJournal for MemoryStore {
             .cloned())
     }
 
+    async fn finished_steps(
+        &self,
+        run_id: &str,
+        max_bytes: u64,
+    ) -> Result<Vec<(String, Value)>, BlokError> {
+        let state = self.read()?;
+        let mut left = max_bytes;
+        let of_run = state.steps.iter().filter(|((run, _), _)| run == run_id);
+        let fits = of_run.take_while(|(_, output)| {
+            let bytes = output.to_string().len() as u64;
+            let fits = bytes <= left;
+            left = left.saturating_sub(bytes);
+            fits
+        });
+        Ok(fits
+            .map(|((_, key), output)| (key.clone(), output.clone()))
+            .collect())
+    }
+
     async fn save_step(
         &self,
         fence: &Fence,

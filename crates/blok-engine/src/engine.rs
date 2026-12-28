@@ -2485,7 +2485,7 @@ impl Engine {
 
     fn track_run(&self, options: &CallOptions) -> Option<Tracked> {
         match (&self.journal, &options.fence, &options.parent) {
-            (Some(journal), Some(fence), None) => Some(journal.track(&fence.run_id)),
+            (Some(journal), Some(fence), None) => Some(journal.track(fence)),
             _ => None,
         }
     }

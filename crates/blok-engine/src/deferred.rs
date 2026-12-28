@@ -26,6 +26,9 @@ use crate::redact::Redactor;
 
 type Pending = HashMap<String, Deferred>;
 
+/// How much of a resumed run's finished steps is read at once and kept until the replay asks.
+const REPLAY_BYTES: u64 = 8 * 1024 * 1024;
+
 /// One run's deferred steps. Executions of the same run at once share it: any of them writes all.
 #[derive(Default)]
 struct Deferred {
@@ -42,6 +45,11 @@ struct Deferred {
     /// Step key to the seq of its oldest entry in `steps`, so a lookup is not a scan: an `each`
     /// asks for every item's step, which made a long one quadratic (BLOK-171).
     first: HashMap<String, u64>,
+    /// A later generation holds the run and has not read what the earlier ones finished.
+    unread: bool,
+    /// Finished steps read at once when the run resumed, which the replay did not ask for yet
+    /// (BLOK-744). A stored step never changes while its run is open.
+    finished: HashMap<String, Value>,
 }
 
 impl Deferred {
@@ -153,9 +161,11 @@ impl DeferredJournal {
     }
 
     /// Starts deferring the run's effect-free steps (the engine does it for a top-level run).
-    pub(crate) fn track(&self, run_id: &str) -> Tracked {
+    pub(crate) fn track(&self, fence: &Fence) -> Tracked {
+        let run_id = fence.run_id.as_str();
         let mut pending = lock(&self.pending);
         let run = pending.entry(run_id.to_owned()).or_default();
+        run.unread |= run.executions == 0 && fence.generation > 1;
         run.executions += 1;
         run.shared |= run.executions > 1;
         Tracked {
@@ -180,6 +190,21 @@ impl DeferredJournal {
             return Ok(run.get(step_key).cloned());
         }
         self.get_step(&fence.run_id, step_key).await
+    }
+
+    /// Reads what a resumed run finished in one query, the first time it asks for a step: one
+    /// query each made a wake cost more the older the run was (BLOK-744). Steps asked for
+    /// meanwhile go to the store by themselves.
+    async fn read_finished(&self, run_id: &str) -> Result<(), BlokError> {
+        let unread = |run: &mut Deferred| std::mem::take(&mut run.unread);
+        if !lock(&self.pending).get_mut(run_id).is_some_and(unread) {
+            return Ok(());
+        }
+        let steps = self.inner.finished_steps(run_id, REPLAY_BYTES).await?;
+        if let Some(run) = lock(&self.pending).get_mut(run_id) {
+            run.finished = steps.into_iter().collect();
+        }
+        Ok(())
     }
 
     /// Records that a step with effects starts, after the deferred results it may have used.
@@ -390,11 +415,22 @@ impl RunJournal for DeferredJournal {
         Ok(())
     }
 
+    async fn finished_steps(
+        &self,
+        run_id: &str,
+        max_bytes: u64,
+    ) -> Result<Vec<(String, Value)>, BlokError> {
+        self.inner.finished_steps(run_id, max_bytes).await
+    }
+
     async fn get_step(&self, run_id: &str, step_key: &str) -> Result<Option<Value>, BlokError> {
-        let deferred = lock(&self.pending)
-            .get(run_id)
-            .and_then(|run| run.get(step_key).cloned());
-        match deferred {
+        self.read_finished(run_id).await?;
+        // A replay asks for a step once: its result leaves the memory with it.
+        let known = lock(&self.pending).get_mut(run_id).and_then(|run| {
+            let deferred = run.get(step_key).cloned();
+            deferred.or_else(|| run.finished.remove(step_key))
+        });
+        match known {
             Some(output) => Ok(Some(output)),
             None => self.inner.get_step(run_id, step_key).await,
         }
@@ -572,6 +608,9 @@ mod tests {
         ends: Mutex<u32>,
         /// What `get_step` answers for every step.
         stored: Option<Value>,
+        /// What `finished_steps` answers, and how many times each was asked.
+        finished: Vec<(String, Value)>,
+        asked: Mutex<(u32, Vec<String>)>,
     }
 
     #[async_trait]
@@ -602,8 +641,13 @@ mod tests {
             *self.ends.lock().unwrap() += 1;
             Ok(())
         }
-        async fn get_step(&self, _: &str, _: &str) -> Result<Option<Value>, BlokError> {
+        async fn get_step(&self, _: &str, key: &str) -> Result<Option<Value>, BlokError> {
+            self.asked.lock().unwrap().1.push(key.to_owned());
             Ok(self.stored.clone())
+        }
+        async fn finished_steps(&self, _: &str, _: u64) -> Result<Vec<(String, Value)>, BlokError> {
+            self.asked.lock().unwrap().0 += 1;
+            Ok(self.finished.clone())
         }
         async fn save_step(&self, fence: &Fence, key: &str, out: &Value) -> Result<(), BlokError> {
             self.save_steps(fence, &[(key.to_owned(), out.clone())])
@@ -657,8 +701,8 @@ mod tests {
             Arc::default(),
         );
         let r = fence("r");
-        let first = journal.track("r");
-        let second = journal.track("r");
+        let first = journal.track(&r);
+        let second = journal.track(&r);
         journal.defer_step(&r, "a", &json!(1)).await.unwrap();
         drop(first);
         journal.defer_step(&r, "b", &json!(2)).await.unwrap();
@@ -684,7 +728,7 @@ mod tests {
             stored,
             "nobody tracks it"
         );
-        let first = journal.track("r");
+        let first = journal.track(&r);
         assert_eq!(journal.done_step(&r, "a").await.unwrap(), None);
         journal.defer_step(&r, "a", &json!(1)).await.unwrap();
         assert_eq!(journal.done_step(&r, "a").await.unwrap(), Some(json!(1)));
@@ -700,9 +744,39 @@ mod tests {
         };
         assert_eq!(journal.done_step(&resumed, "b").await.unwrap(), stored);
         // A second execution, even once the first ended, may find steps the first stored.
-        let _second = journal.track("r");
+        let _second = journal.track(&r);
         drop(first);
         assert_eq!(journal.done_step(&r, "b").await.unwrap(), stored);
+    }
+
+    #[tokio::test]
+    async fn a_resumed_run_reads_its_finished_steps_at_once() {
+        let inner = Arc::new(Writes {
+            finished: vec![("a".to_owned(), json!(1)), ("b".to_owned(), json!(2))],
+            ..Writes::default()
+        });
+        let store = Arc::clone(&inner) as Arc<dyn RunJournal>;
+        let journal = DeferredJournal::new(store, Duration::from_secs(1), Arc::default());
+        let resumed = Fence {
+            generation: 7,
+            ..fence("r")
+        };
+        let tracked = journal.track(&resumed);
+        for (key, stored) in [("a", Some(json!(1))), ("b", Some(json!(2))), ("c", None)] {
+            assert_eq!(journal.done_step(&resumed, key).await.unwrap(), stored);
+        }
+        let asked = inner.asked.lock().unwrap().clone();
+        assert_eq!(asked, (1, vec!["c".to_owned()]), "only the new step alone");
+        // The next wake reads them again: another worker may have gone on meanwhile.
+        drop(tracked);
+        let _tracked = journal.track(&resumed);
+        let again = journal.get_step("r", "a").await.unwrap();
+        assert_eq!(again, Some(json!(1)));
+        assert_eq!(inner.asked.lock().unwrap().0, 2);
+        // A first generation has nothing to read.
+        let _first = journal.track(&fence("new"));
+        journal.get_step("new", "a").await.unwrap();
+        assert_eq!(inner.asked.lock().unwrap().0, 2);
     }
 
     #[tokio::test]
