@@ -2303,7 +2303,7 @@ impl<'a> WorkflowChecker<'a> {
                 through_null = true;
             }
             if shape.single_type() == Some("array") && field.bytes().all(|b| b.is_ascii_digit()) {
-                current = shape.items.as_deref().cloned();
+                current = item_of(shape);
             } else if shape.single_type() == Some("array") {
                 let line = format!("{at}: \"{walked}\" is a list, so it has no field \"{field}\".");
                 self.tell(Code::UnknownReference, at, line);
@@ -3216,6 +3216,17 @@ fn auth_principal_schema() -> JsonSchema {
     );
     props.insert("claims".to_owned(), JsonSchema::kind("object"));
     JsonSchema::object(props, vec!["subject".to_owned()]).closed()
+}
+
+/// What `${list.0}` reads. A list that says it may be empty (`"minItems": 0`) may have no such item.
+fn item_of(list: &JsonSchema) -> Option<JsonSchema> {
+    let item = list.items.as_deref().cloned();
+    if list.min_items != Some(0) {
+        return item;
+    }
+    let mut item = item.unwrap_or_default();
+    crate::guard::may_be_null(&mut item);
+    Some(item)
 }
 
 /// How a path is read: what null on the way to it does (BLOK-466).

@@ -441,7 +441,7 @@ pub(crate) fn visit(entries: &[Entry], each: &mut impl FnMut(&Step)) {
     }
 }
 
-fn visit_mut(entries: &mut [Entry], each: &mut impl FnMut(&mut Step)) {
+pub(crate) fn visit_mut(entries: &mut [Entry], each: &mut impl FnMut(&mut Step)) {
     for entry in entries {
         match entry {
             Entry::Step(step) => {

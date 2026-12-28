@@ -192,6 +192,12 @@ pub async fn assert_run_journal_conformance<S: RunJournal>(store: &S) {
     assert_eq!(store.get_step("run_j1", "a").await.unwrap(), Some(json!(1)));
     assert_eq!(store.get_step("run_j1", "b").await.unwrap(), Some(json!(2)));
 
+    // A store may answer none of them, but what it answers is what `get_step` does.
+    for (key, output) in store.finished_steps("run_j1", 1 << 20).await.unwrap() {
+        let one = store.get_step("run_j1", &key).await.unwrap();
+        assert_eq!(one, Some(output), "{key}");
+    }
+
     store
         .complete_run_with_steps(
             &g3,

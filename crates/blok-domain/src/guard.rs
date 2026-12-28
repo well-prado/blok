@@ -18,7 +18,11 @@ fn conjuncts(expr: &ConditionExpr) -> Vec<&ConditionExpr> {
 /// of an `&&`, and what every side of an `||` proves.
 pub(crate) fn proven_present(expr: &ConditionExpr) -> Vec<Vec<String>> {
     match expr {
-        ConditionExpr::Compare(_, cmp) => compare_proves(cmp),
+        ConditionExpr::Compare(_, cmp) => {
+            let mut out = compare_proves(cmp);
+            out.extend(first_row(cmp, true));
+            out
+        }
         ConditionExpr::Not(inner) => match inner.as_ref() {
             ConditionExpr::Compare(_, cmp)
                 if cmp.op == Some(ConditionOp::Eq)
@@ -42,7 +46,7 @@ pub(crate) fn proven_present(expr: &ConditionExpr) -> Vec<Vec<String>> {
                     kept.into_iter().filter(|p| side.contains(p)).collect()
                 })
             }
-            ConditionExpr::Compare(..) => Vec::new(),
+            ConditionExpr::Compare(_, cmp) => first_row(cmp, false).into_iter().collect(),
         },
         ConditionExpr::All(items) => items.iter().flat_map(proven_present).collect(),
         ConditionExpr::Any(items) => {
@@ -53,6 +57,26 @@ pub(crate) fn proven_present(expr: &ConditionExpr) -> Vec<Vec<String>> {
             })
         }
     }
+}
+
+/// A write answers its `rows` and how many they are: `${claim.rowsAffected} == 1` shows that
+/// `${claim.rows.0}` is there, as does any comparison that zero would answer the other way.
+fn first_row(cmp: &Condition, holds: bool) -> Option<Vec<String>> {
+    let (last, step) = cmp.left.split_last()?;
+    let Some(ConditionRhs::Value(Value::Number(than))) = &cmp.right else {
+        return None;
+    };
+    let than = than.as_f64().filter(|_| last == "rowsAffected")?;
+    let of_none = match cmp.op? {
+        ConditionOp::Eq => than == 0.0,
+        ConditionOp::Ne => than != 0.0,
+        ConditionOp::Gt => 0.0 > than,
+        ConditionOp::Gte => 0.0 >= than,
+        ConditionOp::Lt => 0.0 < than,
+        ConditionOp::Lte => 0.0 <= than,
+    };
+    let rows = ["rows", "0"].map(str::to_owned);
+    (of_none != holds).then(|| step.iter().cloned().chain(rows).collect())
 }
 
 fn compare_proves(cmp: &Condition) -> Vec<Vec<String>> {
@@ -130,6 +154,15 @@ pub(crate) fn add_null(schema: &mut crate::schema::JsonSchema) {
         }
         _ => {}
     }
+}
+
+/// [`add_null`], also to a schema that does not say what kind it takes.
+pub(crate) fn may_be_null(schema: &mut crate::schema::JsonSchema) {
+    if schema.schema_type.is_none() {
+        let kinds = ["object", "array", "string", "number", "boolean"].map(str::to_owned);
+        schema.schema_type = Some(crate::schema::SchemaType::Multiple(kinds.to_vec()));
+    }
+    add_null(schema);
 }
 
 /// Strips `null` from what a schema allows: its `type` list, or a `null` member of its

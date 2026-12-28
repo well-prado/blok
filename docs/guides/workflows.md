@@ -218,6 +218,10 @@ A step that was skipped has no output, so whatever reads it needs the same `if`,
 The same goes for a value that may be null. `blokctl check` refuses `${order.rows.0.customer.name}` when `customer` may be null, and with `--db`
 warns when `customer` is a `jsonb` column, whose type the database does not know. Test it with an `if` or a `fail`, or give the column a type in the step's `output`.
 
+A query may also find nothing. `blokctl check` warns when a workflow reads a field of a row that may not be there, such as `${user.rows.0.email}` of a `SELECT` by id.
+Answer that case with a `fail` whose `if` is `${user.rows.0} == null`, put the read under `${user.rows.0} != null`, or set `"expect": 1` on the step, which then fails
+with `sql_expect_failed`. A total such as `count(*)` always returns a row, so it is not told.
+
 To end the run on purpose, use a `fail` entry. Its code goes in the trigger's `errors` like any other:
 
 ```json

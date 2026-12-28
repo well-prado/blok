@@ -11,6 +11,21 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`blokctl check` warns about a field of a row that may not be there (BLOK-745)**: `${user.rows.0.email}` fails the run with `workflow_ref` the first time the query finds
+  nobody, and nothing said so before. Prove the row is there with an `if` or a `fail` (`${user.rows.0} == null`), or set `"expect": 1` on the step. A total, a `SELECT` with
+  no `FROM` and an `INSERT` of written values always return a row, and `${claim.rowsAffected} == 1` proves it too.
+
+### Changed
+
+- **A run that wakes reads the steps it finished in one query (BLOK-744)**: it read them one by one, so each wake of an old run cost more than the one before. With 2,000
+  finished steps on Postgres, 27 ms where it took 601 ms.
+
+### Fixed
+
+- **A release tries the push of its image again when the registry refuses it (BLOK-746)**.
+
 ## [3.0.0-beta.48] — 2026-12-28
 
 What building a delivery app on BLOK 3 found: commands that keep your files as you wrote them, and a check and a log that tell the truth sooner.

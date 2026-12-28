@@ -92,6 +92,17 @@ pub(crate) async fn check_project(
     let query_problems = query_types_report(project_dir, &mut loaded, db, &mut report).await;
     let contracts = with_system_contracts(&loaded.contracts);
     let (problems, shapes) = find_problems(&loaded.workflows, &contracts);
+    let found = crate::commands::empty_rows::first_row_reads(
+        &loaded.workflows,
+        &contracts,
+        &loaded.queries,
+        &problems,
+    );
+    let head = format!(
+        "\nEmpty queries: {} warning(s); these queries may return no row, and a field of a row that is not there fails the run. Prove it is there, or set \"expect\" on the step.\n",
+        found.len()
+    );
+    report.findings(false, &head, found);
     report.problems.extend(problems);
     report
         .problems

@@ -55,7 +55,33 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+      # ghcr.io has refused a push with a login it had just taken, and taken the same push minutes later
+      # (BLOK-746). What was built stays in the builder, so the second try only pushes.
       - uses: docker/build-push-action@v6
+        id: push
+        continue-on-error: true
+        with:
+          context: dist
+          file: dockerfiles/Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.tags.outputs.version }}
+            org.opencontainers.image.description=The BLOK 3 blokctl CLI and server
+            org.opencontainers.image.licenses=Apache-2.0
+      - name: Wait before the second try
+        if: steps.push.outcome == 'failure'
+        run: sleep 60
+      - uses: docker/login-action@v3
+        if: steps.push.outcome == 'failure'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@v6
+        if: steps.push.outcome == 'failure'
         with:
           context: dist
           file: dockerfiles/Dockerfile.release

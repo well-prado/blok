@@ -196,6 +196,16 @@ impl RunJournal for SqlStore {
         }
     }
 
+    async fn finished_steps(
+        &self,
+        run_id: &str,
+        max_bytes: u64,
+    ) -> Result<Vec<(String, Value)>, BlokError> {
+        let max = i64::try_from(max_bytes).unwrap_or(i64::MAX);
+        let mut conn = self.conn().await?;
+        crate::forget::finished(&mut conn, self.seal(), run_id, max, self.is_postgres).await
+    }
+
     async fn save_step(
         &self,
         fence: &Fence,

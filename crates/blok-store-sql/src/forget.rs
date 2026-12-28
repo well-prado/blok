@@ -4,7 +4,9 @@
 use blok_domain::BlokError;
 use blok_engine::RunValues;
 use serde_json::Value;
-use sqlx::{AnyConnection, AssertSqlSafe, Row};
+use sqlx::any::AnyArguments;
+use sqlx::query::Query;
+use sqlx::{Any, AnyConnection, AssertSqlSafe, Row};
 
 use crate::journal::{OUTPUT, sealed_json, signal_place, undo_place};
 use crate::seal::{JournalSeal, Place, opened};
@@ -61,18 +63,46 @@ pub(crate) async fn stored(
     })
 }
 
+/// The steps the run finished, oldest first, until they add up to `max` bytes as stored.
+pub(crate) async fn finished(
+    conn: &mut AnyConnection,
+    seal: Option<&JournalSeal>,
+    run_id: &str,
+    max: i64,
+    postgres: bool,
+) -> Result<Vec<(String, Value)>, BlokError> {
+    let sql = if postgres {
+        "SELECT k, '' AS place, v FROM (SELECT step_key AS k, output_json AS v, at_ms,
+            SUM(OCTET_LENGTH(output_json)) OVER (ORDER BY at_ms, step_key) AS upto
+            FROM blok_run_steps WHERE run_id = $1) s WHERE upto <= $2 ORDER BY at_ms, k"
+    } else {
+        "SELECT k, '' AS place, v FROM (SELECT step_key AS k, output_json AS v, at_ms,
+            SUM(LENGTH(CAST(output_json AS BLOB))) OVER (ORDER BY at_ms, step_key) AS upto
+            FROM blok_run_steps WHERE run_id = $1) s WHERE upto <= $2 ORDER BY at_ms, k"
+    };
+    let query = sqlx::query(sql).bind(run_id).bind(max);
+    values(conn, query, |raw, key, _| {
+        opened(seal, &Place::of_step(run_id, key), raw)
+    })
+    .await
+}
+
 async fn read(
     conn: &mut AnyConnection,
     sql: &'static str,
     run_id: &str,
     open: impl Fn(String, &str, &str) -> Result<String, BlokError>,
 ) -> Result<Vec<(String, Value)>, BlokError> {
+    values(conn, sqlx::query(sql).bind(run_id), open).await
+}
+
+async fn values(
+    conn: &mut AnyConnection,
+    query: Query<'_, Any, AnyArguments>,
+    open: impl Fn(String, &str, &str) -> Result<String, BlokError>,
+) -> Result<Vec<(String, Value)>, BlokError> {
     let err = |e: sqlx::Error| map_sql_err("stored_values", &e);
-    let rows = sqlx::query(sql)
-        .bind(run_id)
-        .fetch_all(conn)
-        .await
-        .map_err(err)?;
+    let rows = query.fetch_all(conn).await.map_err(err)?;
     rows.iter()
         .map(|row| {
             let text = |col: &str| row.try_get::<String, _>(col).map_err(err);
