@@ -20,6 +20,7 @@ use http::header::{
 use http::{Method, Request, Response, StatusCode};
 use http_body_util::{BodyExt, Empty, Full, StreamBody};
 use hyper::body::Frame;
+use percent_encoding::percent_decode_str;
 use tokio::io::AsyncReadExt;
 use tokio_util::io::ReaderStream;
 
@@ -45,18 +46,28 @@ pub(crate) async fn answer<B>(root: &Path, req: &Request<B>) -> Option<Response<
         .flatten()
 }
 
-/// The request path as a relative path: no `..`, no hidden segment but `.well-known`, nothing
-/// percent-encoded that could hide either.
+/// The request path as a relative path, its `%XX` read once (BLOK-727): no `..`, no hidden segment
+/// but `.well-known`, and no encoded `/`, `\\` or zero byte, written plainly or not.
 fn safe_relative(path: &str) -> Option<PathBuf> {
     let mut rel = PathBuf::new();
     for segment in path.split('/').filter(|s| !s.is_empty()) {
-        let hidden = segment.starts_with('.') && segment != ".well-known";
-        if hidden || segment.contains('\\') || segment.contains('%') {
+        let name = percent_decode_str(segment).decode_utf8().ok()?;
+        if is_hidden(&name) || name.contains(['/', '\\', '\0']) {
             return None;
         }
-        rel.push(segment);
+        rel.push(name.as_ref());
     }
     Some(rel)
+}
+
+fn is_hidden(name: &str) -> bool {
+    name.starts_with('.') && name != ".well-known"
+}
+
+/// Windows and macOS may give a hidden file a name that does not start with a dot (BLOK-730).
+fn hidden_by_another_name(inside: &Path) -> bool {
+    let mut names = inside.components().map(|c| c.as_os_str().to_string_lossy());
+    cfg!(any(windows, target_os = "macos")) && names.any(|name| is_hidden(&name))
 }
 
 /// A file of the folder, open, and what its headers say.
@@ -73,7 +84,8 @@ fn open(root: &Path, mut path: PathBuf) -> Option<Found> {
     }
     // A link that leads out of the folder is not served.
     let path = std::fs::canonicalize(&path).ok()?;
-    if !path.starts_with(std::fs::canonicalize(root).ok()?) || !path.is_file() {
+    let inside = path.strip_prefix(std::fs::canonicalize(root).ok()?).ok()?;
+    if hidden_by_another_name(inside) || !path.is_file() {
         return None;
     }
     let file = File::open(&path).ok()?;

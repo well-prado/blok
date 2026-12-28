@@ -4,11 +4,13 @@
 //! step never enqueues twice.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use blok_domain::{BlokError, JsonSchema, NodeContract, parse_duration_ms, parse_rfc3339_ms};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::SystemDeps;
 use crate::context::NodeContext;
@@ -17,6 +19,9 @@ use crate::ports::{Clock, NodeHandler, SqlStatement};
 use crate::run_trace::next_worker_id;
 
 pub const ID: &str = "queue/enqueue@1";
+
+/// The longest id made of a run and a step as they are.
+const LONGEST_OWN_ID: usize = 200;
 
 /// Extra places of a fair queue one job may need.
 const MAX_ALSO: usize = 4;
@@ -94,6 +99,20 @@ fn order_at() -> JsonSchema {
         JsonSchema::kind("string"),
     ]);
     schema
+}
+
+/// The id of a job that names none: its step's own. The run of a job has the job's id in its own,
+/// so a job that queues the next one would have a longer id each time; a long one is its hash.
+fn own_id(run: &str, step: &str) -> String {
+    let id = format!("{run}:{step}");
+    if id.len() <= LONGEST_OWN_ID {
+        return id;
+    }
+    let digest = Sha256::digest(id.as_bytes());
+    digest.iter().fold("job-".to_owned(), |mut out, byte| {
+        let _ = write!(out, "{byte:02x}");
+        out
+    })
 }
 
 /// Where a job waits in a fair queue.
@@ -198,7 +217,7 @@ impl NodeHandler for EnqueueNode {
         let number = |field: &str| input.get(field).and_then(Value::as_i64);
         let id = match (text("id"), &ctx.run_id, &ctx.step_key) {
             (Some(id), _, _) => id.to_owned(),
-            (None, Some(run), Some(step)) => format!("{run}:{step}"),
+            (None, Some(run), Some(step)) => own_id(run, step),
             _ => format!("job-{}", next_worker_id()),
         };
         let Some(db) = &ctx.sql else {
@@ -229,5 +248,25 @@ impl NodeHandler for EnqueueNode {
         let enqueued = done.first().is_some_and(|r| r.rows_affected > 0);
         // The database wakes the queue's workers once the job is committed (CLOUD-36).
         Ok(json!({ "jobId": id, "enqueued": enqueued }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_job_that_queues_the_next_one_never_grows_its_id() {
+        assert_eq!(own_id("run-1", "next"), "run-1:next");
+        let mut ids = std::collections::BTreeSet::new();
+        let mut id = "first".to_owned();
+        for _ in 0..500 {
+            id = own_id(&format!("job:{id}"), "next");
+            assert!(id.len() <= LONGEST_OWN_ID, "{id}");
+            assert!(ids.insert(id.clone()), "the id came back: {id}");
+        }
+        // The same step names the same job on a replay.
+        let run = "r".repeat(300);
+        assert_eq!(own_id(&run, "next"), own_id(&run, "next"));
     }
 }

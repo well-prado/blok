@@ -26,7 +26,9 @@ use crate::ir::{
 };
 use crate::problem::{At, Code, Problem, branch_list};
 use crate::response::MaxAge;
-use crate::schema::{JsonSchema, SchemaType, dig_json, json_kind_name, required_paths};
+use crate::schema::{
+    JsonSchema, SchemaType, dig_json, json_kind_name, out_of_bounds, required_paths,
+};
 pub use socket::{SocketAsked, unfit_socket_connect, unfit_socket_disconnect, unfit_socket_event};
 
 static ROUTE_PARAM_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -2116,6 +2118,7 @@ impl<'a> WorkflowChecker<'a> {
                         format!("{at}: {literal} is not one of {rendered}."),
                     );
                 }
+                self.check_bounds(literal, expected, at);
                 shape
             }
         }
@@ -2182,7 +2185,22 @@ impl<'a> WorkflowChecker<'a> {
                 format!("{at}: \"{text}\" is not one of {rendered}."),
             );
         }
+        if refs.is_empty() {
+            let written = pieces.iter().map(|piece| match piece {
+                TemplatePart::Literal(text) => text.as_str(),
+                TemplatePart::Path(_) => "",
+            });
+            self.check_bounds(&Value::String(written.collect()), expected, at);
+        }
         literal
+    }
+
+    /// A value written in the workflow that its field would refuse each time it runs (BLOK-719).
+    fn check_bounds(&mut self, value: &Value, expected: Option<&JsonSchema>, at: &At) {
+        if let Some(why) = expected.and_then(|schema| out_of_bounds(schema, value)) {
+            let line = format!("{at}: {value} is refused by its field, which {why}.");
+            self.tell(Code::NotAllowed, at, line);
+        }
     }
 
     /// A text that is one `${path}`: the value goes in with the type it has.

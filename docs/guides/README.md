@@ -24,6 +24,7 @@ the others can be read in any order.
 | [Billing and money](billing.md) | `@blok/billing`, idempotency keys, rate limits, integer cents, `ctx.stepKey` for payment providers. |
 | [One limit for a whole API](request-limits.md) | blok.json `rateLimits`: one allowance over many routes, by key, with `x-ratelimit-*` on each answer. |
 | [BLOK Cloud](blok-cloud.md) | `blokctl cloud deploy`: the hosted option, from the first deploy to domains, environments, rollbacks and backups. |
+| [Deploying from your own pipeline](pipelines.md) | GitLab CI, Bitbucket Pipelines and GitHub Actions that test the app and publish it on BLOK Cloud, from a closed network too. |
 | [Deploy](deploy.md) | `blokctl deploy init` for KEDA, Cloud Run, Fly.io, AWS Lambda, Azure, Docker Compose and `systemd`, with Studio beside the app; `blokctl serve` in production. |
 | [One server](vps.md) | A Linux machine with `systemd`, Postgres, HTTPS and a nightly backup you have restored. |
 | [Observability](observability.md) | `blokctl obs`: Prometheus metrics, JSON logs, OTLP traces, alerts, Grafana, `blokctl monitor`. |

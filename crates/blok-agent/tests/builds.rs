@@ -121,3 +121,90 @@ async fn a_private_repository_is_fetched_with_the_header() {
     let seen = seen.lock().unwrap();
     assert_eq!(seen.first().map(String::as_str), Some("Basic Zm9yLXRlc3Rz"));
 }
+
+/// Answers every request with 404 and keeps its `Authorization`, over TLS with a certificate of `ca`.
+async fn tls_git(seen: Arc<std::sync::Mutex<Vec<String>>>) -> (String, String) {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let ca_key = KeyPair::generate().unwrap();
+    let mut ca = CertificateParams::new(Vec::new()).unwrap();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca_pem = ca.self_signed(&ca_key).unwrap().pem();
+    let key = KeyPair::generate().unwrap();
+    let cert = CertificateParams::new(vec!["127.0.0.1".into()])
+        .unwrap()
+        .signed_by(&key, &Issuer::new(ca, ca_key))
+        .unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(blok_agent::peer::provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.der().clone()],
+            rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        )
+        .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("https://{}/acme/shop.git", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let Ok(mut tls) = acceptor.accept(tcp).await else {
+                continue;
+            };
+            let mut head = vec![0; 8192];
+            let n = tls.read(&mut head).await.unwrap_or(0);
+            let head = String::from_utf8_lossy(&head[..n]).to_lowercase();
+            // git may end the handshake before it looks at the certificate, and then says nothing.
+            if let Some(auth) = head.lines().find(|l| l.starts_with("authorization:")) {
+                seen.lock().unwrap().push(auth.to_owned());
+            }
+            let _ = tls
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                )
+                .await;
+            let _ = tls.shutdown().await;
+        }
+    });
+    (url, ca_pem)
+}
+
+/// A Git server whose certificate an internal authority made is trusted with that authority's own
+/// certificate, and gets no access without it (CLOUD-631).
+#[tokio::test]
+async fn a_server_of_an_internal_authority_needs_its_certificate() {
+    let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let (url, ca) = tls_git(Arc::clone(&seen)).await;
+    for git_ca in [None, Some(ca)] {
+        let trusted = git_ca.is_some();
+        let tmp = tempfile::tempdir().unwrap();
+        let b = Arc::new(Builder::new(
+            Arc::new(common::FakeRuntime::default()),
+            Arc::new(common::FakeControl {
+                git_ca,
+                ..Default::default()
+            }),
+            tmp.path().join("builds"),
+            "blokctl".into(),
+        ));
+        let mut private = spec("bld_1", &url, ".");
+        private.git.auth = true;
+        b.sync(&[private]);
+        let error = settled(&b, "bld_1").await.error.unwrap_or_default();
+        let reached = !seen.lock().unwrap().is_empty();
+        assert_eq!(reached, trusted, "{error}");
+        assert_eq!(error.contains("not found"), trusted, "{error}");
+    }
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].ends_with("zm9ylxrlc3rz"), "{seen:?}");
+}
+
+#[test]
+fn the_access_to_a_repository_is_not_in_its_debug_text() {
+    let auth = blok_agent::control::GitAuth {
+        header: "Authorization: Basic Zm9yLXRlc3Rz".into(),
+        ca: None,
+    };
+    assert!(!format!("{auth:?}").contains("Zm9y"), "{auth:?}");
+}

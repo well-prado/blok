@@ -14,7 +14,8 @@ use blok_server::BlokServerBuilder;
 use blok_server::studio_api::apart::Apart;
 use blok_server::studio_api::fleet::Fleet;
 use blok_server::studio_api::gate::{
-    Gate, GitToken, Grant, NOT_PUBLISHED, OpensProjects, Panel, PanelLine, ProjectStudio, Room,
+    Gate, GitToken, Grant, Held, NOT_PUBLISHED, OpensProjects, Panel, PanelLine, ProjectStudio,
+    Room,
 };
 use blok_server::studio_api::observability::Backends;
 use blok_server::studio_api::run_numbers::RunNumbers;
@@ -40,6 +41,8 @@ const CONNECTIONS: u32 = 2;
 /// workflows in 1.6 MB of text took 75 MB (CLOUD-580).
 const EMPTY: u64 = 5 * 1024 * 1024;
 const EACH_BYTE: u64 = 45;
+/// What each workflow, node and file adds to its text.
+const EACH_THING: u64 = 1024;
 /// The memory this process has, in MB, where its container does not say.
 const MEMORY: &str = "BLOK_STUDIO_MEMORY_MB";
 
@@ -83,22 +86,36 @@ struct Projects {
 }
 
 impl Projects {
-    /// About what the project of `grant` takes while it is open; an error where there is no release.
-    async fn weight(&self, releases: &Releases, grant: &Grant) -> Result<u64, BlokError> {
+    /// The last release of the project of `grant`, and about what it takes while it is open; an error
+    /// where there is none. What it gives last is the memory its opening works in.
+    async fn published(
+        &self,
+        releases: &Releases,
+        grant: &Grant,
+    ) -> Result<(Published, u64, Held), BlokError> {
+        // Nobody closes the room.
+        let busy = || BlokError::unexpected("The Studio is closing.", "studio");
+        let opening = self.room.opening(&grant.person).await.ok_or_else(busy)?;
+        let asks = opening.to_ask().await.ok_or_else(busy)?;
         let Some(number) = releases.newest().await? else {
             return Err(not_published());
         };
-        let text = releases
-            .size(number)
-            .await?
-            .and_then(|text| u64::try_from(text).ok());
+        let size = releases.size(number).await?;
+        let texts = size.text.saturating_mul(EACH_BYTE);
+        let things = size.things.saturating_mul(EACH_THING);
+        let takes = EMPTY.saturating_add(texts).saturating_add(things);
         let repository = grant.git.as_ref().map_or(0, |_| studio_git::TAKES);
-        let weight = EMPTY + repository + text.unwrap_or_default().saturating_mul(EACH_BYTE);
+        let weight = takes.saturating_add(repository);
         if self.room.projects().is_some_and(|all| weight > all) {
             let message = "The last release is more than this Studio has memory for.".to_owned();
             return Err(refused(TOO_LARGE, message));
         }
-        Ok(weight)
+        let most = usize::try_from(takes).unwrap_or(usize::MAX);
+        let whole = releases.whole(number, size, most).await?;
+        // The database told how much this is: it is not waited for from here on.
+        drop(asks);
+        let work = opening.to_work(weight).await.ok_or_else(busy)?;
+        Ok((Published::read(number, whole), weight, work))
     }
 }
 
@@ -252,9 +269,7 @@ impl OpensProjects for Projects {
         let store = Arc::new(store.with_seal_to_look(seal_of(&grant.journal_keys)));
         let sql = Arc::clone(&store) as Arc<dyn SqlGateway>;
         let releases = Arc::new(Releases::new(Arc::clone(&sql)));
-        let weight = self.weight(&releases, grant).await?;
-        let _work = self.room.work(weight).await;
-        let published = Published::read(&releases).await?;
+        let (published, weight, _work) = self.published(&releases, grant).await?;
         let mut engine = EngineBuilder::new()
             .only_to_show(published.contracts.clone())
             .redact_keys(published.hidden())

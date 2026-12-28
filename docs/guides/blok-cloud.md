@@ -126,26 +126,11 @@ blokctl cloud backups switch <restore>
 
 ## From CI, or from an agent
 
-Make a token on the panel's **Tokens** page, with the access **deploy** and this project alone. (Sending the folder's connections too
-takes **manage**; it is safer to keep them in the panel.)
+A pipeline tests the app and publishes it with a token that can do only that: `BLOK_CLOUD_TOKEN`, in the CI's own secrets, and
+`blokctl cloud deploy`. [Deploying from your own pipeline](pipelines.md) has the files for GitLab CI, Bitbucket Pipelines and GitHub
+Actions, and what to do when the Git server is in a closed network.
 
-```yaml
-# .github/workflows/deploy.yml
-on: { push: { branches: [main] } }
-jobs:
-  deploy:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: curl -fsSL https://raw.githubusercontent.com/well-prado/blok/main/install.sh | sh
-      - run: ~/.local/bin/blokctl check && ~/.local/bin/blokctl test
-      - run: ~/.local/bin/blokctl cloud deploy
-        env:
-          BLOK_CLOUD_URL: https://cloud.tetrix.pro
-          BLOK_CLOUD_TOKEN: ${{ secrets.BLOK_CLOUD_TOKEN }}
-```
-
-You need this only to run your tests first. A project linked to GitHub deploys each push by itself: turn that off, or both will deploy.
+You need this only to run your tests first, or when BLOK Cloud cannot reach the repository. A project linked to its repository deploys each push by itself: turn that off, or both will deploy.
 
 Coding agents work with your projects through the panel's MCP server. The browser asks you what the agent may do, and no key is copied:
 

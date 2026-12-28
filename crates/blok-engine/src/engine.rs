@@ -1026,7 +1026,16 @@ impl Engine {
             input = called_request(input, &scope);
             options.parent = Some(id.to_owned());
         }
-        self.dispatch(&step.node, input, options).await
+        let found = self.dispatch(&step.node, input, options).await?;
+        // The rule's `allow`, which the workflow has as its next entry.
+        if let Some(Entry::Fail(fail)) = wf.workflow.steps.get(1) {
+            let mut scope = scope;
+            scope.set(blok_domain::ACCESS_STEP, found.clone());
+            if let Some(err) = refusal(fail, &scope, id)? {
+                return Err(err);
+            }
+        }
+        Ok(found)
     }
 
     /// Runs a node as a stream's source (`trigger.stream.source`, ADR 0061): outside any run, with
@@ -2607,24 +2616,10 @@ impl Engine {
                             .await?;
                     }
                     Entry::Fail(fail) => {
-                        if let Some(cond) = &fail.condition
-                            && !eval_condition(cond, scope, wf_id)?
-                        {
-                            continue;
+                        if let Some(err) = refusal(fail, scope, wf_id)? {
+                            return Err(err);
                         }
-                        let msg = match &fail.message {
-                            None => format!("Refused: {}.", fail.fail),
-                            Some(tpl) => match render_string(tpl, scope, wf_id)? {
-                                Lookup::Present(Value::String(s)) => s,
-                                Lookup::Present(v) => v.to_string(),
-                                Lookup::Absent => String::new(),
-                            },
-                        };
-                        let err = BlokError::business(&fail.fail, msg, wf_id);
-                        return Err(match &fail.field {
-                            Some(field) => err.with_details(serde_json::json!({ "field": field })),
-                            None => err,
-                        });
+                        continue;
                     }
                     Entry::Wait(wait) => {
                         let wait_key = wait_key(options, wait, idx);
@@ -3378,6 +3373,7 @@ impl Engine {
             Err(err) => Err(err),
         };
         let Err(err) = ended else {
+            block.land();
             return Ok(());
         };
         if let Err(e) = tx.rollback().await {
@@ -3662,6 +3658,32 @@ fn render_inputs(step: &Step, scope: &Scope, wf_id: &str) -> Result<Value, BlokE
         }
     }
     Ok(Value::Object(rendered))
+}
+
+/// The error a `fail` entry ends its run with, or none when its `if` does not hold.
+fn refusal(
+    fail: &blok_domain::FailEntry,
+    scope: &Scope,
+    wf_id: &str,
+) -> Result<Option<BlokError>, BlokError> {
+    if let Some(cond) = &fail.condition
+        && !eval_condition(cond, scope, wf_id)?
+    {
+        return Ok(None);
+    }
+    let msg = match &fail.message {
+        None => format!("Refused: {}.", fail.fail),
+        Some(tpl) => match render_string(tpl, scope, wf_id)? {
+            Lookup::Present(Value::String(s)) => s,
+            Lookup::Present(v) => v.to_string(),
+            Lookup::Absent => String::new(),
+        },
+    };
+    let err = BlokError::business(&fail.fail, msg, wf_id);
+    Ok(Some(match &fail.field {
+        Some(field) => err.with_details(serde_json::json!({ "field": field })),
+        None => err,
+    }))
 }
 
 /// Whether a step runs: it is not turned off, and its `if` holds.

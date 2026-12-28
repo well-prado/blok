@@ -4,8 +4,8 @@
 
 use std::collections::BTreeMap;
 
-use blok_domain::{AiConfig, BlokError, ConnectionBudget, NodeContract, Workflow};
-use blok_engine::releases::{Kept, PartKind, Releases};
+use blok_domain::{AiConfig, ConnectionBudget, NodeContract, Workflow};
+use blok_engine::releases::{Kept, PartKind, Unread};
 use blok_registry::BlokLockfile;
 use blok_server::studio_api::fleet::Keeps;
 use blok_server::studio_api::{WorkflowSource, WorkflowSources};
@@ -30,13 +30,13 @@ pub(super) struct Published {
 }
 
 impl Published {
-    pub(super) async fn read(releases: &Releases) -> Result<Self, BlokError> {
-        let mut read = Self::default();
-        let Some((number, parts)) = releases.last().await? else {
-            return Ok(read);
+    /// Release `number`, whose text is `whole`.
+    pub(super) fn read(number: i64, whole: Unread) -> Self {
+        let mut read = Self {
+            release: Some(number),
+            ..Self::default()
         };
-        read.release = Some(number);
-        for (kept, mut body) in parts {
+        for (kept, mut body) in whole.read() {
             match kept.kind {
                 PartKind::Workflow => read.workflow(kept, &mut body),
                 PartKind::Node => {
@@ -46,7 +46,7 @@ impl Published {
                 PartKind::File => read.file(&kept.id, body["text"].take()),
             }
         }
-        Ok(read)
+        read
     }
 
     /// One a newer BLOK wrote, with something this one does not know, is left out.

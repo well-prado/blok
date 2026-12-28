@@ -1,6 +1,8 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useRouterState } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 import { ApiError } from "@/api/client";
+import { readAhead } from "@/api/ahead";
 import type { About } from "@/api/types";
 import { Button, Logo } from "@/ds";
 import { t } from "@/lib/lang";
@@ -28,7 +30,14 @@ const why = (error: Error) => (error instanceof ApiError ? (WORDS[error.code] ??
 /** Signs in with the panel around the page: nobody types anything. */
 export function Ticket({ from }: { from: string }) {
 	const cache = useQueryClient();
-	const open = useMutation<void, Error>({ mutationFn: () => enter(from), onSuccess: () => cache.resetQueries() });
+	const path = useRouterState({ select: (state) => state.location.pathname });
+	const open = useMutation<void, Error>({
+		mutationFn: () => enter(from),
+		onSuccess: () => {
+			cache.resetQueries();
+			readAhead(cache, path);
+		},
+	});
 	const { mutate } = open;
 	const asked = useRef(false);
 	useEffect(() => {

@@ -12,6 +12,7 @@ mod servers;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,7 @@ use blok_store_sql::{ScratchDatabase, SqlStore};
 use github::{GitHub, TOKEN};
 use reqwest::{Client, Method, StatusCode, header};
 use serde_json::{Value, json};
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 const BIN: &str = env!("CARGO_BIN_EXE_blokctl");
 const SECRET: &str = "the-secret-of-this-studio-0123456789";
@@ -102,7 +104,10 @@ impl App {
         };
         let file = format!("sqlite://{}/app.sqlite?mode=rwc", dir.display());
         let dsn = scratch.as_ref().map_or(file, |s| s.url().to_owned());
-        let db = SqlStore::connect(&dsn).await.unwrap();
+        // Few, as those of the app itself: see `publish`.
+        let db = SqlStore::connect_with_max_connections(&dsn, 2)
+            .await
+            .unwrap();
         let mut app = Self {
             id,
             dir,
@@ -263,12 +268,21 @@ struct Cloud {
     studio: Process,
     dir: PathBuf,
     apps: [App; 2],
+    _turn: Option<SemaphorePermit<'static>>,
 }
+
+/// The tests that are on Postgres at once. One of them opens 25 to 60 connections, and a server takes
+/// 100: past that a project does not open, and its test fails for the others' sake (BLOK-736).
+static ON_POSTGRES: Semaphore = Semaphore::const_new(2);
 
 const EVERYTHING: &[&str] = &["see", "seeValues", "operate"];
 
 impl Cloud {
     async fn on(postgres: Option<&str>) -> Self {
+        let turn = match postgres {
+            Some(_) => Some(ON_POSTGRES.acquire().await.unwrap()),
+            None => None,
+        };
         let tickets = Tickets::default();
         let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let panel = format!("http://{}", door.local_addr().unwrap());
@@ -292,6 +306,7 @@ impl Cloud {
             studio,
             dir,
             apps,
+            _turn: turn,
         }
     }
 
@@ -1229,12 +1244,19 @@ async fn a_project_does_not_reach_past_itself() {
         let ticket = cloud.ticket(shop, EVERYTHING, |gives| {
             gives["project"]["url"] = json!(trap);
         });
-        let (_, _, cookie) = cloud.enter("p_shop", &ticket).await;
+        let (status, said, cookie) = cloud.enter("p_shop", &ticket).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
         let cancel = format!("/p_shop/__blok/api/runs/{run}/cancel");
         let why = json!({ "reason": "a test" });
-        cloud.ask(Method::POST, &cancel, &cookie, &why).await;
+        let answer = cloud.ask(Method::POST, &cancel, &cookie, &why).await;
+        // A busy machine takes its time to call the app; a second call would come right after.
+        let began = Instant::now();
+        while *heard.lock().unwrap() == 0 && began.elapsed() < Duration::from_secs(20) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         tokio::time::sleep(Duration::from_millis(300)).await;
-        assert_eq!(*heard.lock().unwrap(), 1, "it followed the app elsewhere");
+        // One call, and not where the app sends it on to.
+        assert_eq!(*heard.lock().unwrap(), 1, "{answer:?}\n{}", cloud.log());
 
         shop.one("ALTER TABLE blok_runs RENAME TO a_table_of_mine")
             .await;
@@ -1874,5 +1896,334 @@ async fn a_hostile_model_costs_the_studio_little() {
     }
     let took = peak(&cloud) - before;
     assert!(took < 96, "it took {took} MB");
+    cloud.done().await;
+}
+
+/// Between Studio and `real`, a Postgres. Once `frozen`, a connection that asks for the runs gets
+/// nothing more.
+async fn goes_silent(door: tokio::net::TcpListener, real: String, frozen: Arc<AtomicBool>) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    loop {
+        let (client, _) = door.accept().await.unwrap();
+        let server = tokio::net::TcpStream::connect(&real).await.unwrap();
+        let ((mut cr, mut cw), (mut sr, mut sw)) = (client.into_split(), server.into_split());
+        let on = Arc::clone(&frozen);
+        let ice = Arc::new(AtomicBool::new(false));
+        let mute = Arc::clone(&ice);
+        tokio::spawn(async move {
+            let mut buf = vec![0; 65536];
+            loop {
+                let n = cr.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                if on.load(Ordering::Relaxed)
+                    && String::from_utf8_lossy(&buf[..n]).contains("blok_run")
+                {
+                    mute.store(true, Ordering::Relaxed);
+                }
+                if sw.write_all(&buf[..n]).await.is_err() {
+                    break;
+                }
+            }
+        });
+        tokio::spawn(async move {
+            let mut buf = vec![0; 65536];
+            loop {
+                let n = sr.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                while ice.load(Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                if cw.write_all(&buf[..n]).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+}
+
+/// BLOK-732: the database of a project is its owner's, and may stop answering in the middle of a
+/// statement. The work that waits for it holds the memory all projects share, and must end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_that_goes_silent_keeps_nobody_else_out() {
+    let Ok(postgres) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let cloud = Cloud::on(Some(&postgres)).await;
+    let [shop, bank] = &cloud.apps;
+    let frozen = Arc::new(AtomicBool::new(false));
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = door.local_addr().unwrap().port();
+    let to = reqwest::Url::parse(&shop.dsn).unwrap();
+    let real = format!("{}:{}", to.host_str().unwrap(), to.port().unwrap_or(5432));
+    tokio::spawn(goes_silent(door, real, Arc::clone(&frozen)));
+    let mut dsn = to.clone();
+    dsn.set_host(Some("127.0.0.1")).unwrap();
+    dsn.set_port(Some(port)).unwrap();
+    let mut mine = Vec::new();
+    // Two people, since one has half of the room at most.
+    for (id, who) in [("p_1", "usr_1"), ("p_2", "usr_1"), ("p_3", "usr_3")] {
+        let ticket = cloud.ticket(shop, EVERYTHING, |gives| {
+            gives["project"]["id"] = json!(id);
+            gives["who"]["id"] = json!(who);
+            gives["database_url"] = json!(dsn.as_str());
+        });
+        let (status, said, cookie) = cloud.enter(id, &ticket).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+        mine.push((id, cookie));
+    }
+    let ticket = cloud.ticket(bank, EVERYTHING, |gives| {
+        gives["who"]["id"] = json!("usr_2");
+    });
+    let (_, _, victim) = cloud.enter("p_bank", &ticket).await;
+    let look = "/p_bank/__blok/api/v1/runs";
+    assert_eq!(cloud.get(look, &victim).await.0, StatusCode::OK);
+    frozen.store(true, Ordering::Relaxed);
+    let stops = |of: &[(&'static str, String)]| {
+        let asks = of.iter().flat_map(|one| [one, one]).map(|(id, cookie)| {
+            let url = format!("{}/{id}/__blok/api/v1/runs", cloud.studio.base);
+            Client::new()
+                .get(url)
+                .header("cookie", cookie)
+                .timeout(Duration::from_secs(3))
+                .send()
+        });
+        futures::future::join_all(asks.collect::<Vec<_>>())
+    };
+    // Four requests of one person over two projects leave room for the others (BLOK-734).
+    let left = stops(&mine[..2]).await;
+    assert!(left.iter().all(Result::is_err), "the browser closed them");
+    assert_eq!(cloud.get(look, &victim).await.0, StatusCode::OK);
+    let left = stops(&mine[2..]).await;
+    assert!(left.iter().all(Result::is_err), "the browser closed them");
+    // Each statement is given up after 20 s, and its memory is free for the others.
+    let began = Instant::now();
+    loop {
+        let (status, said) = cloud.get(look, &victim).await;
+        if status == StatusCode::OK {
+            break;
+        }
+        assert!(began.elapsed() < Duration::from_secs(40), "{status} {said}");
+    }
+    cloud.done().await;
+}
+
+/// One message of a Postgres server.
+fn says(kind: u8, body: &[u8]) -> Vec<u8> {
+    let len = u32::try_from(body.len() + 4).unwrap().to_be_bytes();
+    [&[kind], len.as_slice(), body].concat()
+}
+
+/// What a program that only speaks as Postgres sends without end, by its name: `n` changes it.
+fn flood(with: &str, columns: u16, n: u32) -> Vec<u8> {
+    let large = "x".repeat(500_000);
+    match with {
+        "rows" => {
+            let nulls = (-1_i32).to_be_bytes().repeat(columns.into());
+            says(b'D', &[&columns.to_be_bytes(), nulls.as_slice()].concat()).repeat(1000)
+        }
+        "large settings" => says(b'S', format!("k{n}\0{large}\0").as_bytes()),
+        "settings" => says(b'S', format!("k{n}\0{}\0", &large[..4000]).as_bytes()),
+        _ => says(
+            b'N',
+            format!("SWARNING\0VWARNING\0C01000\0M{large}\0\0").as_bytes(),
+        ),
+    }
+}
+
+/// Between Studio and `real`, a Postgres. Once there is a word in `with`, a connection that asks for
+/// the runs gets its [`flood`] in the middle of the answer.
+async fn says_too_much(
+    door: tokio::net::TcpListener,
+    real: String,
+    with: Arc<Mutex<&'static str>>,
+) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    loop {
+        let (client, _) = door.accept().await.unwrap();
+        let server = tokio::net::TcpStream::connect(&real).await.unwrap();
+        let ((mut cr, mut cw), (mut sr, mut sw)) = (client.into_split(), server.into_split());
+        let asked = Arc::new(AtomicBool::new(false));
+        let (seen, with) = (Arc::clone(&asked), Arc::clone(&with));
+        tokio::spawn(async move {
+            let mut buf = vec![0; 65536];
+            while let Ok(n @ 1..) = cr.read(&mut buf).await {
+                if String::from_utf8_lossy(&buf[..n]).contains("blok_run") {
+                    seen.store(true, Ordering::Relaxed);
+                }
+                if sw.write_all(&buf[..n]).await.is_err() {
+                    break;
+                }
+            }
+        });
+        tokio::spawn(async move {
+            let (mut buf, mut columns) = (vec![0; 65536], 0);
+            while let Ok(n @ 1..) = sr.read(&mut buf).await {
+                let with = *with.lock().unwrap();
+                let mut rest = &buf[..n];
+                if !asked.load(Ordering::Relaxed) || with.is_empty() {
+                    if cw.write_all(rest).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                // These answers are short, and come whole.
+                while let Some((head, _)) = rest.split_first_chunk::<5>() {
+                    let len = u32::from_be_bytes([head[1], head[2], head[3], head[4]]);
+                    let (one, more) = rest.split_at(1 + len as usize);
+                    rest = more;
+                    if cw.write_all(one).await.is_err() {
+                        return;
+                    }
+                    if one[0] == b'T' {
+                        columns = u16::from_be_bytes([one[5], one[6]]);
+                    }
+                    // The rows come after `BindComplete`.
+                    for n in (0..).take_while(|_| one[0] == b'2') {
+                        if cw.write_all(&flood(with, columns, n)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// BLOK-733: a project may bring a server of its own that is no Postgres. What it sends without end
+/// is not to take the memory of the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_that_says_too_much_costs_the_studio_little() {
+    let Ok(postgres) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let cloud = Cloud::on(Some(&postgres)).await;
+    let [shop, _] = &cloud.apps;
+    let with = Arc::new(Mutex::new(""));
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = door.local_addr().unwrap().port();
+    let mut dsn = reqwest::Url::parse(&shop.dsn).unwrap();
+    let real = format!("{}:{}", dsn.host_str().unwrap(), dsn.port().unwrap_or(5432));
+    tokio::spawn(says_too_much(door, real, Arc::clone(&with)));
+    dsn.set_host(Some("127.0.0.1")).unwrap();
+    dsn.set_port(Some(port)).unwrap();
+    let ticket = cloud.ticket(shop, EVERYTHING, |gives| {
+        gives["database_url"] = json!(dsn.as_str());
+    });
+    let (status, said, cookie) = cloud.enter("p_shop", &ticket).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+    let look = "/p_shop/__blok/api/v1/runs";
+    let before = peak(&cloud);
+    for what in ["large settings", "settings", "notices", "rows"] {
+        *with.lock().unwrap() = what;
+        let began = Instant::now();
+        let (status, said) = cloud.get(look, &cookie).await;
+        let took = peak(&cloud) - before;
+        eprintln!("{what}: {took} MB, {:?}, {status} {said}", began.elapsed());
+        assert!(status >= 400, "{what}: {status} {said}");
+        assert!(took < 128, "{what} took {took} MB");
+        assert!(began.elapsed() < Duration::from_secs(40), "{what}");
+    }
+    assert!(cloud.log().len() < 1_000_000, "its notices are in our log");
+    *with.lock().unwrap() = "";
+    assert_eq!(cloud.get(look, &cookie).await.0, StatusCode::OK);
+    cloud.done().await;
+}
+
+/// BLOK-735: what a project's database tells of its last release is not to take more than the room
+/// its opening was given, whatever size it says it has.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_that_lies_about_its_size_does_not_open() {
+    let Ok(postgres) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let cloud = Cloud::on(Some(&postgres)).await;
+    let [shop, bank] = &cloud.apps;
+    shop.one("ALTER TABLE blok_release_items RENAME TO items_of_mine")
+        .await;
+    shop.one(
+        "INSERT INTO items_of_mine (kind, id, number, change, hash, about) \
+         SELECT 'workflow', 'w' || g, (SELECT MAX(number) FROM blok_releases), 'added', '', '' \
+         FROM generate_series(1000, 2999) g",
+    )
+    .await;
+    // Little when its size is asked for; when it is read, 24 KB each, which take 400 KB as JSON.
+    shop.one(
+        "CREATE VIEW blok_release_items AS SELECT kind, id, number, change, hash, \
+         CASE WHEN current_query() LIKE '%SUM(LENGTH%' THEN '' \
+         ELSE '[' || repeat('0,', 12000) || '0]' END AS about FROM items_of_mine",
+    )
+    .await;
+    let before = peak(&cloud);
+    let ticket = cloud.ticket(shop, EVERYTHING, |_| {});
+    let began = Instant::now();
+    let (status, said, _) = cloud.enter("p_shop", &ticket).await;
+    let took = peak(&cloud) - before;
+    eprintln!("{took} MB, {:?}, {status} {said}", began.elapsed());
+    assert_eq!(
+        (status, &said["error"]),
+        (StatusCode::CONFLICT, &json!("release_too_large"))
+    );
+    assert!(took < 128, "it took {took} MB");
+    cloud.somebody(bank, EVERYTHING).await;
+    cloud.done().await;
+}
+
+/// BLOK-735: the text of a release waits for the room to read it in, and what waits is not to take
+/// the memory either. Each of three people opens two projects that say 8 MB and give 150.
+#[tokio::test(flavor = "multi_thread")]
+async fn openings_that_wait_with_much_text_cost_the_studio_little() {
+    let Ok(postgres) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let cloud = Cloud::on(Some(&postgres)).await;
+    let [shop, bank] = &cloud.apps;
+    shop.one("ALTER TABLE blok_release_items RENAME TO items_of_mine")
+        .await;
+    shop.one(
+        "INSERT INTO items_of_mine (kind, id, number, change, hash, about) \
+         SELECT 'workflow', 'w' || g, (SELECT MAX(number) FROM blok_releases), 'added', '', '' \
+         FROM generate_series(1000, 1159) g",
+    )
+    .await;
+    shop.one(
+        "CREATE VIEW blok_release_items AS SELECT kind, id, number, change, hash, \
+         CASE WHEN id !~ '^w1[01]' THEN about \
+         WHEN current_query() LIKE '%SUM(LENGTH%' THEN repeat('x', 50000) \
+         ELSE repeat('x', 900000) END AS about FROM items_of_mine",
+    )
+    .await;
+    let before = peak(&cloud);
+    let tickets: Vec<_> = (0..6)
+        .map(|n| {
+            let id = format!("p_{n}");
+            let ticket = cloud.ticket(shop, EVERYTHING, |gives| {
+                gives["project"]["id"] = json!(id);
+                gives["who"]["id"] = json!(format!("usr_{}", n / 2));
+            });
+            (id, ticket)
+        })
+        .collect();
+    let began = Instant::now();
+    let opens = tickets.iter().map(|(id, ticket)| cloud.enter(id, ticket));
+    let opened = futures::future::join_all(opens).await;
+    let took = peak(&cloud) - before;
+    let said: Vec<_> = opened
+        .iter()
+        .map(|(status, said, _)| (status, &said["error"]))
+        .collect();
+    eprintln!("six openings: {took} MB, {:?}, {said:?}", began.elapsed());
+    assert!(
+        opened
+            .iter()
+            .all(|(status, ..)| *status == StatusCode::CONFLICT)
+    );
+    assert!(took < 256, "it took {took} MB");
+    cloud.somebody(bank, EVERYTHING).await;
     cloud.done().await;
 }

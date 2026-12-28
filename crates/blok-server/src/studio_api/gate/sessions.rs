@@ -79,7 +79,7 @@ pub(super) struct Project {
     pub router: Router,
     pub studio: ProjectStudio,
     /// Each holds what the project's database answered while it writes its own answer.
-    pub reads: Semaphore,
+    pub reads: Arc<Semaphore>,
     used_at_ms: AtomicU64,
 }
 
@@ -248,7 +248,7 @@ impl Sessions {
         let project = Arc::new(Project {
             router: studio.server.router(),
             studio,
-            reads: Semaphore::new(READS),
+            reads: Arc::new(Semaphore::new(READS)),
             used_at_ms: AtomicU64::new(0),
         });
         *seat = Arc::downgrade(&project);

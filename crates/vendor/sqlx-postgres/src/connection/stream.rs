@@ -93,10 +93,9 @@ impl PgStream {
         // NOTE: to not break everything, this should be cancel-safe;
         // DO NOT modify `buf` unless a full message has been read
         // BLOK patch: `answers` first, and what it says of the message after.
+        let patience = self.answers.as_mut().map(Answers::patience);
         let answers = &mut self.answers;
-        let message = self
-            .inner
-            .try_read(|buf| {
+        let reading = self.inner.try_read(|buf| {
                 if let Some(answers) = answers.as_mut() {
                     if let Some(step) = answers.next(buf)? {
                         return Ok(step);
@@ -136,8 +135,13 @@ impl PgStream {
                 contents.advance(4);
 
                 Ok(ControlFlow::Break(ReceivedMessage { format, contents }))
-            })
-            .await?;
+            });
+        let message = match patience {
+            Some(patience) => sqlx_core::rt::timeout(patience, reading)
+                .await
+                .map_err(|_| Error::Io(std::io::ErrorKind::TimedOut.into()))??,
+            None => reading.await?,
+        };
         if let Some(answers) = &mut self.answers {
             answers.count(&message)?;
         }
@@ -181,12 +185,20 @@ impl PgStream {
                             self.server_version_num = parse_server_version(&value);
                         }
                         _ => {
+                            // BLOK patch: a server may send a new name each time.
+                            if self.answers.is_some() && !self.parameter_statuses.contains_key(&name)
+                            {
+                                Answers::takes_a_setting(self.parameter_statuses.len())?;
+                            }
                             self.parameter_statuses.insert(name, value);
                         }
                     }
 
                     continue;
                 }
+
+                // BLOK patch: what such a server says is not for our log.
+                BackendMessageFormat::NoticeResponse if self.answers.is_some() => continue,
 
                 BackendMessageFormat::NoticeResponse => {
                     // do we need this to be more configurable?

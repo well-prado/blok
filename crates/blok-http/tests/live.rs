@@ -478,3 +478,23 @@ async fn a_channel_named_by_the_access_rule_is_heard_before_the_first_look() {
     assert_eq!(shut.ask(&get()).await.status, 410);
     assert!(shut.hub.asked.lock().unwrap().is_empty());
 }
+
+/// BLOK-718: `allow` is asked before the channels are named, so a rule that found nobody refuses
+/// instead of failing on what it did not find.
+#[tokio::test(start_paused = true)]
+async fn a_caller_the_rule_does_not_allow_is_refused_before_its_channels_are_named() {
+    let ruled = json!({ "steps": [
+        { "name": "access", "node": "test/look@1", "inputs": { "who": "${auth.subject}" } },
+        { "fail": "gone", "if": "!(${access.rows.0.id} != null)" },
+        { "name": "found", "node": "test/look@1", "inputs": { "live": "${request.live}" } }
+    ] });
+    let live = json!({ "on": ["store:${access.rows.0.id}"] });
+    let shut = bench(&live, ruled.clone(), vec![Ok(json!({ "rows": [] }))]);
+    assert_eq!(shut.ask(&get()).await.status, 410);
+    assert!(shut.hub.asked.lock().unwrap().is_empty());
+    let mine = || Ok(json!({ "rows": [{ "id": "s1" }] }));
+    let last = Ok(json!({ "events": [], "done": true }));
+    let open = bench(&live, ruled, vec![mine(), mine(), last]);
+    assert_eq!(open.ask(&get()).await.status, 200);
+    assert_eq!(*open.hub.asked.lock().unwrap(), ["store:s1"]);
+}

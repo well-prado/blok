@@ -11,6 +11,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.47] — 2026-12-28
+
+Studio edits projects of GitLab, Bitbucket and GitHub Enterprise, asks an AI for a workflow in a published app, and a check that finds more before a run does.
+
+### Upgrade
+
+- `blokctl check` now refuses a value written in a workflow that is outside the bounds of its field in the node's contract (BLOK-719), such as `"bytes": 6` where
+  the least is 8. That step failed each time it ran. Change the value, or the node.
+- `phone/parse@1` answers `valid: false` for a number outside Brazil with fewer or more digits than its country has, where that count is fixed (BLOK-717).
+
 ### Added
 
 - **Studio edits and publishes projects of GitLab, Bitbucket, Bitbucket Data Center and GitHub Enterprise (CLOUD-627)**, as it does those of GitHub: blok.json
@@ -19,6 +29,43 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **Asking for a workflow in words also works in a published app (BLOK-697)**, in a Studio that edits through Git, alone or with `--tickets`. Each person uses their own AI
   account. The server keeps no key: it is sealed in a cookie of the person's browser, for 30 days. The AI must be at a public `https://` address, unless the
   Studio runs with `BLOK_HTTP_ALLOW_PRIVATE=1`.
+- **A build on your own hosts fetches from a Git server with a certificate of your company's authority (CLOUD-631)**: the control plane sends that authority's
+  certificate with the access, and `blokctl agent` gives it to git for that fetch alone, beside the public authorities.
+- **A guide for deploying to BLOK Cloud from your own pipeline (CLOUD-626)**: ready files for GitLab CI, Bitbucket Pipelines and GitHub Actions, and what a
+  runner in a closed network needs to reach ([docs/guides/pipelines.md](docs/guides/pipelines.md)).
+
+### Fixed
+
+- **A file of `public/` is found when its address arrives encoded (BLOK-725)**: `/%5Bid%5D-x.js` now gets `[id]-x.js`, and `%20` a space. A CDN encodes the
+  brackets a browser sends, so an Expo app with an `[id]` route broke on BLOK Cloud and worked locally. An encoded `..`, `/`, `\` or zero byte still names no file.
+- The canvas of Studio had two grids of dots, the one of the page and its own, one over the other. It now has only its own, which moves and zooms with the
+  blocks (BLOK-728).
+- Studio inside a panel (`--tickets`) asks for the workflows and the map together with who is in, one trip to the service less before the first screen (BLOK-729).
+- **The access rule of a route with `live` holds in full (BLOK-718)**: when the rule has an `allow`, a caller it refuses now gets its 403 before the first event.
+  Only the rule's node was asked, so a rule that relied on `allow` let the caller read the stream.
+- `blokctl check` compares a value written in a workflow with the least, the most, the length, the pattern and the format its field takes (BLOK-719).
+- A query whose parameter is a whole number and goes to something that takes only `integer`, like `make_interval(mins => $1)`, runs as `blokctl check --db`
+  says it does, with no cast in the SQL (BLOK-711).
+- `phone/parse@1` reads a number written with the code of its country and a zero or one before the area, and checks how many digits it has where its country fixes that (BLOK-717).
+- `queue/enqueue@1` in a step inside several `each` and sub-workflows no longer fails because the id it makes for the job is over 200 characters (BLOK-723).
+- `blokctl test --faults` knows that a `transaction` block is one commit, and keeps its journal in the test's database, as `serve` does: a crash inside the
+  block, which undoes it whole, is no longer told as a step that ran twice (BLOK-709).
+- A folder that `blokctl edge` serves by itself (`static`) finds a file whose address arrives encoded, like `/%5Bid%5D-x.js`, as `serve` does with `public/`
+  (BLOK-727). An encoded `..`, `/`, `\` or zero byte names no file.
+- `blokctl check` warns about a favicon, a `theme-color` or another tag in the head of `client/index.html`, which no page gets: pages are answered with
+  `templates/app.html` (BLOK-726).
+- The Studio of a published app that edits through Git reads the project's access rules, so a route's form offers them (BLOK-710).
+- A Studio of many projects (`--tickets`) counts the memory of a request until its work ends, also when the browser closed it before (BLOK-716).
+  A statement whose answers did not all come within 20 s, and work that takes over a minute (five for an edit), are given up, so a database that stops
+  answering keeps nobody else out (BLOK-732).
+- A Studio of many projects (`--tickets`) limits all that a project's own database server may send, which may be a program that only speaks as Postgres:
+  each row and each value weighs what it takes in memory, also a null, and the settings and columns it tells of have a limit. One request could take over
+  2 GB, and the Studio restarted for everybody (BLOK-733).
+- On Windows and macOS a hidden file of `public/`, or of the `static` folder of the edge, is not served under another name the system gives it either (BLOK-730).
+- In a Studio of many projects (`--tickets`), opening a project takes no more memory than its opening waited for, whatever size its database says its last release
+  has. One opening could take over 1 GB, and the Studio restarted for everybody (BLOK-735).
+- One person has at most half of the memory such a Studio reads with, over all their projects and requests, so a slow database of theirs leaves room for the
+  others. They open two projects at a time, and everybody together three (BLOK-734).
 
 ## [3.0.0-beta.46] — 2026-12-28
 

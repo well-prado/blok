@@ -286,3 +286,32 @@ async fn a_with_that_writes_returns_the_columns_the_driver_refuses_when_dsn_conf
     let drop = format!("DROP TABLE {t}");
     store.run(&[st(&drop, json!([]))]).await.unwrap();
 }
+
+/// BLOK-711: a whole number goes to a function that takes only `integer`, as `blokctl check --db`
+/// says it does; one with a fraction is not rounded to get in.
+#[tokio::test]
+async fn a_whole_number_takes_the_type_the_statement_asks_for_when_dsn_configured() {
+    let Ok(dsn) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let store = SqlStore::connect(&dsn).await.unwrap();
+    let ask = |params: Value| {
+        st(
+            "SELECT extract(epoch FROM make_interval(mins => $1))::integer AS seconds, $2 || '!' AS said",
+            params,
+        )
+    };
+    let got = store.read(&[ask(json!([90, "ok"]))]).await.unwrap();
+    assert_eq!(
+        Value::Object(got[0].rows[0].clone()),
+        json!({ "seconds": 5_400, "said": "ok!" })
+    );
+    assert!(store.read(&[ask(json!([1.5, "ok"]))]).await.is_err());
+    // Too big for the type it takes: refused, not cut.
+    assert!(
+        store
+            .read(&[ask(json!([9_000_000_000_i64, "ok"]))])
+            .await
+            .is_err()
+    );
+}

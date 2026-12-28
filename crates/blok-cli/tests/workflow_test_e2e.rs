@@ -298,6 +298,55 @@ async fn faults_start_each_run_on_a_fresh_database() {
     assert!(kept.contains("6 fault plans, 0 broken"), "{kept}");
 }
 
+/// BLOK-709: a `transaction` block that dies runs again whole, and what it wrote the first time was
+/// rolled back: no step of it ran twice, though its inserts would refuse a second copy.
+#[tokio::test]
+async fn faults_know_that_a_block_is_one_commit() {
+    let root = fresh_dir("faults-block");
+    cli(&root, &["init", "app"]).await.unwrap();
+    let app = root.join("app");
+    let write = |path: &str, text: &str| {
+        let file = app.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write(
+        "migrations/0001_orders.sql",
+        "CREATE TABLE orders (id TEXT PRIMARY KEY);\nCREATE TABLE lines (id TEXT PRIMARY KEY);\n",
+    );
+    write(
+        "queries/order.sql",
+        "INSERT INTO orders (id) VALUES (:id);\n",
+    );
+    write("queries/line.sql", "INSERT INTO lines (id) VALUES (:id);\n");
+    write(
+        "workflows/v1/place/place.json",
+        r#"{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "Place",
+  "description": "Keeps an order and its line together.",
+  "version": "1.0.0",
+  "input": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] },
+  "steps": [
+    { "transaction": "placed", "steps": [
+      { "name": "order", "node": "db/write@1", "inputs": { "query": "order", "params": { "id": "${request.body.id}" } } },
+      { "name": "line", "node": "db/write@1", "inputs": { "query": "line", "params": { "id": "${request.body.id}" } } }
+    ] },
+    { "name": "after", "node": "db/write@1", "inputs": { "query": "line", "params": { "id": "after" } } }
+  ]
+}"#,
+    );
+    let args = [
+        "test",
+        "--faults",
+        "workflows/place@1",
+        "--input",
+        r#"{"body":{"id":"o1"}}"#,
+    ];
+    let placed = cli(&app, &args).await.unwrap();
+    assert!(placed.contains("18 fault plans, 0 broken"), "{placed}");
+}
+
 /// BLOK-412: the `"http"` answers of a workflow's test file reach the nodes of its route, under
 /// `blokctl test` and under `--faults`.
 #[tokio::test]

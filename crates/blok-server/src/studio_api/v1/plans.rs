@@ -142,6 +142,18 @@ async fn source(State(state): State<StudioState>, Path(file): Path<String>) -> R
             json!({ "file": file, "hash": one.base, "text": one.text }),
         ));
     }
+    // The screen reads the access rules of a published app from it (BLOK-710).
+    if file == "blok.json"
+        && let Some(files) = state.files.clone()
+    {
+        let read = tokio::task::spawn_blocking(move || files.settings()).await;
+        let read = read.map_err(|e| BlokError::unexpected(e.to_string(), "studio.plans"))?;
+        if let Some(one) = read? {
+            return Ok(Json(
+                json!({ "file": file, "hash": one.base, "text": one.text }),
+            ));
+        }
+    }
     sent(plans(&state)?.source(file).await)
 }
 

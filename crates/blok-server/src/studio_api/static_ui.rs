@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use percent_encoding::percent_decode_str;
 
 /// Serves static assets and SPA `index.html` fallback from a project's `public/` directory.
 /// Never shadows API/system prefixes (`/api`, `/__blok`, `/mcp`, `/metrics`, `/openapi.json`, `/health`).
@@ -16,6 +17,9 @@ use axum::response::{IntoResponse, Response};
 /// A page app (`pages`, its Inertia setup) has no `index.html` fallback: its pages are workflow routes, and the
 /// `index.html` its Vite build leaves in `public/` is the client's dev entry, not a page. A path
 /// with a hidden segment (`.blok-ssr-url`, `.vite/`) is never served, but `.well-known/`.
+///
+/// A file is found by its name however the address writes it: a CDN sends `[id].js` as
+/// `%5Bid%5D.js` (BLOK-725, [`decoded`]).
 pub(crate) async fn serve_public_spa(
     dir: PathBuf,
     pages: Option<Arc<blok_http::Inertia>>,
@@ -24,10 +28,13 @@ pub(crate) async fn serve_public_spa(
     uri: Uri,
 ) -> Response {
     let raw_path = uri.path();
-    if is_non_spa_prefix(raw_path) || (method != Method::GET && method != Method::HEAD) {
+    let named = decoded(raw_path);
+    let path = named.as_deref().unwrap_or(raw_path);
+    let reserved = is_non_spa_prefix(raw_path) || is_non_spa_prefix(path);
+    if reserved || (method != Method::GET && method != Method::HEAD) {
         return not_found(&method, raw_path);
     }
-    let trimmed = raw_path.trim_start_matches('/');
+    let trimmed = path.trim_start_matches('/');
     let mut safe_rel = PathBuf::new();
     if !trimmed.is_empty() {
         let Some(rel) = sanitize_rel_path(trimmed) else {
@@ -36,7 +43,9 @@ pub(crate) async fn serve_public_spa(
         if is_hidden(&rel) {
             return not_found(&method, raw_path);
         }
-        if let Some(resolved) = resolve_contained_file(dir.clone(), rel.clone()).await {
+        if named.is_some()
+            && let Some(resolved) = resolve_contained_file(dir.clone(), rel.clone()).await
+        {
             return serve_file_for(&resolved, &headers).await;
         }
         safe_rel = rel;
@@ -54,6 +63,19 @@ pub(crate) async fn serve_public_spa(
     }
 }
 
+/// The path with its `%XX` read, once, or `None` when it can name no file: what an encoding hides
+/// must not change which folder is meant, so an encoded `/`, `\\`, zero byte or dot segment
+/// (`%2e%2e`) names none, nor does text that is not UTF-8. A page's own address may still hold
+/// one (`/search/a%2Fb`), so this is not an error by itself.
+fn decoded(path: &str) -> Option<String> {
+    let segments = path.split('/').map(|raw| {
+        let name = percent_decode_str(raw).decode_utf8().ok()?;
+        let dots = matches!(name.as_ref(), "." | "..") && name != raw;
+        (!dots && !name.contains(['/', '\\', '\0'])).then_some(name)
+    });
+    Some(segments.collect::<Option<Vec<_>>>()?.join("/"))
+}
+
 /// The `index.html` of the deepest directory on the path that has one, so several SPAs can share
 /// `public/` (`/god-mode/settings` gets `public/god-mode/index.html`, anything else the root's).
 async fn nearest_index(dir: PathBuf, rel: PathBuf) -> Option<PathBuf> {
@@ -64,6 +86,13 @@ async fn nearest_index(dir: PathBuf, rel: PathBuf) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// The file found is a hidden one under another name (BLOK-730): Windows gives `.env` a short name,
+/// and an old macOS disk ignores some characters nobody sees. Elsewhere a file has no other name but
+/// a link, which the app's owner made on purpose.
+fn hidden_by_another_name(root: &Path, found: &Path) -> bool {
+    cfg!(any(windows, target_os = "macos")) && found.strip_prefix(root).is_ok_and(is_hidden)
 }
 
 /// A segment that starts with `.` (a build's own files), except `.well-known`.
@@ -187,7 +216,9 @@ pub(super) async fn resolve_contained_file(root: PathBuf, rel: PathBuf) -> Optio
     tokio::task::spawn_blocking(move || {
         let root_canon = std::fs::canonicalize(&root).ok()?;
         let full_canon = std::fs::canonicalize(&full).ok()?;
-        (full_canon.starts_with(&root_canon) && full_canon.is_file()).then_some(full_canon)
+        let hidden = hidden_by_another_name(&root_canon, &full_canon);
+        (!hidden && full_canon.starts_with(&root_canon) && full_canon.is_file())
+            .then_some(full_canon)
     })
     .await
     .ok()
@@ -413,6 +444,87 @@ mod tests {
         ] {
             assert_eq!(cache_control_for(Path::new(plain)), "no-cache", "{plain}");
         }
+    }
+
+    #[test]
+    fn an_encoded_name_is_the_name_of_the_file() {
+        for (sent, name) in [
+            ("/%5Bid%5D-x.js", "/[id]-x.js"),
+            ("/my%20photo.png", "/my photo.png"),
+            ("/%C3%A1.txt", "/\u{e1}.txt"),
+            ("/a+b.js", "/a+b.js"),
+            ("/100%.txt", "/100%.txt"),
+            // Read once: what is left is a name, never a dot segment.
+            ("/%252e%252e/x", "/%2e%2e/x"),
+        ] {
+            assert_eq!(decoded(sent).as_deref(), Some(name), "{sent}");
+        }
+    }
+
+    #[test]
+    fn an_encoding_never_changes_the_folder() {
+        for sent in [
+            "/%2e%2e/secret.txt",
+            "/%2E./secret.txt",
+            "/a/.%2e/secret.txt",
+            "/a/%2e/b.js",
+            "/a%2fb.js",
+            "/..%2Fsecret.txt",
+            "/..%5csecret.txt",
+            "/a.js%00.png",
+            "/%ff.js",
+        ] {
+            assert_eq!(decoded(sent), None, "{sent}");
+        }
+    }
+
+    async fn asked(dir: &Path, path: &str, accept: &'static str) -> (StatusCode, String) {
+        let headers = HeaderMap::from_iter([(header::ACCEPT, HeaderValue::from_static(accept))]);
+        let uri = path.parse().unwrap();
+        let res = serve_public_spa(dir.to_path_buf(), None, Method::GET, headers, uri).await;
+        let status = res.status();
+        let body = axum::body::to_bytes(res.into_body(), 65_536).await.unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    #[tokio::test]
+    async fn an_encoded_address_gets_the_file_and_nothing_else() {
+        let root = std::env::temp_dir().join(format!("blok-public-{}", std::process::id()));
+        let dir = root.join("public");
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::create_dir_all(dir.join("api")).unwrap();
+        for (name, text) in [
+            ("[id]-x.js", "route"),
+            ("a/b.js", "inner"),
+            ("api/x.js", "KEPT"),
+            (".env", "KEPT"),
+            ("index.html", "home"),
+            ("../secret.txt", "KEPT"),
+        ] {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+        for path in ["/[id]-x.js", "/%5Bid%5D-x.js", "/%5bid%5d-x.js"] {
+            let got = asked(&dir, path, "*/*").await;
+            assert_eq!(got, (StatusCode::OK, "route".to_owned()), "{path}");
+        }
+        for path in [
+            "/%2e%2e/secret.txt",
+            "/..%2fsecret.txt",
+            "/..%5csecret.txt",
+            "/a%2fb.js",
+            "/%2eenv",
+            "/%61pi/x.js",
+            "/%5Bid%5D-x.js%00",
+        ] {
+            let (status, body) = asked(&dir, path, "*/*").await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
+            let (_, page) = asked(&dir, path, "text/html").await;
+            assert!(!page.contains("KEPT") && page != "inner", "{path}: {page}");
+        }
+        // An address of the app's own pages may hold an encoded slash.
+        let page = asked(&dir, "/search/a%2Fb", "text/html").await;
+        assert_eq!(page, (StatusCode::OK, "home".to_owned()));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
