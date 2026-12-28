@@ -32,6 +32,7 @@ pub(crate) use self::lines::PanelLines;
 use self::panel::NoGrant;
 pub use self::panel::{GitToken, Grant, GrantedGit, Panel};
 pub use self::room::Room;
+use self::room::Turn;
 use self::sessions::{NotOpened, Revoked, Session, Sessions, hash_of};
 pub use self::sessions::{OpensProjects, ProjectStudio};
 use super::access::sign_in::is_this_machine;
@@ -62,6 +63,10 @@ const EACH_BYTE_SENT: u64 = 64;
 /// What a check takes besides the app's workflows.
 const A_CHECK: u64 = 16 * 1024 * 1024;
 const ERROR_MAX: usize = 64 * 1024;
+/// The most the work of a request holds its turn for, whatever it waits for. Each statement and each
+/// call to a Git server has a limit of its own; this one is for what adds up.
+const A_LOOK_ENDS: Duration = Duration::from_mins(1);
+const AN_EDIT_ENDS: Duration = Duration::from_mins(5);
 /// What an answer of the API may do when a browser is made to show it as a page: nothing. Values of
 /// a run are somebody's, and every project here has the same origin.
 const ANSWER_POLICY: &str = "default-src 'none'; frame-ancestors 'none'; sandbox";
@@ -220,11 +225,33 @@ async fn in_turn(gate: &Gate, session: &Arc<Session>, rest: &str, req: Request) 
         let answer = inside(session, lines, rest, req, gate.clock.now_ms()).await;
         return until_it_is_sent(while_somebody_is_in(answer, session), slot);
     }
-    let answer = inside(session, lines, rest, req, gate.clock.now_ms()).await;
-    if is_live(&answer) {
-        return answer;
+    let (session, rest, now) = (Arc::clone(session), rest.to_owned(), gate.clock.now_ms());
+    let ends = if edits { AN_EDIT_ENDS } else { A_LOOK_ENDS };
+    let work = async move { inside(&session, lines, &rest, req, now).await };
+    match to_its_end(work, turn, ends).await {
+        Some((answer, _)) if is_live(&answer) => answer,
+        Some((answer, slot)) => until_it_is_sent(answer, slot),
+        None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
-    until_it_is_sent(answer, turn.slot)
+}
+
+/// Does `work`, which holds its `turn` until it is over, and not only until the browser closes the
+/// request (BLOK-716): what it began in a thread goes on, and takes memory, all the same. It is given
+/// up after `ends`, or one that waits for nothing would keep everybody out.
+async fn to_its_end(
+    work: impl Future<Output = Response> + Send + 'static,
+    turn: Turn,
+    ends: Duration,
+) -> Option<(Response, OwnedSemaphorePermit)> {
+    let done = tokio::spawn(async move {
+        let answer = tokio::time::timeout(ends, work).await;
+        let answer = answer.unwrap_or_else(|_| {
+            let message = "This took too long, and was given up. Try again in a moment.";
+            refuse(StatusCode::GATEWAY_TIMEOUT, "took_too_long", message)
+        });
+        (answer, turn.only_the_slot())
+    });
+    done.await.ok()
 }
 
 /// How much of a body `req` brings, at most.
@@ -614,6 +641,7 @@ fn did_not_open(project: &str, err: &BlokError) -> Response {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     #[test]
@@ -632,5 +660,33 @@ mod tests {
         ] {
             assert_eq!(project_of(path), None, "{path}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_closed_request_keeps_its_place_while_its_work_goes_on() {
+        let place = Arc::new(tokio::sync::Semaphore::new(1));
+        let room = Room::new(None);
+        let turn = room.turn("ana", Some(&place), 0).await.unwrap();
+        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+        let work = async move {
+            let _ = finished.await;
+            StatusCode::OK.into_response()
+        };
+        // The browser goes away with the work half done.
+        let soon = Duration::from_millis(20);
+        let left = tokio::time::timeout(soon, to_its_end(work, turn, A_LOOK_ENDS)).await;
+        assert!(left.is_err());
+        assert_eq!(place.available_permits(), 0);
+        finish.send(()).unwrap();
+        let free = tokio::time::timeout(Duration::from_secs(5), place.acquire()).await;
+        assert!(free.is_ok());
+        drop(free);
+        // One that never ends is given up, and its place with it.
+        let turn = room.turn("ana", Some(&place), 0).await.unwrap();
+        let (answer, _slot) = to_its_end(std::future::pending(), turn, soon)
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(place.available_permits(), 1);
     }
 }

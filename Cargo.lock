@@ -734,6 +734,7 @@ dependencies = [
  "hyper-rustls",
  "hyper-util",
  "instant-acme",
+ "percent-encoding",
  "rcgen",
  "ring",
  "rustls",

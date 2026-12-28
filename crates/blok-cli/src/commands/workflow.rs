@@ -118,6 +118,7 @@ pub(crate) async fn check_project(
     }
     migration_report(project_dir, &mut report).await;
     function_report(project_dir, &mut report);
+    page_head_report(project_dir, &loaded, &mut report);
     profile_report(project_dir, &loaded, &mut report)?;
     hidden_tags_report(project_dir, &loaded, &mut report);
     crate::schema_notes::report(&loaded, &mut report);
@@ -407,6 +408,24 @@ fn profile_report(
     });
     report.findings(false, &head, found.collect());
     Ok(())
+}
+
+/// What the head of `client/index.html` holds and no page gets (BLOK-726).
+fn page_head_report(project_dir: &Path, loaded: &LoadedProject, report: &mut Report) {
+    let lost = super::page_head::lost(project_dir, &loaded.workflows);
+    let head = format!(
+        "\nPages: {} warning(s). `dev` and `serve` answer pages with templates/app.html, or a \
+         default one, and never with client/index.html.\n",
+        lost.len()
+    );
+    let found = lost.into_iter().map(|tag| {
+        let line = format!("client/index.html: {tag} is on no page");
+        let hint = "Put it in the <head> of templates/app.html, which also needs <!--blok:head-->, <!--blok:assets--> and <!--blok:app-->.";
+        let mut problem = Problem::new("lost-head-tag", hint, line);
+        problem.file = Some("client/index.html".to_owned());
+        problem
+    });
+    report.findings(false, &head, found.collect());
 }
 
 /// Destructive migrations not applied yet: warnings, or errors under blok.json `"verify": "strict"`.

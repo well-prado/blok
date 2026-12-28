@@ -639,6 +639,13 @@ async fn a_query_goes_in_the_commit_of_its_workflow(on: Kind) {
     assert_eq!(all["queries"][0]["name"], "orders/all", "{all}");
     let source = studio.get("/source/queries/orders/all.sql").await;
     assert_eq!(source["text"], sql);
+    // The screen reads the access rules from it (BLOK-710).
+    let project = studio.get("/source/blok.json").await;
+    let saved = shop.branch("blok.json");
+    assert!(
+        saved.is_some() && project["text"].as_str() == saved.as_deref(),
+        "{project}"
+    );
     let ask = json!({ "file": file, "text": text });
     let (_, checked) = studio.ask(Method::POST, "/check", ask).await;
     assert_eq!(checked["ok"], true, "{checked}");

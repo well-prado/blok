@@ -3,9 +3,11 @@
 // `blokctl studio serve --tickets` reads the databases of many people in one process, and whoever
 // owns one writes what they like in it. A value over `VALUE_MAX` is dropped as it arrives, with
 // `TOO_LARGE` in its place, so it never is in memory; the answers of one statement stop at a weight
-// that stands for what their JSON takes once read, which can be far more than its text.
+// that stands for what they take once read, which can be far more than their text. The server itself
+// may be a program that only speaks as Postgres (BLOK-733), so what else it sends has a limit too.
 
 use std::ops::ControlFlow;
+use std::time::{Duration, Instant};
 
 use sqlx_core::bytes::{Buf, BufMut, Bytes, BytesMut};
 
@@ -19,6 +21,18 @@ const TOO_LARGE: &[u8] = b"\"[TOO LARGE]\"";
 /// What an object and one more item take in memory, beside their text.
 const OBJECT: usize = 600;
 const ITEM: usize = 32;
+/// What a row, and each of its values, take beside their text, null or not (BLOK-733).
+const ROW: usize = 200;
+const VALUE: usize = 48;
+/// The columns of an answer: the most Postgres itself gives.
+const COLUMNS_MAX: u16 = 1664;
+/// The settings a server tells of, kept as long as its connection: Postgres has about 15.
+const SETTINGS_MAX: usize = 100;
+const SETTING_MAX: usize = 4096;
+
+/// How long one statement may take until its last answer (BLOK-732). `statement_timeout` is asked of
+/// the server, which is the customer's; a little more than what Studio asks for there.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(20);
 
 /// The limit of a connection, and what the statement it runs used of it.
 #[derive(Debug)]
@@ -27,6 +41,9 @@ pub(crate) struct Answers {
     used: usize,
     /// A row with a large value, until all of it arrived.
     row: Option<LargeRow>,
+    /// When the first answer of the statement was waited for. One that was too late leaves it as it
+    /// is, so that nothing more is waited for on this connection, which the pool then closes.
+    asked: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -47,7 +64,14 @@ impl Answers {
             max,
             used: 0,
             row: None,
+            asked: None,
         }
+    }
+
+    /// How much longer the statement's answers are waited for.
+    pub(crate) fn patience(&mut self) -> Duration {
+        let asked = self.asked.get_or_insert_with(Instant::now);
+        ANSWERS_WITHIN.saturating_sub(asked.elapsed())
     }
 
     /// The next message, or how much of it to wait for. `None` leaves an ordinary one to be read as
@@ -91,8 +115,17 @@ impl Answers {
     /// Counts a message in, and refuses the one that is too much.
     pub(crate) fn count(&mut self, message: &ReceivedMessage) -> Result<(), Error> {
         match message.format {
-            BackendMessageFormat::ReadyForQuery => self.used = 0,
+            BackendMessageFormat::ReadyForQuery => {
+                self.used = 0;
+                self.asked = None;
+            }
             BackendMessageFormat::DataRow => self.used += weight(&message.contents),
+            BackendMessageFormat::RowDescription if columns(&message.contents) > COLUMNS_MAX => {
+                return Err(err_protocol!("answer too large: over {COLUMNS_MAX} columns"));
+            }
+            BackendMessageFormat::ParameterStatus if message.contents.len() > SETTING_MAX => {
+                return Err(err_protocol!("a setting of {} bytes", message.contents.len()));
+            }
             _ => {}
         }
         if self.used > self.max {
@@ -100,6 +133,19 @@ impl Answers {
         }
         Ok(())
     }
+
+    /// Refuses one more setting, when `kept` are kept.
+    pub(crate) fn takes_a_setting(kept: usize) -> Result<(), Error> {
+        if kept >= SETTINGS_MAX {
+            return Err(err_protocol!("over {SETTINGS_MAX} settings"));
+        }
+        Ok(())
+    }
+}
+
+/// How many a row has, or its description.
+fn columns(contents: &Bytes) -> u16 {
+    contents.get(..2).map_or(0, |mut count| count.get_u16())
 }
 
 fn weight(contents: &Bytes) -> usize {
@@ -108,7 +154,8 @@ fn weight(contents: &Bytes) -> usize {
         b',' | b'[' => ITEM,
         _ => 0,
     };
-    contents.len() + contents.iter().map(extra).sum::<usize>()
+    let row = ROW + usize::from(columns(contents)) * VALUE;
+    row + contents.len() + contents.iter().map(extra).sum::<usize>()
 }
 
 impl LargeRow {
@@ -225,21 +272,41 @@ mod tests {
         assert!(Answers::new(1 << 30).next(&mut buf).is_err());
     }
 
+    fn message(format: BackendMessageFormat, contents: impl Into<Vec<u8>>) -> ReceivedMessage {
+        ReceivedMessage { format, contents: Bytes::from(contents.into()) }
+    }
+
     #[test]
     fn a_statement_has_so_much_and_the_next_one_as_much_again() {
-        let message = |format, contents: &'static [u8]| ReceivedMessage {
-            format,
-            contents: Bytes::from_static(contents),
-        };
-        let mut answers = Answers::new(100);
-        let plain = message(BackendMessageFormat::DataRow, &[b'a'; 60]);
-        answers.count(&plain).unwrap();
-        assert!(answers.count(&plain).is_err());
-        let ready = message(BackendMessageFormat::ReadyForQuery, b"I");
-        answers.count(&ready).unwrap();
-        answers.count(&plain).unwrap();
-        answers.count(&ready).unwrap();
-        let numbers = message(BackendMessageFormat::DataRow, b"[0,0,0,0]");
+        let mut answers = Answers::new(ROW + 2 * VALUE);
+        let one = row(&[Some(&[b'a'; 30])]);
+        let plain = || message(BackendMessageFormat::DataRow, &one[5..]);
+        answers.count(&plain()).unwrap();
+        assert!(answers.count(&plain()).is_err());
+        let ready = || message(BackendMessageFormat::ReadyForQuery, *b"I");
+        answers.count(&ready()).unwrap();
+        answers.count(&plain()).unwrap();
+        answers.count(&ready()).unwrap();
+        let numbers = row(&[Some(b"[0,0,0,0]")]);
+        let numbers = message(BackendMessageFormat::DataRow, &numbers[5..]);
         assert!(answers.count(&numbers).is_err(), "small to send, large to read");
+        answers.count(&ready()).unwrap();
+        let nulls = message(BackendMessageFormat::DataRow, &row(&[None; 3])[5..]);
+        assert!(answers.count(&nulls).is_err(), "a null has its place too");
+    }
+
+    #[test]
+    fn what_no_postgres_sends_is_refused() {
+        let mut answers = Answers::new(1 << 30);
+        let described = |columns: u16| {
+            message(BackendMessageFormat::RowDescription, columns.to_be_bytes())
+        };
+        answers.count(&described(COLUMNS_MAX)).unwrap();
+        assert!(answers.count(&described(COLUMNS_MAX + 1)).is_err());
+        let setting = |size| message(BackendMessageFormat::ParameterStatus, vec![b'x'; size]);
+        answers.count(&setting(SETTING_MAX)).unwrap();
+        assert!(answers.count(&setting(SETTING_MAX + 1)).is_err());
+        Answers::takes_a_setting(SETTINGS_MAX - 1).unwrap();
+        assert!(Answers::takes_a_setting(SETTINGS_MAX).is_err());
     }
 }

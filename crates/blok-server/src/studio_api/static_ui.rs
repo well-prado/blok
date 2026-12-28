@@ -88,6 +88,13 @@ async fn nearest_index(dir: PathBuf, rel: PathBuf) -> Option<PathBuf> {
     None
 }
 
+/// The file found is a hidden one under another name (BLOK-730): Windows gives `.env` a short name,
+/// and an old macOS disk ignores some characters nobody sees. Elsewhere a file has no other name but
+/// a link, which the app's owner made on purpose.
+fn hidden_by_another_name(root: &Path, found: &Path) -> bool {
+    cfg!(any(windows, target_os = "macos")) && found.strip_prefix(root).is_ok_and(is_hidden)
+}
+
 /// A segment that starts with `.` (a build's own files), except `.well-known`.
 fn is_hidden(rel: &Path) -> bool {
     rel.components().any(|c| {
@@ -209,7 +216,9 @@ pub(super) async fn resolve_contained_file(root: PathBuf, rel: PathBuf) -> Optio
     tokio::task::spawn_blocking(move || {
         let root_canon = std::fs::canonicalize(&root).ok()?;
         let full_canon = std::fs::canonicalize(&full).ok()?;
-        (full_canon.starts_with(&root_canon) && full_canon.is_file()).then_some(full_canon)
+        let hidden = hidden_by_another_name(&root_canon, &full_canon);
+        (!hidden && full_canon.starts_with(&root_canon) && full_canon.is_file())
+            .then_some(full_canon)
     })
     .await
     .ok()

@@ -12,6 +12,7 @@ mod servers;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1874,5 +1875,232 @@ async fn a_hostile_model_costs_the_studio_little() {
     }
     let took = peak(&cloud) - before;
     assert!(took < 96, "it took {took} MB");
+    cloud.done().await;
+}
+
+/// Between Studio and `real`, a Postgres. Once `frozen`, a connection that asks for the runs gets
+/// nothing more.
+async fn goes_silent(door: tokio::net::TcpListener, real: String, frozen: Arc<AtomicBool>) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    loop {
+        let (client, _) = door.accept().await.unwrap();
+        let server = tokio::net::TcpStream::connect(&real).await.unwrap();
+        let ((mut cr, mut cw), (mut sr, mut sw)) = (client.into_split(), server.into_split());
+        let on = Arc::clone(&frozen);
+        let ice = Arc::new(AtomicBool::new(false));
+        let mute = Arc::clone(&ice);
+        tokio::spawn(async move {
+            let mut buf = vec![0; 65536];
+            loop {
+                let n = cr.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                if on.load(Ordering::Relaxed)
+                    && String::from_utf8_lossy(&buf[..n]).contains("blok_run")
+                {
+                    mute.store(true, Ordering::Relaxed);
+                }
+                if sw.write_all(&buf[..n]).await.is_err() {
+                    break;
+                }
+            }
+        });
+        tokio::spawn(async move {
+            let mut buf = vec![0; 65536];
+            loop {
+                let n = sr.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                while ice.load(Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                if cw.write_all(&buf[..n]).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+}
+
+/// BLOK-732: the database of a project is its owner's, and may stop answering in the middle of a
+/// statement. The work that waits for it holds the memory all projects share, and must end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_that_goes_silent_keeps_nobody_else_out() {
+    let Ok(postgres) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let cloud = Cloud::on(Some(&postgres)).await;
+    let [shop, bank] = &cloud.apps;
+    let frozen = Arc::new(AtomicBool::new(false));
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = door.local_addr().unwrap().port();
+    let to = reqwest::Url::parse(&shop.dsn).unwrap();
+    let real = format!("{}:{}", to.host_str().unwrap(), to.port().unwrap_or(5432));
+    tokio::spawn(goes_silent(door, real, Arc::clone(&frozen)));
+    let mut dsn = to.clone();
+    dsn.set_host(Some("127.0.0.1")).unwrap();
+    dsn.set_port(Some(port)).unwrap();
+    let mut mine = Vec::new();
+    for id in ["p_1", "p_2"] {
+        let ticket = cloud.ticket(shop, EVERYTHING, |gives| {
+            gives["project"]["id"] = json!(id);
+            gives["database_url"] = json!(dsn.as_str());
+        });
+        let (status, said, cookie) = cloud.enter(id, &ticket).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+        mine.push((id, cookie));
+    }
+    let ticket = cloud.ticket(bank, EVERYTHING, |gives| {
+        gives["who"]["id"] = json!("usr_2");
+    });
+    let (_, _, victim) = cloud.enter("p_bank", &ticket).await;
+    let look = "/p_bank/__blok/api/v1/runs";
+    assert_eq!(cloud.get(look, &victim).await.0, StatusCode::OK);
+    frozen.store(true, Ordering::Relaxed);
+    let asks = mine.iter().flat_map(|one| [one, one]).map(|(id, cookie)| {
+        let url = format!("{}/{id}/__blok/api/v1/runs", cloud.studio.base);
+        Client::new()
+            .get(url)
+            .header("cookie", cookie)
+            .timeout(Duration::from_secs(3))
+            .send()
+    });
+    let left = futures::future::join_all(asks).await;
+    assert!(left.iter().all(Result::is_err), "the browser closed them");
+    // Each statement is given up after 20 s, and its memory is free for the others.
+    let began = Instant::now();
+    loop {
+        let (status, said) = cloud.get(look, &victim).await;
+        if status == StatusCode::OK {
+            break;
+        }
+        assert!(began.elapsed() < Duration::from_secs(40), "{status} {said}");
+    }
+    cloud.done().await;
+}
+
+/// One message of a Postgres server.
+fn says(kind: u8, body: &[u8]) -> Vec<u8> {
+    let len = u32::try_from(body.len() + 4).unwrap().to_be_bytes();
+    [&[kind], len.as_slice(), body].concat()
+}
+
+/// What a program that only speaks as Postgres sends without end, by its name: `n` changes it.
+fn flood(with: &str, columns: u16, n: u32) -> Vec<u8> {
+    let large = "x".repeat(500_000);
+    match with {
+        "rows" => {
+            let nulls = (-1_i32).to_be_bytes().repeat(columns.into());
+            says(b'D', &[&columns.to_be_bytes(), nulls.as_slice()].concat()).repeat(1000)
+        }
+        "large settings" => says(b'S', format!("k{n}\0{large}\0").as_bytes()),
+        "settings" => says(b'S', format!("k{n}\0{}\0", &large[..4000]).as_bytes()),
+        _ => says(
+            b'N',
+            format!("SWARNING\0VWARNING\0C01000\0M{large}\0\0").as_bytes(),
+        ),
+    }
+}
+
+/// Between Studio and `real`, a Postgres. Once there is a word in `with`, a connection that asks for
+/// the runs gets its [`flood`] in the middle of the answer.
+async fn says_too_much(
+    door: tokio::net::TcpListener,
+    real: String,
+    with: Arc<Mutex<&'static str>>,
+) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    loop {
+        let (client, _) = door.accept().await.unwrap();
+        let server = tokio::net::TcpStream::connect(&real).await.unwrap();
+        let ((mut cr, mut cw), (mut sr, mut sw)) = (client.into_split(), server.into_split());
+        let asked = Arc::new(AtomicBool::new(false));
+        let (seen, with) = (Arc::clone(&asked), Arc::clone(&with));
+        tokio::spawn(async move {
+            let mut buf = vec![0; 65536];
+            while let Ok(n @ 1..) = cr.read(&mut buf).await {
+                if String::from_utf8_lossy(&buf[..n]).contains("blok_run") {
+                    seen.store(true, Ordering::Relaxed);
+                }
+                if sw.write_all(&buf[..n]).await.is_err() {
+                    break;
+                }
+            }
+        });
+        tokio::spawn(async move {
+            let (mut buf, mut columns) = (vec![0; 65536], 0);
+            while let Ok(n @ 1..) = sr.read(&mut buf).await {
+                let with = *with.lock().unwrap();
+                let mut rest = &buf[..n];
+                if !asked.load(Ordering::Relaxed) || with.is_empty() {
+                    if cw.write_all(rest).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                // These answers are short, and come whole.
+                while let Some((head, _)) = rest.split_first_chunk::<5>() {
+                    let len = u32::from_be_bytes([head[1], head[2], head[3], head[4]]);
+                    let (one, more) = rest.split_at(1 + len as usize);
+                    rest = more;
+                    if cw.write_all(one).await.is_err() {
+                        return;
+                    }
+                    if one[0] == b'T' {
+                        columns = u16::from_be_bytes([one[5], one[6]]);
+                    }
+                    // The rows come after `BindComplete`.
+                    for n in (0..).take_while(|_| one[0] == b'2') {
+                        if cw.write_all(&flood(with, columns, n)).await.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// BLOK-733: a project may bring a server of its own that is no Postgres. What it sends without end
+/// is not to take the memory of the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_that_says_too_much_costs_the_studio_little() {
+    let Ok(postgres) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let cloud = Cloud::on(Some(&postgres)).await;
+    let [shop, _] = &cloud.apps;
+    let with = Arc::new(Mutex::new(""));
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = door.local_addr().unwrap().port();
+    let mut dsn = reqwest::Url::parse(&shop.dsn).unwrap();
+    let real = format!("{}:{}", dsn.host_str().unwrap(), dsn.port().unwrap_or(5432));
+    tokio::spawn(says_too_much(door, real, Arc::clone(&with)));
+    dsn.set_host(Some("127.0.0.1")).unwrap();
+    dsn.set_port(Some(port)).unwrap();
+    let ticket = cloud.ticket(shop, EVERYTHING, |gives| {
+        gives["database_url"] = json!(dsn.as_str());
+    });
+    let (status, said, cookie) = cloud.enter("p_shop", &ticket).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+    let look = "/p_shop/__blok/api/v1/runs";
+    let before = peak(&cloud);
+    for what in ["large settings", "settings", "notices", "rows"] {
+        *with.lock().unwrap() = what;
+        let began = Instant::now();
+        let (status, said) = cloud.get(look, &cookie).await;
+        let took = peak(&cloud) - before;
+        eprintln!("{what}: {took} MB, {:?}, {status} {said}", began.elapsed());
+        assert!(status >= 400, "{what}: {status} {said}");
+        assert!(took < 128, "{what} took {took} MB");
+        assert!(began.elapsed() < Duration::from_secs(40), "{what}");
+    }
+    assert!(cloud.log().len() < 1_000_000, "its notices are in our log");
+    *with.lock().unwrap() = "";
+    assert_eq!(cloud.get(look, &cookie).await.0, StatusCode::OK);
     cloud.done().await;
 }

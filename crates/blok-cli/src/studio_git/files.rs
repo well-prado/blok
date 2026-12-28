@@ -81,6 +81,15 @@ impl ProjectFiles for GitFiles {
         Ok(Some(saved.map(with_base).collect()))
     }
 
+    fn settings(&self) -> Result<Option<QueryText>, BlokError> {
+        let text = wait(self.git.read(|copy| {
+            let read = std::fs::read_to_string(copy.path().join("blok.json"));
+            read.map_err(|e| BlokError::unexpected(e.to_string(), "studio.git"))
+        }))?;
+        let base = Some(checksum(&text));
+        Ok(Some(QueryText { text, base }))
+    }
+
     /// Who may write was settled at the door: this Studio is always behind its keys.
     fn allows(&self, _key: &str) -> bool {
         true
