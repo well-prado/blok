@@ -11,21 +11,6 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
-### Fixed
-
-- A folder that `blokctl edge` serves by itself (`static`) finds a file whose address arrives encoded, like `/%5Bid%5D-x.js`, as `serve` does with `public/`
-  since beta.47 (BLOK-727). An encoded `..`, `/`, `\` or zero byte names no file.
-- `blokctl check` warns about a favicon, a `theme-color` or another tag in the head of `client/index.html`, which no page gets: pages are answered with
-  `templates/app.html` (BLOK-726).
-- The Studio of a published app that edits through Git reads the project's access rules, so a route's form offers them (BLOK-710).
-- A Studio of many projects (`--tickets`) counts the memory of a request until its work ends, also when the browser closed it before (BLOK-716).
-  A statement whose answers did not all come within 20 s, and work that takes over a minute (five for an edit), are given up, so a database that stops
-  answering keeps nobody else out (BLOK-732).
-- A Studio of many projects (`--tickets`) limits all that a project's own database server may send, which may be a program that only speaks as Postgres:
-  each row and each value weighs what it takes in memory, also a null, and the settings and columns it tells of have a limit. One request could take over
-  2 GB, and the Studio restarted for everybody (BLOK-733).
-- On Windows and macOS a hidden file of `public/`, or of the `static` folder of the edge, is not served under another name the system gives it either (BLOK-730).
-
 ## [3.0.0-beta.47] — 2026-12-28
 
 Studio edits projects of GitLab, Bitbucket and GitHub Enterprise, asks an AI for a workflow in a published app, and a check that finds more before a run does.
@@ -65,6 +50,18 @@ Studio edits projects of GitLab, Bitbucket and GitHub Enterprise, asks an AI for
 - `queue/enqueue@1` in a step inside several `each` and sub-workflows no longer fails because the id it makes for the job is over 200 characters (BLOK-723).
 - `blokctl test --faults` knows that a `transaction` block is one commit, and keeps its journal in the test's database, as `serve` does: a crash inside the
   block, which undoes it whole, is no longer told as a step that ran twice (BLOK-709).
+- A folder that `blokctl edge` serves by itself (`static`) finds a file whose address arrives encoded, like `/%5Bid%5D-x.js`, as `serve` does with `public/`
+  (BLOK-727). An encoded `..`, `/`, `\` or zero byte names no file.
+- `blokctl check` warns about a favicon, a `theme-color` or another tag in the head of `client/index.html`, which no page gets: pages are answered with
+  `templates/app.html` (BLOK-726).
+- The Studio of a published app that edits through Git reads the project's access rules, so a route's form offers them (BLOK-710).
+- A Studio of many projects (`--tickets`) counts the memory of a request until its work ends, also when the browser closed it before (BLOK-716).
+  A statement whose answers did not all come within 20 s, and work that takes over a minute (five for an edit), are given up, so a database that stops
+  answering keeps nobody else out (BLOK-732).
+- A Studio of many projects (`--tickets`) limits all that a project's own database server may send, which may be a program that only speaks as Postgres:
+  each row and each value weighs what it takes in memory, also a null, and the settings and columns it tells of have a limit. One request could take over
+  2 GB, and the Studio restarted for everybody (BLOK-733).
+- On Windows and macOS a hidden file of `public/`, or of the `static` folder of the edge, is not served under another name the system gives it either (BLOK-730).
 
 ## [3.0.0-beta.46] — 2026-12-28
 
