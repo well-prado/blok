@@ -21,6 +21,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - A Studio of many projects (`--tickets`) counts the memory of a request until its work ends, also when the browser closed it before (BLOK-716).
   A statement whose answers did not all come within 20 s, and work that takes over a minute (five for an edit), are given up, so a database that stops
   answering keeps nobody else out (BLOK-732).
+- A Studio of many projects (`--tickets`) limits all that a project's own database server may send, which may be a program that only speaks as Postgres:
+  each row and each value weighs what it takes in memory, also a null, and the settings and columns it tells of have a limit. One request could take over
+  2 GB, and the Studio restarted for everybody (BLOK-733).
 - On Windows and macOS a hidden file of `public/`, or of the `static` folder of the edge, is not served under another name the system gives it either (BLOK-730).
 
 ## [3.0.0-beta.47] — 2026-12-28

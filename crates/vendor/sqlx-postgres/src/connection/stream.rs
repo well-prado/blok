@@ -185,12 +185,20 @@ impl PgStream {
                             self.server_version_num = parse_server_version(&value);
                         }
                         _ => {
+                            // BLOK patch: a server may send a new name each time.
+                            if self.answers.is_some() && !self.parameter_statuses.contains_key(&name)
+                            {
+                                Answers::takes_a_setting(self.parameter_statuses.len())?;
+                            }
                             self.parameter_statuses.insert(name, value);
                         }
                     }
 
                     continue;
                 }
+
+                // BLOK patch: what such a server says is not for our log.
+                BackendMessageFormat::NoticeResponse if self.answers.is_some() => continue,
 
                 BackendMessageFormat::NoticeResponse => {
                     // do we need this to be more configurable?
