@@ -3,117 +3,37 @@
 
 use std::io::{Seek, SeekFrom, Write};
 use std::sync::Arc;
-use std::time::Duration;
 
+use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory};
-use blok_engine::{SecretReader, SecretStore};
+use blok_engine::SecretStore;
 use reqwest::{Method, StatusCode, Url};
 use serde_json::{Value, json};
 
-use super::{Where, refuse};
+use super::host::{FileGap, Files, Gap, Host, Joined, Made, NewCommit, Pull, Tests, Tip};
+use super::web::{Said, Web, under};
+use super::{Where, branch_protected, refuse};
 
-const NODE: &str = "studio/git@1";
-const TIMEOUT: Duration = Duration::from_secs(30);
 /// A project's repository larger than this, zipped, is not read.
 pub(super) const ZIP_MOST: u64 = 256 * 1024 * 1024;
-/// Nothing asked of GitHub but that is so large, unless somebody made it so.
-const ANSWER_MOST: usize = 16 * 1024 * 1024;
 
 pub(super) struct GitHub {
-    client: reqwest::Client,
+    web: Web,
     at: Arc<Where>,
-    secrets: Arc<dyn SecretStore>,
-}
-
-/// A branch's last commit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Tip {
-    pub commit: String,
-    pub tree: String,
-    pub protected: bool,
-}
-
-/// A commit to be made.
-pub(super) struct NewCommit<'a> {
-    pub tree: &'a str,
-    pub parents: &'a [&'a str],
-    pub message: &'a str,
-    pub who: &'a str,
-}
-
-/// What GitHub said to something it may refuse.
-pub(super) struct Said {
-    pub status: StatusCode,
-    pub body: Value,
-}
-
-impl Said {
-    fn message(&self) -> String {
-        let mut said = self.body["message"].as_str().unwrap_or("").to_owned();
-        let more = self.body["errors"].as_array().into_iter().flatten();
-        for error in more.filter_map(|e| e["message"].as_str().or_else(|| e.as_str())) {
-            said = format!("{said} {error}");
-        }
-        said
-    }
-
-    /// A rule of the repository stopped it: a protected branch, a ruleset.
-    pub(super) fn is_protected(&self) -> bool {
-        let said = self.message().to_lowercase();
-        ["protected branch", "rule violation", "required status"]
-            .iter()
-            .any(|words| said.contains(words))
-    }
 }
 
 impl GitHub {
     pub(super) fn new(at: Arc<Where>, secrets: Arc<dyn SecretStore>) -> Result<Self, BlokError> {
-        let client = blok_server::with_extra_roots(reqwest::Client::builder())
-            .timeout(TIMEOUT)
-            .user_agent("blok-studio")
-            .build()
-            .map_err(|e| BlokError::unexpected(format!("No HTTP client: {e}"), NODE))?;
         Ok(Self {
-            client,
+            web: Web::new(&at, secrets)?,
             at,
-            secrets,
-        })
-    }
-
-    /// Read at each use, so a changed token is taken without a restart.
-    async fn token(&self) -> Result<String, BlokError> {
-        let reader = SecretReader {
-            node: NODE.to_owned(),
-            ..SecretReader::default()
-        };
-        let name = &self.at.connection;
-        let fields = self.secrets.resolve_for_step(name, &reader).await?;
-        let token = fields.and_then(|mut fields| {
-            let token = fields.remove("token");
-            token.or_else(|| fields.remove("accessToken"))
-        });
-        token.filter(|t| !t.trim().is_empty()).ok_or_else(|| {
-            let why = format!(
-                "There is no token for {} in {}. Give it one that may write the repository's contents and pull requests.",
-                self.at.repository, self.at.kept_in
-            );
-            refuse("git_not_connected", ErrorCategory::Configuration, why)
         })
     }
 
     /// An address in the repository, each part of `path` encoded.
     fn url(&self, path: &str, query: &[(&str, &str)]) -> Result<Url, BlokError> {
-        let bad = |why: String| refuse("git_address", ErrorCategory::Configuration, why);
-        let mut url = Url::parse(&self.at.api).map_err(|e| bad(e.to_string()))?;
-        if let Ok(mut parts) = url.path_segments_mut() {
-            parts.pop_if_empty().push("repos");
-            let path = format!("{}/{path}", self.at.repository);
-            parts.extend(path.split('/').filter(|part| !part.is_empty()));
-        }
-        if !query.is_empty() {
-            url.query_pairs_mut().extend_pairs(query);
-        }
-        Ok(url)
+        let path = format!("repos/{}/{path}", self.at.repository);
+        under(&self.at.api, &path, query)
     }
 
     async fn send(
@@ -122,17 +42,15 @@ impl GitHub {
         url: Url,
         body: Option<&Value>,
     ) -> Result<reqwest::Response, BlokError> {
-        let mut ask = self.client.request(method, url);
-        ask = ask.bearer_auth(self.token().await?.trim());
+        let mut ask = self.web.api(method, url).await?;
         ask = ask.header("Accept", "application/vnd.github+json");
         ask = ask.header("X-GitHub-Api-Version", "2022-11-28");
         if let Some(body) = body {
             ask = ask.json(body);
         }
-        ask.send().await.map_err(|e| away(&e))
+        self.web.send(ask).await
     }
 
-    /// Any answer that is not about the token, the limit or GitHub itself.
     async fn ask(
         &self,
         method: Method,
@@ -140,131 +58,198 @@ impl GitHub {
         query: &[(&str, &str)],
         body: Option<&Value>,
     ) -> Result<Said, BlokError> {
-        let mut answer = self.send(method, self.url(path, query)?, body).await?;
-        self.opened(&answer)?;
-        let status = answer.status();
-        let mut body = Vec::new();
-        while let Some(chunk) = answer.chunk().await.map_err(|e| away(&e))? {
-            if body.len() + chunk.len() > ANSWER_MOST {
-                let why = "GitHub's answer is over 16 MB.".to_owned();
-                return Err(refuse("git_too_large", ErrorCategory::Validation, why));
-            }
-            body.extend_from_slice(&chunk);
-        }
-        let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
-        Ok(Said { status, body })
+        let answer = self.send(method, self.url(path, query)?, body).await?;
+        self.web.said(answer).await
     }
 
-    fn opened(&self, answer: &reqwest::Response) -> Result<(), BlokError> {
-        let status = answer.status();
-        let left = answer.headers().get("x-ratelimit-remaining");
-        let spent = left.is_some_and(|left| left == "0") && !status.is_success();
-        if spent || status == StatusCode::TOO_MANY_REQUESTS {
-            let why = "GitHub takes no more requests with this token for now. Try again in a few minutes.";
-            return Err(refuse("rate_limited", ErrorCategory::RateLimit, why.into()));
-        }
-        if status == StatusCode::UNAUTHORIZED {
-            let why = format!(
-                "GitHub refused the token of {}. It may have ended: put a new one there.",
-                self.at.kept_in
-            );
-            return Err(refuse(
-                "git_not_connected",
-                ErrorCategory::Configuration,
-                why,
-            ));
-        }
-        if status.is_server_error() {
-            let why = format!("GitHub answered {status}. Nothing is lost: try again soon.");
-            return Err(refuse("git_away", ErrorCategory::Dependency, why));
-        }
-        Ok(())
-    }
-
-    /// The body of a 2xx; anything else as an error that says what was asked.
-    pub(super) fn done(&self, said: Said, what: &str) -> Result<Value, BlokError> {
-        if said.status.is_success() {
-            return Ok(said.body);
-        }
-        let repository = &self.at.repository;
-        let hint = match said.status {
-            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => format!(
-                " Check that the token of {} may write {repository}.",
-                self.at.kept_in
-            ),
-            _ => String::new(),
-        };
-        let why = format!(
-            "GitHub did not {what} in {repository} ({}): {}.{hint}",
-            said.status.as_u16(),
-            said.message().trim_end_matches('.')
-        );
-        Err(refuse("git_refused", ErrorCategory::Dependency, why))
-    }
-
-    pub(super) async fn get(
+    async fn get(
         &self,
         path: &str,
         query: &[(&str, &str)],
         what: &str,
     ) -> Result<Value, BlokError> {
         let said = self.ask(Method::GET, path, query, None).await?;
-        self.done(said, what)
+        self.web.done(said, what)
     }
 
     /// The same, `None` where the token may not look or there is nothing.
-    pub(super) async fn maybe(&self, path: &str) -> Result<Option<Value>, BlokError> {
+    async fn maybe(&self, path: &str) -> Result<Option<Value>, BlokError> {
         let query = [("per_page", "100")];
         let said = self.ask(Method::GET, path, &query, None).await?;
         Ok(said.status.is_success().then_some(said.body))
     }
 
-    pub(super) async fn write(
-        &self,
-        method: Method,
-        path: &str,
-        body: &Value,
-    ) -> Result<Said, BlokError> {
+    async fn write(&self, method: Method, path: &str, body: &Value) -> Result<Said, BlokError> {
         self.ask(method, path, &[], Some(body)).await
     }
 
-    pub(super) async fn tip(&self, branch: &str) -> Result<Option<Tip>, BlokError> {
+    async fn branch(&self, branch: &str) -> Result<Option<Tip>, BlokError> {
         let path = format!("branches/{branch}");
         let said = self.ask(Method::GET, &path, &[], None).await?;
         if said.status == StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        let body = self.done(said, "read a branch")?;
-        let text = |value: &Value| value.as_str().map(str::to_owned);
-        let read = || {
-            Some(Tip {
-                commit: text(&body["commit"]["sha"])?,
-                tree: text(&body["commit"]["commit"]["tree"]["sha"])?,
-                protected: body["protected"] == true,
-            })
-        };
-        read().map(Some).ok_or_else(|| strange("a branch"))
+        let body = self.web.done(said, "read a branch")?;
+        Ok(Some(Tip {
+            commit: self.sha(&body["commit"])?,
+            tree: self.sha(&body["commit"]["commit"]["tree"])?,
+            protected: body["protected"] == true,
+        }))
     }
 
-    /// The whole repository at `commit`, zipped, in a file with no name.
-    pub(super) async fn zip(&self, commit: &str) -> Result<std::fs::File, BlokError> {
+    fn sha(&self, body: &Value) -> Result<String, BlokError> {
+        let sha = body["sha"].as_str().map(str::to_owned);
+        sha.ok_or_else(|| self.web.strange("a commit"))
+    }
+
+    /// The pull requests from Studio's branch, the newest first.
+    async fn pulls(&self, state: &str) -> Result<Vec<Value>, BlokError> {
+        let owner = self.at.repository.split('/').next().unwrap_or_default();
+        let head = format!("{owner}:{}", self.at.branch);
+        let query = [
+            ("head", head.as_str()),
+            ("base", self.at.base.as_str()),
+            ("state", state),
+            ("sort", "updated"),
+            ("direction", "desc"),
+            ("per_page", "10"),
+        ];
+        match self.get("pulls", &query, "list the pull requests").await? {
+            Value::Array(list) => Ok(list),
+            _ => Err(self.web.strange("a list")),
+        }
+    }
+
+    async fn tree(&self, files: &Files<'_>) -> Result<String, BlokError> {
+        let (over, changed) = match files {
+            Files::Of(tip) => return Ok(tip.tree.clone()),
+            Files::Over(tip, changed) => (&tip.tree, changed),
+        };
+        let entry = |(path, text): (&String, &Option<String>)| {
+            let mut entry = json!({ "path": path, "mode": "100644", "type": "blob" });
+            match text {
+                Some(text) => entry["content"] = json!(text),
+                None => entry["sha"] = Value::Null,
+            }
+            entry
+        };
+        let entries: Vec<Value> = changed.iter().map(entry).collect();
+        let body = json!({ "base_tree": over, "tree": entries });
+        let said = self.write(Method::POST, "git/trees", &body).await?;
+        self.sha(&self.web.done(said, "write the files")?)
+    }
+}
+
+/// What a pull request says of itself.
+fn pull_of(pull: &Value) -> Option<Pull> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    Some(Pull {
+        number: pull["number"].as_u64()?,
+        url: text(&pull["html_url"]),
+        title: text(&pull["title"]),
+        head: text(&pull["head"]["sha"]),
+    })
+}
+
+/// GitHub sends the lines of a file too, which are not kept.
+fn file_of(file: &Value) -> FileGap {
+    FileGap {
+        path: file["filename"].as_str().unwrap_or_default().to_owned(),
+        from: file["previous_filename"].as_str().map(str::to_owned),
+        action: match file["status"].as_str() {
+            Some("added" | "copied") => "create",
+            Some("removed") => "delete",
+            Some("renamed") => "move",
+            _ => "edit",
+        },
+        added: file["additions"].as_u64(),
+        removed: file["deletions"].as_u64(),
+    }
+}
+
+fn made_of(commit: &Value) -> Made {
+    let (sha, commit) = (&commit["sha"], &commit["commit"]);
+    let author = &commit["author"];
+    let at = author["date"].as_str();
+    let at = at.and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok());
+    Made::new(
+        sha.as_str().unwrap_or_default().to_owned(),
+        commit["message"].as_str().unwrap_or_default(),
+        author["name"].as_str().unwrap_or_default(),
+        at.map(|at| at.timestamp_millis()),
+    )
+}
+
+fn checks(tests: &mut Tests, said: Option<&Value>) {
+    let Some(said) = said else {
+        tests.hidden = true;
+        return;
+    };
+    for run in said["check_runs"].as_array().into_iter().flatten() {
+        let state = match run["conclusion"].as_str() {
+            None => "running",
+            Some("success" | "neutral" | "skipped") => "passed",
+            Some(_) => "failed",
+        };
+        tests.add(&run["name"], state, &run["html_url"]);
+    }
+}
+
+fn statuses(tests: &mut Tests, said: Option<&Value>) {
+    let Some(said) = said else {
+        tests.hidden = true;
+        return;
+    };
+    for status in said["statuses"].as_array().into_iter().flatten() {
+        let state = match status["state"].as_str() {
+            Some("success") => "passed",
+            Some("pending") => "running",
+            _ => "failed",
+        };
+        tests.add(&status["context"], state, &status["target_url"]);
+    }
+}
+
+#[async_trait]
+impl Host for GitHub {
+    async fn tips(&self) -> Result<(Option<Tip>, Option<Tip>), BlokError> {
+        let base = self.branch(&self.at.base).await?;
+        if base.is_none() {
+            return Ok((None, None));
+        }
+        Ok((base, self.branch(&self.at.branch).await?))
+    }
+
+    async fn gap(&self, base: &Tip, studio: &Tip) -> Result<Option<Gap>, BlokError> {
+        let path = format!("compare/{}...{}", base.commit, studio.commit);
+        let found = self.get(&path, &[], "compare two branches").await?;
+        if found["ahead_by"].as_u64().unwrap_or_default() == 0 {
+            return Ok(None);
+        }
+        let list = |name: &str| found[name].as_array().into_iter().flatten();
+        let closed = self.pulls("closed").await?;
+        let merged = closed.iter().any(|pull| {
+            pull["head"]["sha"] == studio.commit.as_str() && !pull["merged_at"].is_null()
+        });
+        Ok(Some(Gap {
+            behind: found["behind_by"].as_u64().unwrap_or_default() > 0,
+            from: self.sha(&found["merge_base_commit"])?,
+            files: list("files").map(file_of).collect(),
+            commits: list("commits").map(made_of).collect(),
+            merged,
+        }))
+    }
+
+    async fn zip(&self, commit: &str) -> Result<std::fs::File, BlokError> {
         let url = self.url(&format!("zipball/{commit}"), &[])?;
         let mut answer = self.send(Method::GET, url, None).await?;
-        self.opened(&answer)?;
         if !answer.status().is_success() {
-            let status = answer.status();
-            let said = Said {
-                status,
-                body: Value::Null,
-            };
-            return self
-                .done(said, "send the files")
-                .and(Err(strange("the files")));
+            return Err(self.web.no(answer, "send the files").await);
         }
         let io = |e: std::io::Error| crate::project::cli_io("keep the repository's files", &e);
         let mut file = tempfile::tempfile().map_err(io)?;
         let mut size = 0;
-        while let Some(chunk) = answer.chunk().await.map_err(|e| away(&e))? {
+        while let Some(chunk) = answer.chunk().await.map_err(|e| self.web.away(&e))? {
             size += chunk.len() as u64;
             if size > ZIP_MOST {
                 let why = format!("{} is over 256 MB zipped.", self.at.repository);
@@ -276,15 +261,14 @@ impl GitHub {
         Ok(file)
     }
 
-    /// The text of the file `path`, from the top of the repository, at `commit`.
-    pub(super) async fn text(&self, path: &str, commit: &str) -> Result<Option<String>, BlokError> {
+    async fn text(&self, path: &str, commit: &str) -> Result<Option<String>, BlokError> {
         let query = [("ref", commit)];
         let path = format!("contents/{path}");
         let said = self.ask(Method::GET, &path, &query, None).await?;
         if said.status == StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        let body = self.done(said, "read a file")?;
+        let body = self.web.done(said, "read a file")?;
         let packed: String = body["content"]
             .as_str()
             .unwrap_or_default()
@@ -292,37 +276,107 @@ impl GitHub {
             .collect();
         let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, packed);
         let text = bytes.ok().and_then(|bytes| String::from_utf8(bytes).ok());
-        text.map(Some).ok_or_else(|| strange("a file"))
+        text.map(Some).ok_or_else(|| self.web.strange("a file"))
     }
 
-    pub(super) async fn commit(&self, new: &NewCommit<'_>) -> Result<String, BlokError> {
+    async fn commit(&self, new: &NewCommit<'_>) -> Result<Option<String>, BlokError> {
+        let tree = self.tree(&new.files).await?;
         // The address is nobody's: a name is all a key has.
         let author = json!({ "name": new.who, "email": "studio@blok.invalid" });
         let body = json!({
-            "message": new.message, "tree": new.tree, "parents": new.parents, "author": author,
+            "message": new.message, "tree": tree, "parents": new.parents, "author": author,
         });
         let said = self.write(Method::POST, "git/commits", &body).await?;
-        let made = self.done(said, "make a commit")?;
-        sha(&made)
+        let commit = self.sha(&self.web.done(said, "make a commit")?)?;
+        let branch = &self.at.branch;
+        let said = if new.end.is_some() {
+            let body = json!({ "sha": commit, "force": false });
+            let path = format!("git/refs/heads/{branch}");
+            self.write(Method::PATCH, &path, &body).await?
+        } else {
+            let body = json!({ "sha": commit, "ref": format!("refs/heads/{branch}") });
+            self.write(Method::POST, "git/refs", &body).await?
+        };
+        if said.status.is_success() {
+            return Ok(Some(commit));
+        }
+        let now = self.branch(branch).await?.map(|tip| tip.commit);
+        if now.as_deref() != new.end {
+            return Ok(None);
+        }
+        if said.is_protected() {
+            return Err(branch_protected(&self.at));
+        }
+        self.web.done(said, "move the branch")?;
+        Err(self.web.strange("a branch"))
     }
-}
 
-pub(super) fn sha(body: &Value) -> Result<String, BlokError> {
-    let sha = body["sha"].as_str().map(str::to_owned);
-    sha.ok_or_else(|| strange("a commit"))
-}
+    async fn catch_up(&self, base: &str, _studio: &str, message: &str) -> Result<bool, BlokError> {
+        let body = json!({ "base": self.at.branch, "head": base, "commit_message": message });
+        let said = self.write(Method::POST, "merges", &body).await?;
+        Ok(said.status == StatusCode::CREATED)
+    }
 
-pub(super) fn strange(what: &str) -> BlokError {
-    let why = format!("GitHub's answer does not read as {what}.");
-    refuse("git_away", ErrorCategory::Dependency, why)
-}
+    async fn join(
+        &self,
+        _base: &str,
+        head: &str,
+        (_, message): (&str, &str),
+    ) -> Result<Joined, BlokError> {
+        let body = json!({ "base": self.at.base, "head": head, "commit_message": message });
+        let said = self.write(Method::POST, "merges", &body).await?;
+        if said.is_protected() {
+            return Ok(Joined::Protected);
+        }
+        match said.status {
+            StatusCode::CONFLICT => Ok(Joined::Conflict),
+            StatusCode::NO_CONTENT => Ok(Joined::Done(None, None)),
+            _ => {
+                let made = self.web.done(said, "join the branches")?;
+                let page = made["html_url"].as_str().map(str::to_owned);
+                Ok(Joined::Done(Some(self.sha(&made)?), page))
+            }
+        }
+    }
 
-fn away(e: &reqwest::Error) -> BlokError {
-    // Its text may hold the address of a download, which carries a token.
-    let why = if e.is_timeout() {
-        "GitHub took too long to answer."
-    } else {
-        "GitHub did not answer."
-    };
-    refuse("git_away", ErrorCategory::Dependency, why.to_owned())
+    async fn open_pulls(&self) -> Result<Vec<Pull>, BlokError> {
+        Ok(self
+            .pulls("open")
+            .await?
+            .iter()
+            .filter_map(pull_of)
+            .collect())
+    }
+
+    async fn joins(&self, pull: &Pull) -> Result<Option<bool>, BlokError> {
+        let path = format!("pulls/{}", pull.number);
+        let whole = self.get(&path, &[], "read a pull request").await?;
+        Ok(whole["mergeable"].as_bool())
+    }
+
+    async fn open_pull(&self, title: &str, body: &str) -> Result<Pull, BlokError> {
+        let body = json!({
+            "title": title, "head": self.at.branch, "base": self.at.base, "body": body,
+        });
+        let said = self.write(Method::POST, "pulls", &body).await?;
+        let pull = self.web.done(said, "open the pull request")?;
+        pull_of(&pull).ok_or_else(|| self.web.strange("a pull request"))
+    }
+
+    async fn close_pull(&self, pull: &Pull) -> Result<(), BlokError> {
+        let path = format!("pulls/{}", pull.number);
+        let closed = json!({ "state": "closed" });
+        let said = self.write(Method::PATCH, &path, &closed).await?;
+        self.web.done(said, "close the pull request")?;
+        Ok(())
+    }
+
+    async fn tests(&self, commit: &str) -> Result<Tests, BlokError> {
+        let mut tests = Tests::default();
+        let path = format!("commits/{commit}/check-runs");
+        checks(&mut tests, self.maybe(&path).await?.as_ref());
+        let path = format!("commits/{commit}/status");
+        statuses(&mut tests, self.maybe(&path).await?.as_ref());
+        Ok(tests)
+    }
 }

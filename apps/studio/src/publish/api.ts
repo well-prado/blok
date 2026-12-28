@@ -38,7 +38,7 @@ export interface Waiting {
 	files: WaitingFile[];
 	pull: Pull | null;
 	tests: { state: "passed" | "failed" | "running" | "none" | "unknown"; list: { name: string; state: "passed" | "failed" | "running"; url: string | null }[] };
-	/** Null while GitHub does not know. */
+	/** Null while the server does not know. */
 	conflict: boolean | null;
 	problems: Problem[];
 }

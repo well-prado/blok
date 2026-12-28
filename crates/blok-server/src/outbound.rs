@@ -186,6 +186,15 @@ impl Resolve for GuardedResolver {
     }
 }
 
+/// `builder`, which reaches no internal address by a name either, except for the hosts `guard`
+/// trusts. It goes through no proxy, which would find the names itself: whoever sends checks the
+/// address too, with [`OutboundGuard::refuse_url`].
+pub fn guarded(builder: reqwest::ClientBuilder, guard: &OutboundGuard) -> reqwest::ClientBuilder {
+    builder.no_proxy().dns_resolver(Arc::new(GuardedResolver {
+        guard: guard.clone(),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

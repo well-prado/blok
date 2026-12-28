@@ -204,13 +204,15 @@ The project's manifest at its root: its name, the BLOK release it is on, its run
 | `services.<key>.url` | string |  | Where the service answers when no BLOK_SERVICE_&lt;NAME&gt;_URL says otherwise. |
 | `standard` | `"warn"` \| `"strict"` \| `"off"` |  | What blokctl check does with a node with a service connection whose errors stray from the common codes (ADR 0045): warn (the default), strict (fails the check) or off. |
 | `studio` | object |  | The Studio of the published app. |
-| `studio.git` | object |  | Where blokctl studio serve writes the workflows somebody edits (docs/guides/studio.md): never in the app, but on the branch blok-studio/&lt;branch&gt; of the project's repository on GitHub, published from there. Without it that Studio only shows them. |
+| `studio.git` | object |  | Where blokctl studio serve writes the workflows somebody edits (docs/guides/studio.md): never in the app, but on the branch blok-studio/&lt;branch&gt; of the project's repository, published from there. Without it that Studio only shows them. |
 | `studio.git.api` | string |  | GitHub Enterprise's API: https://git.example.com/api/v3. |
 | `studio.git.branch` | string |  | The branch that is deployed: main when absent. |
-| `studio.git.connection` | string |  | The connection whose token writes there, with the repository's contents and pull requests: studio-git when absent. |
+| `studio.git.connection` | string |  | The connection whose token writes there, with the repository's contents and pull requests (and, on Bitbucket with an account's API token, its email in user): studio-git when absent. |
 | `studio.git.folder` | string |  | The project's folder in the repository (services/api); its top when absent. |
 | `studio.git.publish` | `"pull_request"` \| `"merge"` |  | pull_request: only by a pull request. merge: joined at once, unless the person asks for a pull request. Absent: a pull request, unless the person asks to join it at once. A protected branch always takes a pull request. |
-| `studio.git.repository` | string | yes | owner/name on GitHub. Pattern: `^[^/\s]+/[^/\s]+$`. |
+| `studio.git.repository` | string | yes | owner/name; on GitLab every group it is in too (shop/web/site); on Bitbucket Data Center KEY/name. Pattern: `^[^/\s]+(/[^/\s]+)+$`. |
+| `studio.git.server` | `"github"` \| `"gitlab"` \| `"bitbucket"` \| `"bitbucket_server"` |  | Where the repository is: github when absent, gitlab, bitbucket (bitbucket.org) or bitbucket_server (Bitbucket Data Center). |
+| `studio.git.url` | string |  | The address of a GitLab or a Bitbucket Data Center of your own: https://git.example.com. For gitlab.com and bitbucket.org leave it out. |
 | `verify` | `"warn"` \| `"strict"` \| `"off"` |  | What blokctl check does with the workflow verifier's findings (ADR 0041): warn (the default), strict (fails the check) or off. |
 | `verifyAllow` | map of array of `"no-undo"` \| `"money-guard"` \| `"wait-forever"` \| `"blocked-stream"` \| `"unreachable"` \| `"kept-writes"` |  | Verifier rules a workflow accepts on purpose, by workflow id: { "workflows/notify@1": ["no-undo"] }. |
 | `version` | string | yes | The app's own version. |

@@ -164,8 +164,9 @@ saves there:
 blokctl connection add github --name studio-git --field token=github_pat_...
 ```
 
-The connection `studio-git` (or the one `"connection"` names) holds a `token` for GitHub that reaches this repository alone, with write access to
+The connection `studio-git` (or the one `"connection"` names) holds a `token` that reaches this repository alone. On GitHub it has write access to
 **Contents** and **Pull requests**, and read access to **Checks** and **Commit statuses**. Without the last two Studio cannot say how the tests went.
+The other servers are in [a table below](#gitlab-bitbucket-and-github-enterprise).
 
 1. **Save** makes a commit on the branch `blok-studio/main`, by the person who saved. Nothing that runs changes.
 2. **Publish** lists what waits, file by file, with what `blokctl check` finds and how the repository's tests went.
@@ -183,7 +184,33 @@ The connection `studio-git` (or the one `"connection"` names) holds a `token` fo
   same place, Studio says so, and the way out is the pull request or **Discard**, which goes back to what is deployed and stays in the history.
 - **Only workflows and their queries, tests and drawings are written.** A query goes in the same commit as the workflow it was written with. Nodes, settings, connections and dashboards are edited on your computer, and so is trying a
   workflow out: this Studio runs none of the project's code.
-- Drafts stay in the app's database and never reach GitHub. `"api": "https://git.example.com/api/v3"` is for GitHub Enterprise.
+- Drafts stay in the app's database and never reach the repository.
+
+### GitLab, Bitbucket and GitHub Enterprise
+
+`"server"` says where the repository is, and everything above holds there too. A pull request is a merge request on GitLab.
+
+| Where | In `"git"` | The token in the connection |
+|---|---|---|
+| GitHub Enterprise | `"api": "https://git.example.com/api/v3"` | As on GitHub. |
+| gitlab.com | `"server": "gitlab"` | A project access token with the role Developer or Maintainer and the scopes `api` and `write_repository`. |
+| Your own GitLab | `"server": "gitlab", "url": "https://git.example.com"` | The same. |
+| bitbucket.org | `"server": "bitbucket"` | A repository access token that writes repositories and pull requests, or an account's API token with its email in the field `user`. |
+| Bitbucket Data Center | `"server": "bitbucket_server", "url": "https://git.example.com"` | A repository's HTTP access token, with write. |
+
+```json
+{
+  "studio": { "git": { "server": "gitlab", "url": "https://git.example.com", "repository": "shop/web/site", "publish": "pull_request" } }
+}
+```
+
+- **GitLab protects `main` in every new project**, so Studio opens a merge request. To join at once, take the rule off the branch.
+- **A rule that the token may not read counts as one that protects the branch.** On Bitbucket only who administers the repository reads them, so with
+  a smaller token Studio always opens a pull request.
+- **Two people who changed the same file** have a conflict outside GitHub, wherever in the file each change is: Studio joins file by file there.
+- **The server speaks version 2 of Git's protocol and sends a part of a repository** (`filter`). gitlab.com, bitbucket.org, GitLab and Bitbucket Data
+  Center 11 do. One that does not answers `git_unsupported`, and the repository has to be in SHA-1.
+- A rule on `blok-studio/*` keeps Studio from saving (`branch_protected`).
 
 ## One Studio for many projects
 
@@ -207,6 +234,10 @@ blokctl studio serve --tickets https://cloud.example.com --host 0.0.0.0 --port 4
 - **`edit` needs the project's repository.** The panel gives it in the same answer, and [everything above](#editing-a-published-app) holds:
   `"git": { "repository": "ana/shop", "branch": "main", "folder"?, "publish"?, "api"?, "token" }`. Make the token for that repository alone and
   short: every ticket brings a new one, and it stays in memory. Without `git`, `edit` is not given.
+- **A repository elsewhere than on github.com goes in `git_server`**, never in `git`:
+  `"git_server": { "server": "gitlab", "url": "https://git.example.com", "repository", "branch", "publish"?, "user"?, "token" }`, or `"server": "github"` with
+  `"api"` for GitHub Enterprise. A Studio from before 3.0.0-beta.46 reads only `git` and would send the token to GitHub. An address in Studio's own
+  network (`10.0.0.5`, `localhost`, by a name too) is refused, and so is any redirect to it.
 - **Workflows and nodes come from the project's last release**, which `serve` keeps in the database, so they are what runs and not what a folder has.
 - **It changes nothing of a project's tables.** An app on a BLOK older than this feature is told to publish again.
 - Database addresses, keys and sessions stay in memory and out of the log. When the service restarts, the page asks for another ticket.
@@ -229,7 +260,7 @@ blokctl studio serve --tickets https://cloud.example.com --host 0.0.0.0 --port 4
   once: 20 heavy projects read together then peak at 760 to 820 MB, and without it at up to 1 GB. With 512 MB they can still end it.
 - **The disk is shared too.** Studio uses three quarters of 2 GB for the copies of the repositories (`BLOK_STUDIO_DISK_MB` says how much there
   is). To open one it needs 464 MB for a moment, and then keeps what the copy takes, up to 192 MB. When there is no room, the copy used longest ago
-  goes, and is fetched from GitHub again when somebody works in that project: nobody's session ends and no draft is lost, since drafts wait in the
+  goes, and is fetched from its server again when somebody works in that project: nobody's session ends and no draft is lost, since drafts wait in the
   database. When every copy is in use, the change waits 10 seconds and then answers 503 `studio_busy`.
 - **A repository costs the others little.** Its copy stays on disk, so a project that edits counts as 8 MB more. It takes up to 64 MB of workflows
   and nodes, 16 MB of it workflows with their tests and drawings (`git_too_large`). A file over 2 MB, or a JSON file that would take over 16 MB once

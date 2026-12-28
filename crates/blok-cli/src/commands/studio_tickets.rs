@@ -215,6 +215,7 @@ impl Projects {
             Arc::clone(&token),
             kept,
             Arc::clone(&self.disk),
+            self.trying,
         )?);
         let server = server
             .files(Arc::new(GitFiles::new(Arc::clone(&git))))

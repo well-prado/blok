@@ -6,6 +6,8 @@
 
 #[path = "support/github.rs"]
 mod github;
+#[path = "support/git_servers.rs"]
+mod servers;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -777,6 +779,53 @@ async fn who_may_edit_writes_the_repository_the_panel_gave() {
         .await;
     assert_eq!((status, &done["how"]), (200, &json!("merge")), "{done}");
     assert!(github.text("main", file).unwrap().contains("says thanks"));
+    assert!(!cloud.log().contains(TOKEN));
+    cloud.done().await;
+}
+
+/// CLOUD-627: the same for a project of another Git server, in a key an older Studio does not read.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_may_edit_writes_a_repository_elsewhere_than_github() {
+    let cloud = Cloud::on(None).await;
+    let [shop, _] = &cloud.apps;
+    let file = "workflows/v1/pay-p_shop/pay-p_shop.json";
+    let read = |file: &str| std::fs::read_to_string(shop.dir.join(file)).unwrap();
+    let (project, pay) = (read("blok.json"), read(file));
+    let kind = servers::Kind::GitLab;
+    let files = [("blok.json", project.as_str()), (file, &pay)];
+    let gitlab = GitHub::behind(&files, |repository| servers::router(repository, kind)).await;
+    let git = json!({ "server": kind.name(), "url": gitlab.base, "branch": "main",
+        "repository": kind.repository(), "publish": "pull_request", "token": TOKEN });
+    let may = ["see", "seeValues", "edit"];
+    let with =
+        |git: Value| cloud.ticket(shop, &may, move |gives| gives["git_server"] = git.clone());
+    let (_, _, ana) = cloud.enter("p_shop", &with(git.clone())).await;
+    let api = "/p_shop/__blok/api/v1";
+    let path = format!("{api}/files/{file}");
+    let (_, open) = cloud.get(&path, &ana).await;
+    let mut new: Value = serde_json::from_str(&pay).unwrap();
+    new["description"] = json!("Takes a payment, and says thanks.");
+    let body = json!({ "text": new.to_string(), "base": open["hash"] });
+    let (status, saved) = cloud.ask(Method::PUT, &path, &ana, &body).await;
+    assert_eq!(status, 200, "{saved}");
+    let (_, waiting) = cloud.get(&format!("{api}/publish"), &ana).await;
+    assert_eq!(waiting["ways"], json!(["pull_request"]), "{waiting}");
+    let body = json!({ "head": waiting["head"] });
+    let publish = format!("{api}/publish");
+    let (status, done) = cloud.ask(Method::POST, &publish, &ana, &body).await;
+    assert_eq!(
+        (status, &done["pull"]["number"]),
+        (200, &json!(1)),
+        "{done}"
+    );
+
+    // One that this Studio does not know opens nothing, and its token goes nowhere.
+    let asked = gitlab.rules.lock().unwrap().asked.len();
+    let mut strange = git;
+    strange["server"] = json!("sourceforge");
+    let (status, _, _) = cloud.enter("p_shop", &with(strange)).await;
+    assert!(!status.is_success());
+    assert_eq!(gitlab.rules.lock().unwrap().asked.len(), asked);
     assert!(!cloud.log().contains(TOKEN));
     cloud.done().await;
 }

@@ -344,7 +344,13 @@ impl ProjectStudioConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StudioGit {
-    /// `owner/name` on GitHub.
+    /// Where it is: `github` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<StudioServer>,
+    /// The address of a GitLab or a Bitbucket of one's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// `owner/name`; on GitLab with every group it is in.
     pub repository: String,
     /// The branch that is deployed: `main` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -361,6 +367,22 @@ pub struct StudioGit {
     /// GitHub Enterprise's API, such as `https://git.example.com/api/v3`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api: Option<String>,
+}
+
+/// The Git server a repository is at (CLOUD-627).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudioServer {
+    /// github.com, or a GitHub Enterprise by its `api`.
+    #[default]
+    #[serde(rename = "github")]
+    GitHub,
+    #[serde(rename = "gitlab")]
+    GitLab,
+    /// bitbucket.org.
+    Bitbucket,
+    /// Bitbucket Data Center.
+    BitbucketServer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -4,11 +4,20 @@
 //! commit the person saw; where somebody else came first it is made again over theirs, so nobody
 //! erases what another saved. Drafts and drawings wait in the app's database.
 
+mod bitbucket;
+mod bitbucket_server;
 mod copy;
 mod disk;
+mod elsewhere;
 mod files;
 mod github;
+mod gitlab;
+mod host;
+mod pack;
 mod publish;
+mod trees;
+mod web;
+mod wire;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -17,21 +26,23 @@ use std::time::{Duration, Instant};
 use blok_domain::{BlokError, ErrorCategory};
 use blok_engine::{MetadataRecord, SecretStore, StudioMetadataStore};
 use blok_server::studio_api::gate::{GitToken, GrantedGit};
-use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OwnedSemaphorePermit};
 
 use self::copy::Copy;
 use self::disk::Blocks;
-use self::github::{GitHub, NewCommit, Tip};
+use self::elsewhere::Elsewhere;
+use self::github::GitHub;
+use self::host::{Files as Holds, Gap, Host, NewCommit, Tip};
 use crate::commands::studio_files::{DRAFTS, Files, LAYOUT};
-use crate::project::{StudioGit, StudioPublish};
+use crate::project::{StudioGit, StudioPublish, StudioServer};
 
 pub(crate) use self::disk::Disk;
 pub(crate) use self::files::{GitFiles, GitShelf};
 
 const NODE: &str = "studio.git";
 const API: &str = "https://api.github.com";
+const GITLAB: &str = "https://gitlab.com";
 const CONNECTION: &str = "studio-git";
 /// Where drafts and drawings wait: this process may be started again at any time.
 const DRAFTS_KEPT: &str = "studio-drafts";
@@ -41,7 +52,7 @@ const FRESH: Duration = Duration::from_secs(15);
 /// How often a save that found somebody else's commit is made again.
 const TRIES: usize = 4;
 /// About what a project with a repository keeps in memory while it is open, in bytes: the names of
-/// its files, what waits to be published and the connections to GitHub.
+/// its files, what waits to be published and the connections to its server.
 pub(crate) const TAKES: u64 = 8 * 1024 * 1024;
 /// The text of the drafts of a project, or of its drawings, that wait in the database.
 const KEPT_MOST: usize = 16 * 1024 * 1024;
@@ -63,9 +74,26 @@ fn drafts_too_large(most: &str) -> BlokError {
     refuse("drafts_too_large", ErrorCategory::Validation, why)
 }
 
+type Server = StudioServer;
+
+impl StudioServer {
+    /// What people call it.
+    const fn label(self) -> &'static str {
+        match self {
+            Self::GitHub => "GitHub",
+            Self::GitLab => "GitLab",
+            Self::Bitbucket => "Bitbucket",
+            Self::BitbucketServer => "Bitbucket Data Center",
+        }
+    }
+}
+
 /// Where the project is.
 struct Where {
-    /// `owner/name`.
+    server: Server,
+    /// The server's address, where it is not GitHub.
+    url: String,
+    /// `owner/name`, and on GitLab as many groups as it is in.
     repository: String,
     /// The branch that is deployed.
     base: String,
@@ -79,6 +107,8 @@ struct Where {
     kept_in: String,
     api: String,
     publish: Option<StudioPublish>,
+    /// Somebody else named the server: it is refused inside this process's own network.
+    guarded: bool,
 }
 
 impl Where {
@@ -87,10 +117,17 @@ impl Where {
             let why = format!("blok.json \"studio\": {{ \"git\" }}: {why}");
             refuse("invalid_studio_git", ErrorCategory::Configuration, why)
         };
+        let server = git.server.unwrap_or_default();
         let names: Vec<&str> = git.repository.split('/').collect();
-        if names.len() != 2 || !names.iter().all(|name| is_name(name)) {
+        let deep = names.len() == 2 || (names.len() > 2 && server == Server::GitLab);
+        // A person's own, on Bitbucket Data Center.
+        let own = names.first().and_then(|name| name.strip_prefix('~'));
+        let own = own.filter(|_| server == Server::BitbucketServer);
+        let first = own.or(names.first().copied()).unwrap_or_default();
+        if !deep || !is_name(first) || !names.iter().skip(1).all(|name| is_name(name)) {
             return Err(bad(format!(
-                "\"repository\" is \"owner/name\" on GitHub, not \"{}\".",
+                "\"repository\" is \"owner/name\" on {}, not \"{}\".",
+                server.label(),
                 git.repository
             )));
         }
@@ -109,9 +146,24 @@ impl Where {
         if !carries_a_token(&api) {
             return Err(bad(format!("\"api\" is an https address, not \"{api}\".")));
         }
+        let url = match (&git.url, server) {
+            (Some(url), _) => url.trim_end_matches('/').to_owned(),
+            (None, Server::GitLab) => GITLAB.to_owned(),
+            (None, Server::Bitbucket) => bitbucket::SITE.to_owned(),
+            (None, Server::BitbucketServer) => {
+                return Err(bad("\"url\" is your server's address.".to_owned()));
+            }
+            (None, Server::GitHub) => String::new(),
+        };
+        if !url.is_empty() && !carries_a_token(&url) {
+            return Err(bad(format!("\"url\" is an https address, not \"{url}\".")));
+        }
         let connection = git.connection.clone();
         let connection = connection.unwrap_or_else(|| CONNECTION.to_owned());
         Ok(Self {
+            server,
+            url,
+            guarded: false,
             repository: git.repository.clone(),
             branch: format!("blok-studio/{base}"),
             base,
@@ -162,17 +214,6 @@ struct Stand {
     studio: Option<Tip>,
     /// What Studio's branch has that the other does not.
     gap: Option<Gap>,
-}
-
-#[derive(Clone)]
-struct Gap {
-    behind: bool,
-    /// The commit both come from.
-    from: String,
-    files: Vec<Value>,
-    commits: Vec<Value>,
-    /// Its pull request was joined, as one commit or several.
-    merged: bool,
 }
 
 impl Stand {
@@ -231,7 +272,7 @@ impl State {
 }
 
 pub(crate) struct Git {
-    github: GitHub,
+    host: Box<dyn Host>,
     at: Arc<Where>,
     kept: Arc<dyn StudioMetadataStore>,
     state: Arc<Mutex<State>>,
@@ -274,7 +315,13 @@ impl Git {
         token: Arc<GitToken>,
         kept: Arc<dyn StudioMetadataStore>,
         disk: Arc<Disk>,
+        trying: bool,
     ) -> Result<Self, BlokError> {
+        let server = git.server.clone().unwrap_or_else(|| "github".to_owned());
+        let server = serde_json::from_value(json!(server)).map_err(|_| {
+            let why = format!("This Studio does not know the Git server \"{server}\".");
+            refuse("invalid_studio_git", ErrorCategory::Configuration, why)
+        })?;
         let publish = git.publish.as_deref().map(|how| match how {
             "merge" => StudioPublish::Merge,
             _ => StudioPublish::PullRequest,
@@ -286,9 +333,17 @@ impl Git {
             publish,
             connection: None,
             api: git.api.clone(),
+            server: Some(server),
+            url: git.url.clone(),
         })?;
         "the panel".clone_into(&mut at.kept_in);
-        Self::at(at, Arc::new(FromPanel(token)), kept, disk)
+        // An address that somebody else named, and not one of the services everybody knows.
+        at.guarded = !trying && (git.url.is_some() || git.api.is_some());
+        let secrets = FromPanel {
+            token,
+            user: git.user.clone(),
+        };
+        Self::at(at, Arc::new(secrets), kept, disk)
     }
 
     fn at(
@@ -300,8 +355,12 @@ impl Git {
         let at = Arc::new(at);
         let state = Arc::default();
         disk.knows(&state);
+        let host: Box<dyn Host> = match at.server {
+            Server::GitHub => Box::new(GitHub::new(Arc::clone(&at), secrets)?),
+            _ => Box::new(Elsewhere::new(Arc::clone(&at), secrets, Arc::clone(&disk))?),
+        };
         Ok(Self {
-            github: GitHub::new(Arc::clone(&at), secrets)?,
+            host,
             at,
             kept,
             state,
@@ -315,7 +374,8 @@ impl Git {
         if let Some((_, stand)) = known.filter(|(at, _)| !now && at.elapsed() < FRESH) {
             return Ok(stand.clone());
         }
-        let base = self.github.tip(&self.at.base).await?.ok_or_else(|| {
+        let (base, studio) = self.host.tips().await?;
+        let base = base.ok_or_else(|| {
             let (branch, repository) = (&self.at.base, &self.at.repository);
             let why = format!(
                 "{repository} has no branch \"{branch}\", or the token of {} may not see it.",
@@ -323,64 +383,18 @@ impl Git {
             );
             refuse("git_not_found", ErrorCategory::Configuration, why)
         })?;
-        let studio = self.github.tip(&self.at.branch).await?;
         let same = |stand: &&Stand| {
             let tip = |tip: &Option<Tip>| tip.as_ref().map(|tip| tip.commit.clone());
             stand.base.commit == base.commit && tip(&stand.studio) == tip(&studio)
         };
         let gap = match (known.map(|(_, stand)| stand).filter(same), &studio) {
             (Some(stand), _) => stand.gap.clone(),
-            (None, Some(tip)) => self.gap(&base, tip).await?,
+            (None, Some(tip)) => self.host.gap(&base, tip).await?,
             (None, None) => None,
         };
         let stand = Stand { base, studio, gap };
         state.stand = Some((Instant::now(), stand.clone()));
         Ok(stand)
-    }
-
-    async fn gap(&self, base: &Tip, studio: &Tip) -> Result<Option<Gap>, BlokError> {
-        let path = format!("compare/{}...{}", base.commit, studio.commit);
-        let mut found = self.github.get(&path, &[], "compare two branches").await?;
-        if found["ahead_by"].as_u64().unwrap_or_default() == 0 {
-            return Ok(None);
-        }
-        let from = github::sha(&found["merge_base_commit"])?;
-        let mut list = |name: &str| match found[name].take() {
-            Value::Array(list) => list,
-            _ => Vec::new(),
-        };
-        let files = list("files").iter().map(file_shown).collect();
-        let commits = list("commits").iter().map(commit_shown).collect();
-        let closed = self.pulls("closed").await?;
-        let merged = closed.iter().any(|pull| {
-            pull["head"]["sha"] == studio.commit.as_str() && !pull["merged_at"].is_null()
-        });
-        Ok(Some(Gap {
-            behind: found["behind_by"].as_u64().unwrap_or_default() > 0,
-            from,
-            files,
-            commits,
-            merged,
-        }))
-    }
-
-    /// The pull requests from Studio's branch, the newest first.
-    async fn pulls(&self, state: &str) -> Result<Vec<Value>, BlokError> {
-        let owner = self.at.repository.split('/').next().unwrap_or_default();
-        let head = format!("{owner}:{}", self.at.branch);
-        let query = [
-            ("head", head.as_str()),
-            ("base", self.at.base.as_str()),
-            ("state", state),
-            ("sort", "updated"),
-            ("direction", "desc"),
-            ("per_page", "10"),
-        ];
-        let what = "list the pull requests";
-        match self.github.get("pulls", &query, what).await? {
-            Value::Array(list) => Ok(list),
-            _ => Err(github::strange("a list")),
-        }
     }
 
     /// The project as `stand` has it, with the drafts and drawings that wait.
@@ -406,7 +420,7 @@ impl Git {
 
     async fn fetch(&self, head: &str, kept: &Kept) -> Result<Held, BlokError> {
         let mut room = self.disk.take(OPENING).await?;
-        let copy = Copy::unpack(self.github.zip(head).await?, &self.at.folder)?;
+        let copy = Copy::unpack(self.host.zip(head).await?, &self.at.folder)?;
         disk::keep_only(&mut room, copy.takes + kept.on_disk() + GROWS);
         Ok(Held {
             commit: head.to_owned(),
@@ -510,7 +524,12 @@ impl Git {
         let changed = copy.changed()?;
         let more = changed.keys().any(|file| !file.starts_with(LAYOUT));
         if let Some(message) = act.commit.as_ref().filter(|_| more) {
-            let made = self.commit(&stand, act.who, message, &changed).await;
+            let new = changed.iter();
+            let new = new.map(|(file, text)| (self.at.in_repository(file), text.clone()));
+            let files = Holds::Over(stand.head(), new.collect());
+            let made = self
+                .commit(&stand, act.who, message, files, stand.parents())
+                .await;
             // The files have what the repository may not: they are read again.
             let Some(commit) = made.inspect_err(|_| state.copy = None)? else {
                 state.copy = None;
@@ -535,117 +554,55 @@ impl Git {
     /// Takes what was deployed since into Studio's branch, so a save is over it. Where the two do
     /// not join by themselves the branch stays as it is, and publishing says so.
     async fn catch_up(&self, stand: &Stand) -> Result<bool, BlokError> {
-        if !stand.waiting().is_some_and(|(_, gap)| gap.behind) {
+        let Some((tip, _)) = stand.waiting().filter(|(_, gap)| gap.behind) else {
             return Ok(false);
-        }
-        let body = json!({
-            "base": self.at.branch, "head": stand.base.commit,
-            "commit_message": format!("Take {} into {}", self.at.base, self.at.branch),
-        });
-        let said = self.github.write(Method::POST, "merges", &body).await?;
-        Ok(said.status == StatusCode::CREATED)
+        };
+        let message = format!("Take {} into {}", self.at.base, self.at.branch);
+        let base = &stand.base.commit;
+        self.host.catch_up(base, &tip.commit, &message).await
     }
 
-    /// Commits `changed` to Studio's branch: the commit, or `None` when somebody else's came first.
+    /// Commits to Studio's branch: the commit, or `None` when somebody else's came first.
     async fn commit(
         &self,
         stand: &Stand,
         who: &str,
         message: &str,
-        changed: &BTreeMap<String, Option<String>>,
-    ) -> Result<Option<String>, BlokError> {
-        let entry = |(file, text): (&String, &Option<String>)| {
-            let mut entry =
-                json!({ "path": self.at.in_repository(file), "mode": "100644", "type": "blob" });
-            match text {
-                Some(text) => entry["content"] = json!(text),
-                None => entry["sha"] = Value::Null,
-            }
-            entry
-        };
-        let entries: Vec<Value> = changed.iter().map(entry).collect();
-        let body = json!({ "base_tree": stand.head().tree, "tree": entries });
-        let said = self.github.write(Method::POST, "git/trees", &body).await?;
-        let tree = github::sha(&self.github.done(said, "write the files")?)?;
-        self.push(stand, who, message, &tree, &stand.parents())
-            .await
-    }
-
-    /// A commit of `tree` at the end of Studio's branch.
-    async fn push(
-        &self,
-        stand: &Stand,
-        who: &str,
-        message: &str,
-        tree: &str,
-        parents: &[&str],
+        files: Holds<'_>,
+        parents: Vec<&str>,
     ) -> Result<Option<String>, BlokError> {
         let who = plain_name(who);
         let message = format!("{message}\n\nMade in BLOK Studio by {who}.\n");
         let new = NewCommit {
-            tree,
+            files,
             parents,
             message: &message,
             who: &who,
+            end: stand.studio.as_ref().map(|tip| tip.commit.as_str()),
         };
-        let commit = self.github.commit(&new).await?;
-        let branch = &self.at.branch;
-        let said = if stand.studio.is_some() {
-            let body = json!({ "sha": commit, "force": false });
-            let path = format!("git/refs/heads/{branch}");
-            self.github.write(Method::PATCH, &path, &body).await?
-        } else {
-            let body = json!({ "sha": commit, "ref": format!("refs/heads/{branch}") });
-            self.github.write(Method::POST, "git/refs", &body).await?
-        };
-        if said.status.is_success() {
-            return Ok(Some(commit));
-        }
-        let now = self.github.tip(branch).await?.map(|tip| tip.commit);
-        if now != stand.studio.as_ref().map(|tip| tip.commit.clone()) {
-            return Ok(None);
-        }
-        if said.is_protected() {
-            let why = format!(
-                "The rules of {} do not let Studio write to {branch}. Leave blok-studio/* out of them.",
-                self.at.repository
-            );
-            return Err(refuse("branch_protected", ErrorCategory::Conflict, why));
-        }
-        self.github.done(said, "move the branch")?;
-        Err(github::strange("a branch"))
+        self.host.commit(&new).await
     }
 }
 
-/// What is shown of a changed file: GitHub sends its lines too.
-fn file_shown(file: &Value) -> Value {
-    json!({
-        "filename": file["filename"], "previous_filename": file["previous_filename"],
-        "status": file["status"], "additions": file["additions"], "deletions": file["deletions"],
-    })
+fn branch_protected(at: &Where) -> BlokError {
+    let why = format!(
+        "The rules of {} do not let Studio write to {}. Leave blok-studio/* out of them.",
+        at.repository, at.branch
+    );
+    refuse("branch_protected", ErrorCategory::Conflict, why)
 }
 
-/// What is shown of a commit.
-fn commit_shown(commit: &Value) -> Value {
-    let (sha, commit) = (&commit["sha"], &commit["commit"]);
-    let message = commit["message"].as_str().unwrap_or_default();
-    let title: String = message
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .take(200)
-        .collect();
-    let author = json!({ "name": commit["author"]["name"], "date": commit["author"]["date"] });
-    json!({ "sha": sha, "commit": { "message": title, "author": author } })
+struct FromPanel {
+    token: Arc<GitToken>,
+    user: Option<String>,
 }
-
-struct FromPanel(Arc<GitToken>);
 
 #[async_trait::async_trait]
 impl SecretStore for FromPanel {
     fn resolve_connection(&self, _name: &str) -> Option<BTreeMap<String, String>> {
-        Some(BTreeMap::from([("token".to_owned(), self.0.get())]))
+        let mut fields = BTreeMap::from([("token".to_owned(), self.token.get())]);
+        fields.extend(self.user.clone().map(|user| ("user".to_owned(), user)));
+        Some(fields)
     }
 }
 
@@ -690,7 +647,7 @@ fn drawings(copy: &Copy) -> Result<BTreeMap<String, String>, BlokError> {
         .collect())
 }
 
-/// A person's or key's name as Git and GitHub take it: on one line, calling nobody, and with no
+/// A person's or key's name as Git and its servers take it: on one line, calling nobody, and with no
 /// address, since others may read the repository. Who is only an address is what is before its `@`.
 fn plain_name(who: &str) -> String {
     let named = who.split_whitespace().filter(|word| !word.contains('@'));

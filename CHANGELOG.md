@@ -13,6 +13,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **Studio edits and publishes projects of GitLab, Bitbucket, Bitbucket Data Center and GitHub Enterprise (CLOUD-627)**, as it does those of GitHub: blok.json
+  `"studio": { "git": { "server": "gitlab", "url"?, .. } }`, or what a panel gives in `git_server`. A save is a commit on `blok-studio/<branch>`, and publishing
+  opens a pull request or joins it. A server that a panel's customer names is never one inside Studio's own network.
 - **An installer for Windows (BLOK-703).** `irm https://raw.githubusercontent.com/well-prado/blok/main/install.ps1 | iex` checks the SHA-256, installs
   `blokctl` and adds it to the PATH. Each release is now installed on Linux, macOS (Apple Silicon and Intel) and Windows, and follows the start of the guide there.
 - **About 140 more operations of services, SQL Server and older ways of writing an expression come over from n8n (BLOK-685)**: Salesforce, Pipedrive, Zendesk, Stripe,
