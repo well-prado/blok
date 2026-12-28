@@ -69,6 +69,18 @@ kill $APP && wait $APP || true
 
 Without `connect`, the handle looks for a connection of the same name: a node whose handle is `stripe` uses your connection `stripe`.
 
+## When it may not be there
+
+A step whose connection does not exist fails with `missing_connection`. When that is an answer and not a mistake, such as a feature
+this install has not set up, the step's [`"catch"`](workflows.md#when-a-step-fails) takes it, and the run goes on:
+
+```json
+{ "name": "key", "node": "push/key@1", "connect": { "push": "push" }, "inputs": {},
+  "catch": { "as": "off", "codes": ["missing_connection"] } }
+```
+
+`${off} == null` then says whether the feature is on. The node does not list the code in its `errors`.
+
 ## In a node of yours
 
 Declare the handle, and read the fields from `ctx.connections`:

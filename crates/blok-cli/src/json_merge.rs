@@ -37,6 +37,29 @@ pub fn merge(old: &str, new: &str) -> Result<String, serde_json::Error> {
     Ok(out)
 }
 
+/// Makes in `doc` the changes that turn `before` into `after`. What the two agree on stays as `doc`
+/// says it, so a default one of them spells out is not written.
+pub fn carry(doc: &mut Value, before: &Value, after: &Value) {
+    let (Value::Object(old), Value::Object(new)) = (before, after) else {
+        doc.clone_from(after);
+        return;
+    };
+    let Value::Object(doc) = doc else {
+        doc.clone_from(after);
+        return;
+    };
+    doc.retain(|key, _| new.contains_key(key) || !old.contains_key(key));
+    for (key, value) in new {
+        match (old.get(key), doc.get_mut(key)) {
+            (Some(was), _) if was == value => {}
+            (Some(was), Some(here)) => carry(here, was, value),
+            _ => {
+                doc.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
 /// Whether two values are one to a browser, which writes `1.0` as `1` and keeps 53 bits of a
 /// number.
 fn same(a: &Value, b: &Value) -> bool {

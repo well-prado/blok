@@ -256,6 +256,75 @@ async fn faults_use_the_connections_and_setup_of_the_workflow_test() {
     assert!(with.contains("0 broken"), "{with}");
 }
 
+/// BLOK-739: a step takes the absence of its connection as an answer, also from a workflow it runs;
+/// `check` still refuses the code on a step that has no connection.
+#[tokio::test]
+async fn a_step_catches_a_connection_that_is_not_there() {
+    let root = fresh_dir("catch-missing-connection");
+    cli(&root, &["init", "app"]).await.unwrap();
+    let app = root.join("app");
+    let write = |path: &str, text: &str| {
+        let file = app.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write(
+        "nodes/v1/key/key.contract.json",
+        r#"{
+  "id": "push/key@1",
+  "description": "Answers the public key of its connection.",
+  "input": { "type": "object", "properties": {}, "additionalProperties": false },
+  "output": { "type": "object", "properties": { "key": { "type": "string" } }, "required": ["key"], "additionalProperties": false },
+  "errors": [],
+  "effects": [],
+  "connections": { "push": { "provider": "push" } }
+}"#,
+    );
+    write(
+        "nodes/v1/key/key.mjs",
+        "export default async (_input, ctx) => ({ key: ctx.connections.push.publicKey });\n",
+    );
+    let workflow = |name: &str, trigger: &str, step: &str| {
+        let text = format!(
+            r#"{{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "{name}", "description": "Says whether push is on.", "version": "1.0.0", {trigger}
+  "steps": [{{ "name": "key", {step}, "inputs": {{}} }}],
+  "result": {{ "key": "${{key.key}}" }}
+}}"#
+        );
+        write(&format!("workflows/v1/{name}/{name}.json"), &text);
+        let cases = r#"{ "cases": [{ "name": "off", "expect": { "status": 200 } }] }"#;
+        if !trigger.is_empty() {
+            write(&format!("workflows/v1/{name}/{name}.test.json"), cases);
+        }
+    };
+    let get = |path: &str| {
+        format!(r#""trigger": {{ "http": {{ "method": "GET", "path": "/{path}" }} }},"#)
+    };
+    let off = r#""catch": { "as": "off", "codes": ["missing_connection"] }"#;
+    let bound = r#""node": "push/key@1", "connect": { "push": "push" }"#;
+    workflow("inner", "", bound);
+    workflow("direct", &get("direct"), &format!("{bound}, {off}"));
+    let through = format!(r#""node": "workflows/inner@1", {off}"#);
+    workflow("nested", &get("nested"), &through);
+    let checked = cli(&app, &["check"]).await.unwrap();
+    assert!(!checked.contains("missing_connection"), "{checked}");
+    let ran = cli(&app, &["test"]).await.unwrap();
+    assert!(ran.contains("direct") && ran.contains("nested"), "{ran}");
+
+    workflow(
+        "never",
+        &get("never"),
+        &format!(r#""node": "id/uuid@1", {off}"#),
+    );
+    let refused = cli(&app, &["check"]).await.unwrap_err();
+    assert!(
+        refused.message.contains("which it never fails with"),
+        "{refused}"
+    );
+}
+
 /// BLOK-652: each run starts on a fresh database, so an id of the input is never taken.
 #[tokio::test]
 async fn faults_start_each_run_on_a_fresh_database() {

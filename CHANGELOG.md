@@ -15,6 +15,16 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 - **An app that waits for its database at boot says where the time went (BLOK-737)**: `blok: the database answered after 12.1 s (its name was found after 11.9 s)`, and a wait
   that ends with no answer says so too, where it ended in silence.
+- **A step's `catch` takes `missing_connection` (BLOK-739)** when its node has a connection, or it runs a workflow whose nodes have one: a route may ask
+  whether a feature is set up and answer. Before, `blokctl check` refused the code unless the node declared it.
+- **`blokctl add connector` turns Bun on only for a connector that needs it (BLOK-738)**: an app on Node.js stays on it, as with `blokctl node add`.
+
+### Fixed
+
+- **A command that changes `blok.json`, or adds packages to `package.json`, leaves the rest as you wrote it (BLOK-738)**: the order of the keys, the spaces and what
+  BLOK does not know. Before, the whole file was written again.
+- **A server of routes no longer warns that "the workers were not told of new work" when it is only stopping or starting (BLOK-740)**: the log says it after a
+  minute without getting through, and at once when the workers refuse the notice.
 
 ## [3.0.0-beta.47] — 2026-12-28
 

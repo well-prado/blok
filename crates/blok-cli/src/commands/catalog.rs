@@ -21,9 +21,8 @@ use crate::project::{load_project_units, write_dynamic_workflow_schema};
 
 /// Where the catalog comes from when neither `--from` nor `BLOK_CATALOG` says.
 pub const DEFAULT_CATALOG: &str = "https://github.com/well-prado/blok-catalog";
-/// Connectors are TypeScript on Bun.
+/// The adapter a connector's files are kept under in `blok.lock`.
 const ADAPTER: &str = "bun";
-const RUNTIME: &str = "runtime.bun";
 
 pub(crate) fn fail(code: &str, message: String, category: ErrorCategory) -> BlokError {
     BlokError::new(code, message, "cli.catalog", category)
@@ -150,7 +149,8 @@ impl Catalog {
         let mut files = Vec::new();
         collect(&dir.join("nodes"), &dir, &mut files)?;
         files.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
-        Ok(block_template(entry, text(entry, "name"), files, RUNTIME))
+        let runtimes = super::node_catalog::runtimes(entry, &files);
+        Ok(block_template(entry, text(entry, "name"), files, runtimes))
     }
 
     /// A recipe's app files (`workflows/`, `queries/`, `migrations/`, `templates/`); its
@@ -179,7 +179,7 @@ impl Catalog {
             }
         }
         let slug = format!("recipe-{}", text(entry, "name"));
-        Ok(block_template(entry, &slug, files, ""))
+        Ok(block_template(entry, &slug, files, Vec::new()))
     }
 
     /// The entry's folder, when the catalog has the version asked for.
@@ -205,7 +205,7 @@ fn block_template(
     entry: &Value,
     slug: &str,
     files: Vec<BlockFile>,
-    runtime: &str,
+    required_runtimes: Vec<String>,
 ) -> BlockTemplate {
     BlockTemplate {
         name: text(entry, "name").to_owned(),
@@ -213,11 +213,7 @@ fn block_template(
         version: text(entry, "version").to_owned(),
         description: text(entry, "description").to_owned(),
         supported_adapters: vec![ADAPTER.to_owned()],
-        required_runtimes: [runtime]
-            .into_iter()
-            .filter(|r| !r.is_empty())
-            .map(str::to_owned)
-            .collect(),
+        required_runtimes,
         files,
         adapter_files: BTreeMap::new(),
         feature_files: BTreeMap::new(),
@@ -694,15 +690,16 @@ pub(crate) fn add_packages(project_dir: &Path, entry: &Value) -> Result<Vec<Stri
         return Ok(Vec::new());
     };
     let path = project_dir.join("package.json");
-    let mut package: Map<String, Value> = match std::fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| {
+    let old = std::fs::read_to_string(&path).ok();
+    let mut package: Map<String, Value> = match &old {
+        Some(text) => serde_json::from_str(text).map_err(|e| {
             let msg = format!(
                 "package.json is not JSON ({e}); add {} yourself.",
                 wanted.keys().cloned().collect::<Vec<_>>().join(", ")
             );
             fail("package_json_invalid", msg, ErrorCategory::Configuration)
         })?,
-        Err(_) => {
+        None => {
             serde_json::from_str(r#"{ "private": true, "type": "module" }"#).unwrap_or_default()
         }
     };
@@ -725,8 +722,12 @@ pub(crate) fn add_packages(project_dir: &Path, entry: &Value) -> Result<Vec<Stri
         }
     }
     let text = serde_json::to_string_pretty(&package)
+        .and_then(|new| match &old {
+            Some(old) => crate::json_merge::merge(old, &new),
+            None => Ok(format!("{new}\n")),
+        })
         .map_err(|e| BlokError::unexpected(e.to_string(), "cli.catalog"))?;
-    std::fs::write(&path, format!("{text}\n")).map_err(|e| {
+    std::fs::write(&path, text).map_err(|e| {
         fail(
             "package_json_unwritable",
             format!("Could not write package.json: {e}"),

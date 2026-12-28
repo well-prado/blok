@@ -342,7 +342,7 @@ fn modules_used(pack: &Path, folder: &Path, id: &str) -> Result<Vec<PathBuf>, Bl
 }
 
 /// The runtimes that can run the node: the pack's `runtime`, else its handler's language.
-fn runtimes(entry: &Value, files: &[blok_registry::BlockFile]) -> Vec<String> {
+pub(crate) fn runtimes(entry: &Value, files: &[blok_registry::BlockFile]) -> Vec<String> {
     if let Some(runtime) = entry.get("runtime").and_then(Value::as_str) {
         return vec![runtime.to_owned()];
     }
