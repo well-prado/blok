@@ -26,6 +26,7 @@ use blok_store_sql::{ScratchDatabase, SqlStore};
 use github::{GitHub, TOKEN};
 use reqwest::{Client, Method, StatusCode, header};
 use serde_json::{Value, json};
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 const BIN: &str = env!("CARGO_BIN_EXE_blokctl");
 const SECRET: &str = "the-secret-of-this-studio-0123456789";
@@ -103,7 +104,10 @@ impl App {
         };
         let file = format!("sqlite://{}/app.sqlite?mode=rwc", dir.display());
         let dsn = scratch.as_ref().map_or(file, |s| s.url().to_owned());
-        let db = SqlStore::connect(&dsn).await.unwrap();
+        // Few, as those of the app itself: see `publish`.
+        let db = SqlStore::connect_with_max_connections(&dsn, 2)
+            .await
+            .unwrap();
         let mut app = Self {
             id,
             dir,
@@ -264,12 +268,21 @@ struct Cloud {
     studio: Process,
     dir: PathBuf,
     apps: [App; 2],
+    _turn: Option<SemaphorePermit<'static>>,
 }
+
+/// The tests that are on Postgres at once. One of them opens 25 to 60 connections, and a server takes
+/// 100: past that a project does not open, and its test fails for the others' sake (BLOK-736).
+static ON_POSTGRES: Semaphore = Semaphore::const_new(2);
 
 const EVERYTHING: &[&str] = &["see", "seeValues", "operate"];
 
 impl Cloud {
     async fn on(postgres: Option<&str>) -> Self {
+        let turn = match postgres {
+            Some(_) => Some(ON_POSTGRES.acquire().await.unwrap()),
+            None => None,
+        };
         let tickets = Tickets::default();
         let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let panel = format!("http://{}", door.local_addr().unwrap());
@@ -293,6 +306,7 @@ impl Cloud {
             studio,
             dir,
             apps,
+            _turn: turn,
         }
     }
 
