@@ -126,12 +126,15 @@ After a crash the run goes on:
 read, and compares. The same: the run goes on. Another: what it had done and decided stands, and whatever still needs that value fails the run with `output_not_kept`, and what came before is
 undone. It never goes the other way in silence.
 
+Cancelling the run, or its `timeout`, still undoes what it did. A read that fails is tried again before it counts as gone. A run that failed is not resumed by hand; `blokctl rerun` starts a new one.
+
 So the run goes on more often when:
 
 - the marked step returns only what the run needs, and nothing that changes by itself, such as a time;
 - what the run decides by, such as a state or a list of ids, comes from a step of its own. Leave `neverStore` out of that one when it is not private: it is then read once.
 
-Set `BLOK_JOURNAL_KEY` or `BLOK_SECRETS_KEY` in production (`BLOK_JWT_SECRET` will do): it is part of the key of those digests, so the database alone does not let anyone test a guess. They are erased when the run ends.
+Set `BLOK_JOURNAL_KEY` or `BLOK_SECRETS_KEY` in production (`BLOK_JWT_SECRET` will do): it is part of the key of those digests, so the database alone does not let anyone test a guess. They are erased when the run ends, though
+the files of the database and its backups may keep them for a while: without one of those secrets, whoever has those files can test guesses.
 
 `blokctl check` refuses:
 

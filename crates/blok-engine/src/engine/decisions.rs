@@ -5,12 +5,12 @@
 //! is followed. One not taken yet is taken by what was read the first time, or fails.
 
 use blok_domain::never_store::{is_never_stored, never_stored, reads_name};
-use blok_domain::{BlokError, ErrorCategory, Lookup, Scope, Step, eval_condition, render_string};
+use blok_domain::{BlokError, Lookup, Scope, Step, eval_condition, render_string};
 use serde_json::{Value, json};
 
 use super::{Engine, undo_key};
 use crate::context::CallOptions;
-use crate::layers::CODE_OUTPUT_NOT_KEPT;
+use crate::layers::output_not_kept;
 use crate::tx::TxBlock;
 
 /// Appended to a step's key, or a block's, for what was decided there: no step name holds a `~`.
@@ -59,7 +59,7 @@ impl Engine {
             return Ok(decided);
         }
         if reads_name(&json!(text), &|root| is_lost(scope, root)) {
-            return Err(undecided(text, options));
+            return Err(self.undecided(text, options));
         }
         let holds = eval_condition(text, scope, wf_id)?;
         self.keep_decision(key, json!(holds), options).await?;
@@ -84,7 +84,7 @@ impl Engine {
         if reads_name(&json!(text), &|root| is_lost(scope, root)) {
             let known = known.as_ref().and_then(Value::as_u64);
             let known = known.and_then(|count| usize::try_from(count).ok());
-            let count = known.ok_or_else(|| undecided(text, options))?;
+            let count = known.ok_or_else(|| self.undecided(text, options))?;
             return Ok(vec![never_stored(&Value::Null); count]);
         }
         let items = list(text, scope, wf_id)?;
@@ -130,19 +130,16 @@ fn list(text: &str, scope: &Scope, wf_id: &str) -> Result<Vec<Value>, BlokError>
     }
 }
 
-/// The run stopped before it decided, and what it would decide by is gone.
-fn undecided(text: &str, options: &CallOptions) -> BlokError {
-    // A run that only undoes goes on failing with what it failed with.
-    if let Some(stopped) = &options.unwinding {
-        return super::unwound_error(stopped);
+impl Engine {
+    /// The run did not decide before, and what it would decide by is gone. One that was stopped, or
+    /// only undoes, ends for that reason and not for this.
+    fn undecided(&self, text: &str, options: &CallOptions) -> BlokError {
+        if let Err(stopped) = super::stopped(options, self.clock.now_ms()) {
+            return stopped;
+        }
+        match &options.unwinding {
+            Some(error) => super::unwound_error(error),
+            None => output_not_kept(&format!("\"{text}\"")),
+        }
     }
-    BlokError::new(
-        CODE_OUTPUT_NOT_KEPT,
-        format!(
-            "The run was resumed, and \"{text}\" reads what a step with \"neverStore\" returned the first time, which was not stored."
-        ),
-        "engine",
-        ErrorCategory::Conflict,
-    )
-    .with_retryable(false)
 }

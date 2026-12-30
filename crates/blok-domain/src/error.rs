@@ -71,6 +71,9 @@ pub struct BlokErrorExtra {
     /// It came from a step or a workflow with `neverStore`: its text is only for the caller.
     #[serde(skip)]
     pub private: bool,
+    /// A step with `neverStore` that had read before in its run failed to read again.
+    #[serde(skip)]
+    pub reread: bool,
 }
 
 /// Said where the text of such an error would be stored or logged.
@@ -203,6 +206,19 @@ impl BlokError {
         }
         self.extra.get_or_insert_with(Default::default).private = true;
         self
+    }
+
+    /// Marks the failure of a step with `neverStore` to read again what it had read in its run: no
+    /// `catch` takes it, as the first time it did not fail (ADR 0083).
+    #[must_use]
+    pub fn into_reread(mut self) -> Self {
+        self.extra.get_or_insert_with(Default::default).reread = true;
+        self
+    }
+
+    #[must_use]
+    pub fn is_reread(&self) -> bool {
+        self.extra.as_ref().is_some_and(|extra| extra.reread)
     }
 
     #[must_use]

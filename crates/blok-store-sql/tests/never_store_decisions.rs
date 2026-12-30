@@ -6,6 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -27,6 +28,9 @@ struct Shop {
     /// The process dies in that first mail, instead of hearing that it failed.
     dies: bool,
     died: Arc<Notify>,
+    /// How often `shop/flaky@1` was asked, and up to which time it fails, the first one aside.
+    asked: Arc<AtomicU32>,
+    flaky_until: u32,
 }
 
 struct ShopNode(NodeContract, Shop);
@@ -52,6 +56,14 @@ impl NodeHandler for ShopNode {
             }
             // What the run does changes nothing here.
             "shop/all@1" => return Ok(json!({ "ids": ["a", "b", "c"] })),
+            "shop/flaky@1" => {
+                let asked = shop.asked.fetch_add(1, Ordering::SeqCst) + 1;
+                if asked > 1 && asked <= shop.flaky_until {
+                    let away = BlokError::new("away", "No.", "flaky", ErrorCategory::Dependency);
+                    return Err(away.with_retryable(true));
+                }
+                return Ok(json!({ "state": "pending" }));
+            }
             "shop/take@1" => take(),
             // The provider is away the first time it is asked about `b`, or `c` once it is alone.
             _ => {
@@ -93,6 +105,10 @@ fn engine(
     ]);
     let decides =
         json!([{ "conditions": [{ "if": "${request.body.state} == 'pending'", "steps": both }] }]);
+    let inner = json!([
+        { "name": "own", "node": "shop/all@1", "neverStore": true },
+        { "name": "mail", "node": "shop/mail@1", "each": "${own.ids}", "inputs": { "id": "${item}" } }
+    ]);
     let workflow = |steps: Value| {
         let raw = json!({ "name": "w", "steps": steps, "result": { "ok": true } });
         serde_json::from_value(raw).unwrap()
@@ -102,11 +118,13 @@ fn engine(
     let builder = EngineBuilder::new()
         .node(node("shop/found@1", "db.read"))
         .node(node("shop/all@1", "db.read"))
+        .node(node("shop/flaky@1", "db.read"))
         .node(node("shop/take@1", "stock"))
         .node(node("shop/mail@1", "mail"))
         .workflow(id, workflow(json!(all)))
         .workflow("workflows/both@1", workflow(both))
-        .workflow("workflows/decides@1", workflow(decides));
+        .workflow("workflows/decides@1", workflow(decides))
+        .workflow("workflows/inner@1", workflow(inner));
     builder.clock(clock).journal(journal).build().unwrap().0
 }
 
@@ -121,6 +139,16 @@ async fn tried(
         dies,
         ..Shop::default()
     };
+    tried_in(store, &shop, kind, steps).await
+}
+
+async fn tried_in(
+    store: &Arc<SqlStore>,
+    shop: &Shop,
+    kind: &str,
+    steps: Value,
+) -> (String, String) {
+    let dies = shop.dies;
     let run_id = &format!("{kind}-{dies}");
     *shop.pending.lock().unwrap() = vec!["a", "b", "c"];
     let clock = Arc::new(FixedClock::new(1_000_000));
@@ -129,7 +157,7 @@ async fn tried(
         run_id: Some(run_id.clone()),
         ..CallOptions::default()
     };
-    let first = engine(store, &shop, &clock, &id, &steps);
+    let first = engine(store, shop, &clock, &id, &steps);
     let call = first.call_with_options(&id, json!({}), options);
     // Dropped where it waits, as a process that dies there.
     tokio::select! {
@@ -140,7 +168,7 @@ async fn tried(
     let mut tries = 0;
     while !run.status.has_ended() {
         clock.advance_ms(3_600_000);
-        let next = engine(store, &shop, &clock, &id, &steps);
+        let next = engine(store, shop, &clock, &id, &steps);
         let again = tokio::select! {
             ended = next.resume_run(run_id) => Some(ended),
             () = shop.died.notified() => None,
@@ -212,6 +240,14 @@ async fn holds(store: SqlStore) {
             { "conditions": [{ "if": is("sent"), "steps": [] }, { "else": [take, mail] }] }])),
             "b",
         ),
+        (
+            "each-in-each",
+            json!([
+                { "name": "all", "node": "shop/all@1", "neverStore": true },
+                calls("workflows/inner@1", json!({ "each": "${all.ids}" }))
+            ]),
+            "abcabcabc",
+        ),
         ("each-stable", of_all(json!({})), "abc"),
         (
             "until-stable",
@@ -274,9 +310,75 @@ async fn holds(store: SqlStore) {
     }
 }
 
+/// A read that fails when it is asked again is tried as any step is, before it counts as gone; and
+/// no `catch` takes a failure it did not have the first time.
+async fn reads_again(store: SqlStore) {
+    let store = Arc::new(store);
+    let flaky = |more: Value| {
+        let mut read = json!({ "name": "flaky", "node": "shop/flaky@1", "neverStore": true });
+        read.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let mail =
+            |name: &str| json!({ "name": name, "node": "shop/mail@1", "inputs": { "id": name } });
+        let decided = json!({ "conditions": [
+            { "if": "${flaky.state} == 'pending'", "steps": [mail("c")] }] });
+        json!([read, mail("b"), decided])
+    };
+    let caught = json!({ "catch": { "as": "no" } });
+    for (kind, until, more, want, end) in [
+        ("back-soon", 3, json!({}), "bc", "completed"),
+        ("back-soon-caught", 3, caught.clone(), "bc", "completed"),
+        ("never-back", 100, json!({}), "b", "[output_not_kept]"),
+        ("never-back-caught", 100, caught, "b", "[output_not_kept]"),
+        (
+            "no-retries",
+            3,
+            json!({ "retries": 0 }),
+            "b",
+            "[output_not_kept]",
+        ),
+    ] {
+        let shop = Shop {
+            flaky_until: until,
+            ..Shop::default()
+        };
+        let steps = if kind.ends_with("caught") {
+            // What is caught may be read by nobody before it is known that it was not.
+            let mut steps = flaky(more);
+            steps[2]["conditions"][0]["if"] = json!("${no} == null && ${flaky.state} == 'pending'");
+            steps
+        } else {
+            flaky(more)
+        };
+        let (mailed, ended) = tried_in(&store, &shop, kind, steps).await;
+        assert!(ended.starts_with(end), "{kind}: {ended}");
+        assert_eq!(mailed, want, "{kind}: {ended}");
+        if end != "completed" {
+            // It says what happened and what to do, and nothing of the value.
+            assert!(ended.contains("could not be read again"), "{ended}");
+            assert!(ended.contains("Run it again as a new run"), "{ended}");
+            assert!(
+                !ended.contains("'pending'") || ended.contains("${flaky.state}"),
+                "{ended}"
+            );
+            let clock = Arc::new(FixedClock::new(1_000_000_000));
+            let again = engine(&store, &shop, &clock, "workflows/x@1", &json!([]));
+            let again = again
+                .resume_run(&format!("{kind}-false"))
+                .await
+                .unwrap_err();
+            assert_eq!(again.code, "run_not_resumable");
+            assert!(again.message.contains("blokctl rerun"), "{again}");
+            assert!(!again.message.contains("secret"), "{again}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_run_goes_on_the_way_it_had_gone_on_sqlite() {
     holds(SqlStore::in_memory_sqlite().await.unwrap()).await;
+    reads_again(SqlStore::in_memory_sqlite().await.unwrap()).await;
 }
 
 #[tokio::test]
@@ -288,4 +390,5 @@ async fn a_run_goes_on_the_way_it_had_gone_on_postgres() {
     let name = format!("decisions_{now}");
     let scratch = ScratchDatabase::create(&admin, &name).await.unwrap();
     holds(SqlStore::connect(scratch.url()).await.unwrap()).await;
+    reads_again(SqlStore::connect(scratch.url()).await.unwrap()).await;
 }

@@ -216,7 +216,7 @@ async fn a_run_that_needs_a_lost_output_fails_and_undoes_what_came_before() {
     assert!(
         run.error
             .unwrap()
-            .starts_with("[output_not_kept] (engine): The run was resumed")
+            .starts_with("[output_not_kept] (engine): Step")
     );
 }
 

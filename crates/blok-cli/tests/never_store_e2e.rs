@@ -315,6 +315,7 @@ async fn scenario(label: &str, port: u16, postgres: bool) {
     callers_get_everything(&bed, &replica.base).await;
     nothing_is_stored(&bed, &replica).await;
     passes_are_kept_once_a_minute(&bed, &replica).await;
+    jobs_and_stopped_runs(&bed, &replica).await;
     killed_in_the_middle(&bed, replica).await;
 }
 
@@ -446,6 +447,63 @@ async fn passes_are_kept_once_a_minute(bed: &Bed, replica: &Replica) {
     assert!(counted.contains("workflows/poll@1"), "{counted}");
 }
 
+/// Jobs of a queue, taken by the server's own worker, and `blokctl cancel` from a terminal.
+#[allow(clippy::cognitive_complexity)] // one story, step by step
+async fn jobs_and_stopped_runs(bed: &Bed, replica: &Replica) {
+    let run_of = async |id: &str| {
+        let sql = "SELECT run_id, status, input_json, error_text FROM blok_runs \
+                   WHERE workflow_id = 'workflows/ship@1' AND input_json LIKE $1";
+        let rows = bed.kept.db.rows(sql, vec![json!(format!("%{id}%"))]).await;
+        rows.into_iter().next().map_or(Value::Null, Value::Object)
+    };
+    for id in ["stays", "moves"] {
+        let asked = post(&replica.base, &format!("/ships/{id}"), &[], json!({})).await;
+        assert_eq!(asked.status, 200, "{asked:?}");
+    }
+    let mut ended = Vec::new();
+    for id in ["stays", "moves"] {
+        let mut run = Value::Null;
+        for _ in 0..800 {
+            run = run_of(id).await;
+            if ["completed", "failed"].contains(&run["status"].as_str().unwrap_or("")) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        ended.push(run);
+    }
+    // What the second try read was the same: the job ends as any does.
+    assert_eq!(ended[0]["status"], "completed", "{}", ended[0]);
+    assert_eq!((bed.times("first-stays"), bed.times("last-stays")), (1, 1));
+    // The job had changed it: it fails and says so, instead of ending well with nothing sent.
+    assert_eq!(ended[1]["status"], "failed", "{}", ended[1]);
+    let error = ended[1]["error_text"].as_str().unwrap();
+    assert!(error.contains("[output_not_kept]"), "{error}");
+    assert_eq!((bed.times("first-moves"), bed.times("last-moves")), (1, 0));
+    let dead = "SELECT COUNT(*) AS n FROM blok_dispatch_dead";
+    assert_eq!(bed.kept.db.count(dead, vec![]).await, 1);
+
+    let held = post(&replica.base, "/holds", &[], json!({ "ref": "doc6" })).await;
+    assert_eq!(held.status, 202, "{held:?}");
+    let run_id = held.body["runId"].as_str().unwrap().to_owned();
+    let out = Command::new(resilience_common::blokctl_bin())
+        .current_dir(&bed.dir)
+        .args(["cancel", &run_id, "--reason", "enough"])
+        .args(["--db", &bed.kept.dsn])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    for _ in 0..200 {
+        if bed.kept.run("workflows/holds@1").await["status"] == "cancelled" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let run = bed.kept.run("workflows/holds@1").await;
+    assert_eq!(run["status"], "cancelled", "{run}");
+    assert_eq!((bed.times("hold"), bed.times("free")), (1, 1));
+}
+
 /// SIGKILL while a step works, then the server again on the same database.
 #[allow(clippy::cognitive_complexity)]
 async fn killed_in_the_middle(bed: &Bed, mut replica: Replica) {
@@ -499,7 +557,10 @@ async fn killed_in_the_middle(bed: &Bed, mut replica: Replica) {
         assert_eq!(bed.times(id), count, "{id}: {:?}", bed.sent());
     }
     let places = bed.places(&replica).await;
-    let found = holding(&places, &["MARKHALF", "FETCHED-DOC8", "FETCHED-DOC9"]);
+    let found = holding(
+        &places,
+        &["MARKHALF", "FETCHED-DOC6", "FETCHED-DOC8", "FETCHED-DOC9"],
+    );
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 

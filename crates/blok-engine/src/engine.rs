@@ -38,7 +38,7 @@ use crate::budget::BudgetLayer;
 use crate::connection_health::ConnectionHealth;
 use crate::context::CallOptions;
 use crate::deferred::{DeferredJournal, Tracked};
-use crate::forget::Replay;
+use crate::forget::{Gone, Replay};
 use crate::kept_values::{KeepValues, Keeping};
 use crate::layers::{
     ConnectionInjectionLayer, ConnectionOutcomeLayer, IdempotencyLayer, JournalLayer, Next,
@@ -1403,11 +1403,14 @@ impl Engine {
         if record.status == RunStatus::Failed && is_never_stored(&record.input) {
             return Err(rerun::input_not_kept(run_id));
         }
-        if record.status == RunStatus::Failed
-            && (input_lost_secrets(&record.input)
-                || crate::forget::lost(journal.as_ref(), run_id).await?)
-        {
-            return Err(secrets_gone(run_id));
+        if record.status == RunStatus::Failed {
+            if input_lost_secrets(&record.input) {
+                return Err(values_gone(run_id, Gone::Secrets));
+            }
+            let gone = crate::forget::gone(journal.as_ref(), run_id).await?;
+            if gone != Gone::Nothing {
+                return Err(values_gone(run_id, gone));
+            }
         }
         let now = self.clock.now_ms();
         let lease = journal
@@ -2543,9 +2546,11 @@ impl Engine {
                 Ok(Some(output))
             }
             // These keep a failed run's steps (`forget::allowed`): nothing was taken from them.
-            Replay::Lost if options.caller_retries.is_some() || options.answers_again => Ok(None),
-            Replay::Lost => {
-                let err = secrets_gone(&fence.run_id);
+            Replay::Lost(_) if options.caller_retries.is_some() || options.answers_again => {
+                Ok(None)
+            }
+            Replay::Lost(gone) => {
+                let err = values_gone(&fence.run_id, gone);
                 self.record_run_finish(options, RunStatus::Failed, None, Some(&err))
                     .await?;
                 Err(err)
@@ -3073,6 +3078,10 @@ impl Engine {
 
         let (output, refused) = match exec_res {
             Ok(ended) => ended,
+            // What it read the first time is gone: whatever still needs it says so.
+            Err(err) if self.gives_up_reading(step, &err, options).await? => {
+                (never_stored(&Value::Null), Vec::new())
+            }
             Err(err) => {
                 return self
                     .step_failed(wf_id, step, err, scope, undos, options)
@@ -3111,6 +3120,21 @@ impl Engine {
             Some(cond) => self.holds(cond, scope, wf_id, options, key).await,
             None => Ok(true),
         }
+    }
+
+    /// Whether `err` is of a step that could not read again what it had read in this run, and that
+    /// is not tried any more.
+    async fn gives_up_reading(
+        &self,
+        step: &Step,
+        err: &BlokError,
+        options: &CallOptions,
+    ) -> Result<bool, BlokError> {
+        if !err.is_reread() {
+            return Ok(false);
+        }
+        let err = out_of_step_retries(step, options, err.clone());
+        Ok(!self.will_retry(options, &err).await?)
     }
 
     /// Keeps what the `undo` of a finished step reads of it.
@@ -3267,7 +3291,7 @@ impl Engine {
         };
         let suspended = err.code == CODE_WORKFLOW_SUSPENDED;
         let ends = err.stops_run() || err.cancels_run() || err.times_run_out();
-        if of_items.is_none() || ends || options.unwinding.is_some() {
+        if of_items.is_none() || ends || err.is_reread() || options.unwinding.is_some() {
             return Err((err, !suspended));
         }
         let err = out_of_step_retries(step, options, err);
@@ -4036,14 +4060,22 @@ pub(crate) fn unwound_error(text: &str) -> BlokError {
     BlokError::new(code, message, node, category).with_retryable(false)
 }
 
-/// A failed run that would replay placeholders: what it stored forgot its secrets.
-fn secrets_gone(run_id: &str) -> BlokError {
-    BlokError::new(
-        "run_input_redacted",
-        format!(
-            "Durable run \"{run_id}\" failed and what it stored no longer holds its secrets (ADR 0030), so it cannot be replayed. Send the request again."
-        ),
-        "engine",
-        ErrorCategory::Conflict,
-    )
+/// A failed run that would go on without what it no longer has.
+fn values_gone(run_id: &str, gone: Gone) -> BlokError {
+    let (code, message) = if gone == Gone::Reads {
+        (
+            "run_not_resumable",
+            format!(
+                "Run \"{run_id}\" failed and cannot go on from where it stopped: a step of it has \"neverStore\", and what tells whether it reads the same again is erased when a run ends. Run it again as a new run (blokctl rerun {run_id}): every step acts again."
+            ),
+        )
+    } else {
+        (
+            "run_input_redacted",
+            format!(
+                "Durable run \"{run_id}\" failed and what it stored no longer holds its secrets (ADR 0030), so it cannot be replayed. Send the request again."
+            ),
+        )
+    };
+    BlokError::new(code, message, "engine", ErrorCategory::Conflict)
 }

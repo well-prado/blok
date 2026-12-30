@@ -82,8 +82,12 @@ would end `completed` with no mail sent. A list read again is shorter. One rule 
 > Once a step with effects has started, nothing the run does may use a read that is not the one it began with.
 
 - The run keeps a **digest** of what each such step returned (`<step>~read` in `blok_run_steps`). It is stored before any step with effects starts.
-- On a new try the step runs again. **The same digest**: the value is the one it was, so whatever comes next is what would have come. **Another one**, or the
-  step fails: the value is lost, just as the output of a step with effects is.
+- On a new try the step runs again. **The same digest**: the value is the one it was, so whatever comes next is what would have come. **Another one**: the
+  value is lost, just as the output of a step with effects is.
+- When it fails to read again, the run is tried again as for any step (its `retries`, its node's, else five tries). Only then is the value lost. No `catch` takes that failure: the
+  first time there was none.
+- **A run that only undoes reads nothing again**: one that was cancelled, or whose time is over. The value counts as lost and the run goes past it to every step it had ended, so
+  each `undo` runs. It ends as it would without `neverStore`.
 - What the run had already done or decided stands. A step that ended is known by its row. An `if`, a branch, a `fail` and an `until` are known by `<key>~if` and
   `<step>[i]~until` (true or false), and an `each` by how many items it had (`<step>~each`).
 - What would still **use** the lost value fails the run with `output_not_kept`, and what came before is undone: a condition not decided yet, an item not done yet, the inputs of a
@@ -92,14 +96,24 @@ would end `completed` with no mail sent. A list read again is shorter. One rule 
 So a run ends as it would have ended without `neverStore`, or says that it cannot. It refuses more than it must: a read whose clock moved is another read. Have the
 marked step return only what the run needs, and nothing that changes by itself; put what the run decides by (a state, a list of ids) in a step of its own, without `neverStore` when it is not private.
 
+A run that failed cannot be resumed by hand: `run_not_resumable` says to run it again as a new one. The error `output_not_kept` says that the value changed, could not be read
+again, or came from a step that does not run twice, and what to do; never the value.
+
 `never_store_orders.rs` runs every order of up to five steps out of a read, an effect that changes what is read (alone, and in a `transaction`), a step that fails once, a
 condition, an `each` and a step that sends what was read: 1,416 orders, each with a passing error and with the process killed, against the same workflow without the option. 2,592 of the
-2,832 runs did the same, 240 refused, and none ended `completed` with anything missing, other or twice.
+2,832 runs did the same, 240 refused, and none ended `completed` with anything missing, other or twice. `never_store_stops.rs` stops a run after an error, after its process died, and at a
+wait, in every order of up to five steps with an `undo`: cancelled with its undos and without, or out of time, the undos working, failing, or dying half way. All 12,384 ended as without the
+option. `never_store_parallel.rs` draws workflows with branches side by side and holds each run against what the workflow says for one value of each read: of 12,000 runs with
+the option, none was wrong.
 
 **The digest tells nothing to who has the database.** It is an HMAC-SHA256 under a random key of the run joined with a secret of the installation: `BLOK_JOURNAL_KEY`, else
 `BLOK_SECRETS_KEY`, else `BLOK_JWT_SECRET`, which every replica shares and the database never holds. When the run ends, its key and its digests are erased. A run that a queue may
-start again after it failed keeps them, as it keeps its steps (ADR 0030). With none of the three set, someone with the database can test a guess while the run is
-open, and `serve` says so once (`journal_unsealed`). Changing the secret while a run is open makes its reads look changed: it fails, it does not go wrong.
+start again after it failed keeps them, as it keeps its steps (ADR 0030). With none of the three set, the run's own key is all there is, and it lies beside the digests: someone with the database can test a guess while the run is
+open, and `serve` says so once (`journal_unsealed`).
+
+Erased is not gone from the disk. SQLite keeps the old rows in its WAL until a checkpoint and in freed pages until they are written over or a `VACUUM`; Postgres keeps them in its WAL, in dead rows until
+`VACUUM`, and in every backup. Without a secret, whoever has those files can find the key and the digests of a run that ended and test guesses, so a short text or one of a few values can be told. It
+does not give them the value itself. With a secret they can test nothing. Set one. Changing the secret while a run is open makes its reads look changed: it fails, it does not go wrong.
 
 ### `"continuous": true`, on a workflow
 

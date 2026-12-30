@@ -32,12 +32,30 @@ pub const CODE_OUTPUT_NOT_KEPT: &str = "output_not_kept";
 
 const HTTP: &str = "http/request@1";
 
+/// What a step with `neverStore` gives a run that goes on when what it had read is gone.
+fn lost_read() -> StepOutcome {
+    StepOutcome {
+        output: never_stored(&Value::Null),
+        attempts: 0,
+    }
+}
+
 /// Whether running the node again changes nothing: what a resumed run does with a step that has
 /// `neverStore`, as nothing of it is stored (ADR 0083).
 pub(crate) fn runs_again(contract: &NodeContract, input: &Value) -> bool {
     let method = input.get("method").and_then(Value::as_str);
     let gets = method.is_none_or(|m| ["get", "head"].iter().any(|g| m.eq_ignore_ascii_case(g)));
     contract.kind == UnitKind::Node && (!contract.leaves_a_change() || contract.id == HTTP && gets)
+}
+
+/// The error of `what`, a step or a condition of a run that goes on, which needs what the run no
+/// longer has. It says what to do, and nothing of the value.
+pub(crate) fn output_not_kept(what: &str) -> BlokError {
+    let message = format!(
+        "{what} needs what a step with \"neverStore\" returned earlier in this run. That is stored nowhere, and since then it changed, could not be read again, or came from a step that does not run twice. The run stopped here instead of going on with something else. Run it again as a new run. To make this rare, have that step return only what stays the same while the run works (docs/guides/storing-nothing.md)."
+    );
+    let category = blok_domain::ErrorCategory::Conflict;
+    BlokError::new(CODE_OUTPUT_NOT_KEPT, message, "engine", category).with_retryable(false)
 }
 
 /// How a step ends that would run on an input a crash took away; `None` when it has its input. One
@@ -55,15 +73,7 @@ pub(crate) fn without_input(req: &StepCall) -> Option<Result<StepOutcome, StepFa
         }));
     }
     let step = req.options.key.as_deref().unwrap_or_default();
-    let error = BlokError::new(
-        CODE_OUTPUT_NOT_KEPT,
-        format!(
-            "The run was resumed, and step \"{step}\" reads what a step with \"neverStore\" returned the first time, which was not stored."
-        ),
-        "engine",
-        blok_domain::ErrorCategory::Conflict,
-    );
-    let error = error.with_retryable(false);
+    let error = output_not_kept(&format!("Step \"{step}\""));
     Some(Err(StepFailure { error, attempts: 0 }))
 }
 
@@ -697,6 +707,24 @@ impl JournalLayer {
             .await
     }
 
+    /// Whether a run that was stopped, or only undoes, goes past a step that would read again what it
+    /// had read (`rereads`), on to what it did and has to undo. Any other step it has not ended is
+    /// where a stopped run ends.
+    async fn goes_past(
+        &self,
+        fence: &Fence,
+        step_key: &str,
+        options: &CallOptions,
+        rereads: bool,
+    ) -> Result<bool, BlokError> {
+        let stops = crate::engine::stopped(options, self.clock.now_ms());
+        let only_undoes = stops.is_err() || options.unwinding.is_some();
+        if rereads && only_undoes && self.journal.has_read(fence, step_key).await? {
+            return Ok(true);
+        }
+        stops.map(|()| false)
+    }
+
     /// Runs a step that only reads and whose output is not stored. One that ran before in this run,
     /// and does not return the same now, has lost what it returned: what ended by it stands, and
     /// what would still use it fails (`reads.rs`).
@@ -708,26 +736,28 @@ impl JournalLayer {
         next: Next<'_>,
     ) -> Result<StepOutcome, StepFailure> {
         let fail = |error| StepFailure { error, attempts: 0 };
-        let same = match next.run(req).await {
+        match next.run(req).await {
             Ok(outcome) => {
                 let read = &outcome.output;
                 let same = self.journal.reads_the_same(fence, step_key, read).await;
-                same.map_err(fail)?.then_some(outcome)
+                Ok(if same.map_err(fail)? {
+                    outcome
+                } else {
+                    lost_read()
+                })
             }
-            Err(failed) if failed.error.stops_run() || failed.error.cancels_run() => {
-                return Err(failed);
-            }
+            Err(failed) if failed.error.stops_run() || failed.error.cancels_run() => Err(failed),
             Err(failed) => {
-                if !self.journal.has_read(fence, step_key).await.map_err(fail)? {
-                    return Err(failed);
-                }
-                None
+                let before = self.journal.has_read(fence, step_key).await.map_err(fail)?;
+                // The engine tries it again as the step says, and only then takes it as lost.
+                let error = if before {
+                    failed.error.into_reread()
+                } else {
+                    failed.error
+                };
+                Err(StepFailure { error, ..failed })
             }
-        };
-        Ok(same.unwrap_or_else(|| StepOutcome {
-            output: never_stored(&Value::Null),
-            attempts: 0,
-        }))
+        }
     }
 
     /// Records that a step with effects starts, and says how often it had. In a run that holds a step with `neverStore`, the
@@ -816,17 +846,21 @@ impl StepLayer for JournalLayer {
                 attempts: 0,
             });
         }
-        crate::engine::stopped(&req.options, self.clock.now_ms()).map_err(fail)?;
         let contract = req.handler.contract();
         let effect_free = contract.kind == UnitKind::Node && !contract.changes_state()
             || req.options.never_store && runs_again(contract, &req.input);
+        let rereads = effect_free && req.options.never_store && !req.options.only_try;
+        let past = self.goes_past(&fence, &step_key, &req.options, rereads);
+        if past.await.map_err(fail)? {
+            return Ok(lost_read());
+        }
         if !effect_free && let Some(stopped) = &req.options.unwinding {
             return Err(fail(crate::engine::unwound_error(stopped)));
         }
         if let Some(ended) = without_input(&req) {
             return ended;
         }
-        if effect_free && req.options.never_store && !req.options.only_try {
+        if rereads {
             return self.read(&fence, &step_key, req, next).await;
         }
         if contract.id == crate::nodes::start::ID {
