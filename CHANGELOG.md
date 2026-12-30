@@ -11,6 +11,18 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Upgrade
+
+- **Every app with `@blok/auth`: run `blokctl upgrade`, then deploy (BLOK-753)**. An app that does not stays exposed. 3.6.1 adds no migration of its own.
+- **If you changed `refresh.mjs`, the upgrade may list `CONFLICT nodes/v1/auth/refresh/refresh.mjs`**: the fix is in only once you resolve it, so keep the block's version and put your change
+  back on it. The same goes for `lib/lib.mjs` and `lib/oauth.mjs`. `auth/refresh@1` no longer calls `openSession` of `lib.mjs`.
+- **An app that ends sessions with SQL of its own**: follow [the guide](docs/guides/auth.md#sign-a-person-out-everywhere).
+
+### Security
+
+- **Signing out everywhere could leave a session alive (BLOK-753)**, in apps with `@blok/auth` up to 3.6.0 on Postgres or with `--db memory`. `@blok/auth` 3.6.1 fixes it, also for the
+  tokens the OpenID Connect provider gives to clients.
+
 ### Added
 
 - **`"neverStore": true` on a workflow or a step: its values are stored nowhere (BLOK-750, ADR 0083)**: not the request, the answer, what steps return, an error's text nor

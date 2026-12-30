@@ -237,7 +237,7 @@ function emailClaims(cfg, user) {
  * client may refresh.
  */
 export async function issueTokens(ctx, cfg, grant, now) {
-  const { client, user, scopes, nonce = null, authTime, familyId = null, sessionEndsAt = null, codeHash = null } = grant;
+  const { client, user, scopes, nonce = null, authTime, familyId = null, sessionEndsAt = null, codeHash = null, spent = null } = grant;
   const key = await signingKey(ctx, cfg, now);
   const scope = scopes.join(" ");
   const accessToken = signJwt(
@@ -257,7 +257,8 @@ export async function issueTokens(ctx, cfg, grant, now) {
   }
   if (client.grant_types.includes("refresh_token")) {
     const refreshToken = newSecret("ort_");
-    await ctx.sql(
+    if (spent) await rotateRefresh(ctx, spent, sha256(refreshToken), scope, now);
+    else await ctx.sql(
       "INSERT INTO blok_oauth_refresh_tokens (token_hash, family_id, client_id, user_id, scope, auth_time, code_hash, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
       [sha256(refreshToken), familyId ?? randomUUID(), client.client_id, user.id, scope, authTime, codeHash, sessionEndsAt ?? now + REFRESH_TTL_SECONDS, now],
     );
@@ -266,16 +267,47 @@ export async function issueTokens(ctx, cfg, grant, now) {
   return out;
 }
 
-/** Spends a client's refresh token once and answers its row; a spent one replayed ends its family. */
+/**
+ * Gives the row of the token `spendRefresh` spent the hash of the next one, and keeps the spent hash
+ * in a row of its own. The live token never changes rows, so whatever ends the family at that moment
+ * waits for the row and ends the new token (as auth/refresh@1 does for the app's own sessions).
+ */
+async function rotateRefresh(ctx, spent, hash, scope, now) {
+  try {
+    await ctx.sql([
+      {
+        sql: "UPDATE blok_oauth_refresh_tokens SET token_hash = $1, scope = $2, created_at = $3, used_at = NULL WHERE token_hash = $4 AND revoked_at IS NULL",
+        params: [hash, scope, now, spent.token_hash],
+        expect: { rows: 1 },
+      },
+      {
+        sql: "INSERT INTO blok_oauth_refresh_tokens (token_hash, family_id, client_id, user_id, scope, auth_time, expires_at, used_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        params: [
+          spent.token_hash, spent.family_id, spent.client_id, spent.user_id, spent.scope, Number(spent.auth_time), Number(spent.expires_at),
+          Number(spent.used_at), Number(spent.created_at),
+        ],
+      },
+    ]);
+  } catch (err) {
+    if (err?.code !== "sql_expect_failed") throw err;
+    fail("invalid_grant", "The session ended: sign in again.");
+  }
+}
+
+/**
+ * Spends a client's refresh token once and answers its row; a spent one replayed ends its family. A
+ * family with a token already ended is over, also when an older release left another of its tokens live.
+ */
 export async function spendRefresh(ctx, client, presented, now) {
   const hash = sha256(String(presented ?? ""));
   const { rowsAffected } = await ctx.sql(
-    "UPDATE blok_oauth_refresh_tokens SET used_at = $1 WHERE token_hash = $2 AND client_id = $3 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $1",
+    `UPDATE blok_oauth_refresh_tokens SET used_at = $1 WHERE token_hash = $2 AND client_id = $3 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $1
+      AND NOT EXISTS (SELECT 1 FROM blok_oauth_refresh_tokens ended WHERE ended.family_id = blok_oauth_refresh_tokens.family_id AND ended.revoked_at IS NOT NULL)`,
     [now, hash, client.client_id],
   );
   const row = (
     await ctx.sql(
-      "SELECT family_id, client_id, user_id, scope, auth_time, expires_at, used_at FROM blok_oauth_refresh_tokens WHERE token_hash = $1",
+      "SELECT token_hash, family_id, client_id, user_id, scope, auth_time, expires_at, used_at, created_at FROM blok_oauth_refresh_tokens WHERE token_hash = $1",
       [hash],
     )
   ).rows[0];

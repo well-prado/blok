@@ -255,6 +255,49 @@ fn layer2_block_migrations_are_numbered_kept_and_never_rewritten() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// BLOK-753: an app on `@blok/auth` 3.6.0 gets the `auth/refresh@1` that ends with its session, with
+/// no migration. An edit of its own elsewhere in the file stays; one on the same lines is a conflict
+/// the upgrade reports, never a fix left out in silence.
+#[test]
+fn an_app_on_auth_3_6_0_gets_the_refresh_fix_by_upgrade() {
+    const REFRESH: &str = "nodes/v1/auth/refresh/refresh.mjs";
+    const SPEND: &str = "SET token_hash = $1, created_at = $2";
+    let v3 = with_features(&find_builtin_block("@blok/auth").unwrap(), "sql", &[]).unwrap();
+    let mut v360 = v3.clone();
+    v360.version = "3.6.0".to_owned();
+    for file in &mut v360.files {
+        if file.relative_path == REFRESH {
+            include_str!("auth_races/refresh-3.6.0.mjs").clone_into(&mut file.content);
+        }
+    }
+    let upgrade = |label: &str, edit: fn(String) -> String| {
+        let dir = fresh_temp_dir(label);
+        add_block(&dir, &v360, "sql", false).unwrap();
+        let path = dir.join(REFRESH);
+        let ejected = std::fs::read_to_string(&path).unwrap();
+        assert!(!ejected.contains(SPEND));
+        std::fs::write(&path, edit(ejected)).unwrap();
+        let report = upgrade_block(&dir, "auth", &v3).unwrap();
+        assert!(report.added.is_empty(), "{label}: {:?}", report.added);
+        (report, std::fs::read_to_string(&path).unwrap())
+    };
+
+    let (report, text) = upgrade("auth-753-as-is", |text| text);
+    assert!(report.updated_clean.contains(&REFRESH.to_owned()));
+    assert!(report.conflicts.is_empty() && text.contains(SPEND));
+
+    let (report, text) = upgrade("auth-753-edited", |text| format!("// ours\n{text}"));
+    assert!(report.merged_auto.contains(&REFRESH.to_owned()));
+    assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
+    assert!(text.starts_with("// ours\n") && text.contains(SPEND));
+
+    let (report, text) = upgrade("auth-753-same-lines", |text| {
+        text.replace("SET used_at = $1 WHERE", "SET used_at = $1, seen = 1 WHERE")
+    });
+    assert_eq!(report.conflicts, vec![REFRESH.to_owned()]);
+    assert!(text.contains(SPEND) && text.contains("seen = 1"));
+}
+
 /// ADR 0044: an app that ejected `@blok/auth` 2.4 (tables made by its handlers, no migrations)
 /// upgrades to 3.0: it gets the migrations after its own (`CREATE TABLE IF NOT EXISTS`, so its rows
 /// stay), `auth/issue-session@1` and the module, keeps its edits, and gets no optional route.
@@ -295,7 +338,7 @@ fn auth_upgrade_from_2_4_adds_migrations_and_issue_session_but_no_new_route() {
     .unwrap();
     assert_eq!(
         (report.from_version.as_str(), report.to_version.as_str()),
-        ("2.4.0", "3.6.0")
+        ("2.4.0", "3.6.1")
     );
     assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
     for added in [

@@ -61,7 +61,7 @@ export function accessToken(ctx, user, now) {
 /**
  * Writes one refresh token of a session (`familyId`) and answers the session: a 15-minute access
  * token and a single-use refresh token, of which only the SHA-256 is stored. A new sign-in passes
- * a new family and `now + SESSION_TTL_SECONDS`; a refresh keeps both.
+ * a new family and `now + SESSION_TTL_SECONDS`. auth/refresh@1 renews the row this writes.
  */
 export async function openSession(ctx, user, familyId, sessionEndsAt, now) {
   const refreshToken = newSecret("rt_");
@@ -127,21 +127,35 @@ const CLAIM_DROPS = [
 ];
 
 /**
+ * Whether nobody proved the e-mail of a password sign-up yet. Holds that answer until the step ends:
+ * claimEmail waits for what the step adds to the account, or the step sees that it was claimed.
+ */
+async function stillUnproven(ctx, userId) {
+  const { rowsAffected } = await ctx.sql(
+    "UPDATE blok_auth_unproven_emails SET created_at = created_at WHERE user_id = $1 AND claimed_at IS NULL",
+    [userId],
+  );
+  return rowsAffected === 1;
+}
+
+/**
  * The person signing in just proved `user`'s e-mail. For a user who signed up with a password and
  * never proved it, the password, sessions, API keys and passkeys from before end here, once. With
  * a confirmed TOTP nothing changes: that second factor is asked of whoever comes in.
  */
 export async function claimEmail(ctx, user, now) {
-  if (await confirmedTotp(ctx, user.id)) return;
+  if (!(await stillUnproven(ctx, user.id)) || (await confirmedTotp(ctx, user.id))) return;
   const { rowsAffected } = await ctx.sql(
     "UPDATE blok_auth_unproven_emails SET claimed_at = $1 WHERE user_id = $2 AND claimed_at IS NULL",
     [now, user.id],
   );
   if (rowsAffected !== 1) return;
+  // The password and the codes go first: a sign-in that is using one is waited for there, and the
+  // session it opened is among those that end after.
   await ctx.sql([
     { sql: "UPDATE blok_auth_users SET password_hash = $2 WHERE id = $1", params: [user.id, NO_PASSWORD] },
-    ...CLAIM_ENDS.map((sql) => ({ sql, params: [user.id, now] })),
     ...CLAIM_DROPS.map((sql) => ({ sql, params: [user.id] })),
+    ...CLAIM_ENDS.map((sql) => ({ sql, params: [user.id, now] })),
   ]);
 }
 
@@ -150,6 +164,7 @@ export async function claimEmail(ctx, user, now) {
  * Until those end, nothing that outlives them (an API key, a passkey, a second factor) is added.
  */
 export async function claimedJustNow(ctx, userId, now) {
+  if (await stillUnproven(ctx, userId)) return false;
   const { rows } = await ctx.sql(
     "SELECT claimed_at FROM blok_auth_unproven_emails WHERE user_id = $1 AND claimed_at > $2",
     [userId, now - ACCESS_TTL_SECONDS],
@@ -203,6 +218,13 @@ export async function checkCredentials(ctx, input, adapter) {
   if (!created && !verifyPassword(password, row?.password_hash)) {
     fail("invalid_credentials", "Invalid email or password.");
   }
+  // The password is still that one, and stays so until this step ends: whoever changes it waits, and
+  // then finds the session opened here among those to end.
+  const { rowsAffected } = await ctx.sql(
+    "UPDATE blok_auth_users SET password_hash = password_hash WHERE id = $1 AND password_hash = $2",
+    [row.id, row.password_hash],
+  );
+  if (rowsAffected !== 1) fail("invalid_credentials", "Invalid email or password.");
   return row;
 }
 

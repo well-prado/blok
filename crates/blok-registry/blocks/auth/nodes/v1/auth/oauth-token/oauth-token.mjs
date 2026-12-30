@@ -45,7 +45,7 @@ async function byRefresh(ctx, cfg, client, input, now) {
   if (asked.some((s) => !granted.includes(s))) fail("invalid_scope", "A refresh cannot add scopes.");
   const user = await grantUser(ctx, row.user_id);
   return issueTokens(ctx, cfg, {
-    client, user, scopes: asked, authTime: Number(row.auth_time), familyId: row.family_id, sessionEndsAt: Number(row.expires_at),
+    client, user, scopes: asked, authTime: Number(row.auth_time), familyId: row.family_id, sessionEndsAt: Number(row.expires_at), spent: row,
   }, now);
 }
 

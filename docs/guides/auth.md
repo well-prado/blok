@@ -277,6 +277,20 @@ A sign-in page that renews and goes back anyway cannot go on for ever: after 5 t
 `inertia.errorPage` gets the path as `login`). The server's log says why each kind of session was
 refused, at most once a minute, and never shows the token.
 
+### Sign a person out everywhere
+
+A session is a family of refresh tokens in `blok_auth_refresh_tokens`. To end every session of a person, mark their
+tokens, in a query run by `db/write@1`:
+
+```sql
+UPDATE blok_auth_refresh_tokens SET revoked_at = :now WHERE user_id = :user AND revoked_at IS NULL
+```
+
+Add `AND family_id = :session` to end one session. Never end a session by `token_hash` alone: that is one token of it, not
+the session. When the password changes, change `password_hash` first and then end the sessions, in the same `transaction`
+block. Keep `@blok/auth` at 3.6.1 or newer. The 15-minute access tokens already given out work until they expire, unless
+you revoke them:
+
 ### Revoke a token before it expires
 
 A signed token works until its `exp`. To cut one off sooner (a deleted API token, a stolen
