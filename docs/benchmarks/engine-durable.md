@@ -42,8 +42,7 @@ other work on it, optimised build without LTO), 15 to 300 runs of each.
 
 - The reads move from the commit that ends the step to the one that starts it, so there is no commit more. Only branches side by side add some, when one ends a read while another gets ready to act.
 - SQLite writes more bytes when each effect follows a read of its own: whole pages, and those of the steps' table now change in both commits.
-- The time varied more between rounds (up to twice) than between the versions, but for one case: on SQLite the `each` with a read before each effect went from a median of 55 to 81 ms for the
-  200 items, some 0.15 ms an item. No difference showed for reads alone or for effects with no read between them.
+- Times are not given: they were taken on a machine with other work on it, and have to be measured again on a free one. Commits and bytes do not depend on that.
 
 Reproduce: `cargo test --release -p blok-store-sql --test reads_before_effects_cost -- --ignored --nocapture`, with `BLOK_TEST_POSTGRES_URL` for Postgres (a superuser of a server with
 `pg_walinspect` that does nothing else).

@@ -373,9 +373,13 @@ answer: the replay read `old`, skipped the `if` for a new order and ended `compl
   before the handler, on every try (`settle.rs`). That is a write more, only when there is such a read. Branches take turns, so two do not write the same reads.
 - **Undos.** An undo is a step like any other, so it stores what waits as it starts. A read that failed leaves no result to store, so a run that began to undo never completes on a
   replay, even when that read goes well now: it goes on undoing. Before, it could end `completed` half undone.
+  The same holds for a run stopped with `run_never_ended` after all its steps were done, its process having died each time before it could end: it could still end `completed`, and is now
+  undone and ends `compensated`, as BLOK-250 meant.
 - **What it does not promise.** A read that ends in one branch while an effect of another is already under way may come before or after it, as always, and a crash may read it again.
   The writes of a `transaction` block, or of a step that writes the project database, show when they commit; a read that ends beside them before that commit is such a read.
   On SQLite a power cut, unlike a crash of the process, may still take the last commits (`synchronous = NORMAL`).
+- **What is left.** A read that failed is not stored before its `onError` acts. After a crash there the run reads again, and when the read goes well it goes on and ends `completed`, with
+  the alert of the `onError` sent (BLOK-752).
 - No column and no format changes, so runs of the version before resume, and an older version resumes the runs of this one, with the old gap. A run whose process died in that gap before the
   upgrade has lost what it read.
 - `crates/blok-store-sql/tests/reads_before_effects.rs` draws workflows and kills each at every point, on SQLite and Postgres. The cost is in
