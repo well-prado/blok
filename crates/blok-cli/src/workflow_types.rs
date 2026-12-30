@@ -45,7 +45,7 @@ export interface Signal<T> { payload: T; at: number; timedOut: boolean }
 export interface Flow<Body> {
   request: Request<Body>;
   auth: Auth;
-  step<I, O>(node: Node<I, O>, input: I, options?: { undo?: (output: O) => unknown; retries?: number }): Promise<O>;
+  step<I, O>(node: Node<I, O>, input: I, options?: { undo?: (output: O) => unknown; retries?: number; neverStore?: boolean }): Promise<O>;
   waitFor<T = any>(event: string, options?: { timeout?: string; onTimeout?: "fail" | "continue" }): Promise<Signal<T>>;
   sleep(duration: string): Promise<void>;
   fail(code: string): never;
@@ -56,6 +56,10 @@ export declare function workflow<Body = any>(
     name?: string;
     /** How long a whole run may take: "10m", or { running: "10m" } to leave its waits out. */
     timeout?: string | { total?: string; running?: string };
+    /** Stores no value of a run (ADR 0083): one a crash cuts short is not resumed. */
+    neverStore?: boolean;
+    /** Runs over and over: no journal, and a pass that finds nothing is kept once a minute. */
+    continuous?: boolean;
     trigger?: Trigger;
     /** What a run is about: { order: "${request.body.order}" }. */
     tags?: Record<string, string>;

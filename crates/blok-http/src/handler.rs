@@ -1443,10 +1443,9 @@ pub(crate) fn error_to_answer(
         }
         answer
     } else {
-        options.log.error(&format!(
-            "{} failed with \"{}\" at {}: {}",
-            binding.workflow_id, err.code, err.node, err.message
-        ));
+        let (id, code, node) = (&binding.workflow_id, &err.code, &err.node);
+        let line = format!("{id} failed with \"{code}\" at {node}: {}", err.told());
+        options.log.error(&line);
         HttpAnswer::json(
             500,
             json!({
@@ -1467,7 +1466,9 @@ fn account_answer(
 ) -> HttpAnswer {
     options.log.error(&format!(
         "{} failed with \"{}\": {}",
-        binding.workflow_id, err.code, err.message
+        binding.workflow_id,
+        err.code,
+        err.told()
     ));
     let message = if err.code == "account_unavailable" {
         "An outside service this needs is not answering. Try again in a moment."

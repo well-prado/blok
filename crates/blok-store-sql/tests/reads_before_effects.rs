@@ -584,17 +584,22 @@ impl NodeHandler for Late {
             return Ok(json!("new"));
         }
         let run = ctx.run_id.as_deref().unwrap();
+        if ctx.step_key.as_deref() == Some("p0:never") {
+            let rows = self.1.finished_steps(run, u64::MAX).await?;
+            let keys: BTreeSet<String> = rows.into_iter().map(|(key, _)| key).collect();
+            return Ok(json!(keys));
+        }
         Ok(json!(self.1.get_step(run, "p0:read").await?))
     }
 }
 
-/// Outside the journal: says that a step without effects ended.
-struct Told(Arc<Notify>);
+/// Outside the journal: says that this step without effects ended.
+struct Told(Arc<Notify>, &'static str);
 
 #[async_trait]
 impl StepLayer for Told {
     async fn call(&self, req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
-        let reads = req.contract.id == "h/read@1";
+        let reads = req.options.key.as_deref() == Some(self.1);
         let ran = next.run(req).await;
         if reads {
             // Once the other branch wrote its start, and waits in `Hold`.
@@ -605,7 +610,9 @@ impl StepLayer for Told {
     }
 }
 
-async fn a_late_read_is_stored(url: &str) {
+/// What a branch reads while an effect beside it gets ready is stored when that acts: the value, or,
+/// of steps with `never`, their digests and what the branch decided by them (ADR 0083).
+async fn a_late_read_is_stored(url: &str, never: bool) {
     let store = Arc::new(SqlStore::connect(url).await.unwrap());
     let read = Arc::new(Notify::new());
     let part = |id: &str, effect: &str| {
@@ -613,16 +620,28 @@ async fn a_late_read_is_stored(url: &str) {
         contract.effects = vec![effect.to_owned()];
         Arc::new(Late(contract, Arc::clone(&store)))
     };
-    let branches = [
-        step("act", "h/act@1", json!({})),
-        step("read", "h/read@1", json!({})),
-    ];
-    let raw = json!({ "name": "late", "result": "${act}", "steps": [{ "parallel": branches }] });
+    let (acts, last) = if never {
+        ("never", "then")
+    } else {
+        ("act", "read")
+    };
+    let mut beside = step("read", "h/read@1", json!({}));
+    if never {
+        let mut then = step("then", "h/read@1", json!({}));
+        beside["neverStore"] = json!(true);
+        then["neverStore"] = json!(true);
+        then["if"] = json!("${read} == 'new'");
+        let both = json!([beside, then]);
+        beside = json!({ "conditions": [{ "if": "${request.body.no} == null", "steps": both }] });
+    }
+    let branches = [step(acts, "h/act@1", json!({})), beside];
+    let result = format!("${{{acts}}}");
+    let raw = json!({ "name": "late", "result": result, "steps": [{ "parallel": branches }] });
     let engine = EngineBuilder::new()
         .node(part("h/read@1", "db.read"))
         .node(part("h/act@1", "mail"))
         .workflow("workflows/late@1", serde_json::from_value(raw).unwrap())
-        .outer_layer(Arc::new(Told(Arc::clone(&read))))
+        .outer_layer(Arc::new(Told(Arc::clone(&read), last)))
         .layer(Arc::new(Hold(read)))
         .journal(Arc::<SqlStore>::clone(&store) as Arc<dyn RunJournal>)
         .build()
@@ -634,18 +653,29 @@ async fn a_late_read_is_stored(url: &str) {
         ..CallOptions::default()
     };
     let ran = engine.call_with_options("workflows/late@1", json!({}), options);
-    assert_eq!(
-        ran.await.unwrap(),
-        json!("new"),
-        "stored when the step acts"
-    );
+    let stored = ran.await.unwrap();
+    if never {
+        let own = ["read~read", "then~if", "then~read", "~key"];
+        let keys: Vec<&str> = stored
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let found = |own: &&str| keys.iter().any(|key| key.ends_with(*own));
+        assert!(own.iter().all(found), "{keys:?}");
+    } else {
+        assert_eq!(stored, json!("new"), "stored when the step acts");
+    }
 }
 
 #[tokio::test]
 async fn what_a_branch_reads_while_an_effect_gets_ready_is_stored_first() {
-    a_late_read_is_stored("sqlite::memory:").await;
-    if let Ok(url) = std::env::var("BLOK_TEST_POSTGRES_URL") {
-        a_late_read_is_stored(&url).await;
+    for never in [false, true] {
+        a_late_read_is_stored("sqlite::memory:", never).await;
+        if let Ok(url) = std::env::var("BLOK_TEST_POSTGRES_URL") {
+            a_late_read_is_stored(&url, never).await;
+        }
     }
 }
 

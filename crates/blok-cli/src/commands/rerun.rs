@@ -58,6 +58,11 @@ pub async fn cmd_rerun(
         let again = repeats(&plan.repeats);
         return Ok(format!("Run {run} would run again.\n{again}{missing}"));
     }
+    if !as_json {
+        // Said before there is a new run, which a worker may take at once.
+        let plan = engine.plan_rerun(run, &ask).await?;
+        eprint!("{}", repeats(&plan.repeats));
+    }
     let new = engine.rerun(run, &ask, false).await?;
     let id = &new.record.run_id;
     if as_json {
@@ -69,8 +74,7 @@ pub async fn cmd_rerun(
         return Ok(format!("Run {id} already runs {run} again: same --key.\n"));
     }
     Ok(format!(
-        "Run {id} runs {run} again once a worker (`serve --workers`) takes it.\n{}",
-        repeats(&new.repeats)
+        "Run {id} runs {run} again once a worker (`serve --workers`) takes it.\n"
     ))
 }
 

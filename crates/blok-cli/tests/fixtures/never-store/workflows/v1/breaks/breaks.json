@@ -1,0 +1,44 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "breaks",
+  "description": "The breaks route of the neverStore tests.",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/breaks",
+      "auth": {
+        "mode": "public"
+      },
+      "errors": {
+        "refused": 422,
+        "away": 503
+      },
+      "idempotency": {}
+    }
+  },
+  "neverStore": true,
+  "steps": [
+    {
+      "name": "a",
+      "node": "content/refuse@1",
+      "inputs": {
+        "text": "${request.body.text}",
+        "how": "refused"
+      },
+      "catch": {
+        "as": "no"
+      }
+    },
+    {
+      "name": "b",
+      "node": "content/refuse@1",
+      "inputs": {
+        "text": "${request.body.text}",
+        "how": "${request.body.how}"
+      }
+    }
+  ],
+  "result": {
+    "ok": true
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "id": "content/order@1",
+  "description": "Reads the state of an order.",
+  "effects": [
+    "db.read"
+  ],
+  "errors": [],
+  "reuse": {
+    "checked": [
+      "db/query@1"
+    ],
+    "why": "A test fixture: what a run reads twice."
+  },
+  "input": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "state": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "state"
+    ],
+    "additionalProperties": false
+  }
+}

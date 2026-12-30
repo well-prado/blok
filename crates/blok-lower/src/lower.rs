@@ -296,6 +296,10 @@ impl Lower {
                 step["retries"] = json!(retries_arg(link)?);
                 continue;
             }
+            if link.method == "never_store" && link.args.is_empty() {
+                step["neverStore"] = json!(true);
+                continue;
+            }
             let Some(Expr::Closure(closure)) = link.args.first().filter(|_| link.args.len() == 1)
             else {
                 return error(
@@ -309,7 +313,7 @@ impl Lower {
                 _ => {
                     return error(
                         &link.method,
-                        "a step takes `.undo(..)`, `.on_error(..)` and `.retries(n)`",
+                        "a step takes `.undo(..)`, `.on_error(..)`, `.retries(n)` and `.never_store()`",
                     );
                 }
             };

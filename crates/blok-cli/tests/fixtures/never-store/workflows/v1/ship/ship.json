@@ -1,0 +1,64 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "ship",
+  "description": "The ship workflow of the neverStore tests.",
+  "trigger": {
+    "queue": {
+      "name": "ships",
+      "maxAttempts": 3,
+      "deadLetter": true
+    }
+  },
+  "steps": [
+    {
+      "name": "order",
+      "node": "content/order@1",
+      "inputs": {
+        "id": "${request.body.id}"
+      },
+      "neverStore": true
+    },
+    {
+      "name": "first",
+      "node": "content/send@1",
+      "inputs": {
+        "id": "first-${request.body.id}",
+        "text": "x"
+      }
+    },
+    {
+      "name": "mark",
+      "node": "content/mark@1",
+      "inputs": {
+        "id": "${request.body.id}"
+      }
+    },
+    {
+      "name": "shaky",
+      "node": "content/shaky@1",
+      "inputs": {
+        "id": "${request.body.id}"
+      }
+    },
+    {
+      "conditions": [
+        {
+          "if": "${order.state} == 'pending'",
+          "steps": [
+            {
+              "name": "last",
+              "node": "content/send@1",
+              "inputs": {
+                "id": "last-${request.body.id}",
+                "text": "x"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "result": {
+    "ok": true
+  }
+}

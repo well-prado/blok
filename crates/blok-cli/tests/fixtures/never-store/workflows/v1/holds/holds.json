@@ -1,0 +1,53 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "holds",
+  "description": "The holds workflow of the neverStore tests.",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/holds",
+      "auth": {
+        "mode": "public"
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "fetch",
+      "node": "content/fetch@1",
+      "inputs": {
+        "ref": "${request.body.ref}"
+      },
+      "neverStore": true
+    },
+    {
+      "name": "hold",
+      "node": "content/send@1",
+      "inputs": {
+        "id": "hold",
+        "text": "${fetch.text}"
+      },
+      "neverStore": true,
+      "undo": [
+        {
+          "name": "free",
+          "node": "content/send@1",
+          "inputs": {
+            "id": "free",
+            "text": "x"
+          }
+        }
+      ]
+    },
+    {
+      "name": "go",
+      "wait": {
+        "event": "go",
+        "timeout": "1d"
+      }
+    }
+  ],
+  "result": {
+    "ok": true
+  }
+}

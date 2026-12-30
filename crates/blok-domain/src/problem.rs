@@ -51,6 +51,7 @@ pub enum Code {
     AlreadyTaken,
     CallsInCircle,
     CallsTooDeep,
+    NeverStored,
 }
 
 impl Code {
@@ -87,6 +88,7 @@ impl Code {
             Self::AlreadyTaken => "already-taken",
             Self::CallsInCircle => "calls-in-circle",
             Self::CallsTooDeep => "calls-too-deep",
+            Self::NeverStored => "never-stored",
         }
     }
 
@@ -132,6 +134,7 @@ impl Code {
             Self::AlreadyTaken => "Give one of the two workflows another.",
             Self::CallsInCircle => "Take out one of the calls that close the circle.",
             Self::CallsTooDeep => "Call the innermost workflows directly.",
+            Self::NeverStored => "Put \"neverStore\" only on the steps that hold the content.",
         }
     }
 }

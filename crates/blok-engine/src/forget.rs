@@ -82,31 +82,48 @@ fn hidden(redactor: &Redactor, stored: RunValues) -> RunValues {
     };
     RunValues {
         output: stored.output.and_then(one),
-        steps: all(stored.steps),
+        steps: stored
+            .steps
+            .into_iter()
+            .filter_map(|(key, value)| {
+                // The digests of what was read, and their key: the run compares nothing any more.
+                let erased = crate::reads::ends_with_run(&key) && value != REDACTED;
+                let hidden = erased.then(|| Value::String(REDACTED.to_owned()));
+                Some((key, hidden.or_else(|| one(value))?))
+            })
+            .collect(),
         undos: all(stored.undos),
         signals: all(stored.signals),
         children: all(stored.children),
     }
 }
 
-/// Whether a replay of the run would read a placeholder from what it stored.
-pub(crate) async fn lost(journal: &dyn RunJournal, run_id: &str) -> Result<bool, BlokError> {
+/// What a run that ended no longer has, for a replay of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gone {
+    Nothing,
+    /// The values the redactor hides.
+    Secrets,
+    /// Only the digests of what it read with `neverStore` (`reads.rs`).
+    Reads,
+}
+
+/// What a replay of the run would read a placeholder for.
+pub(crate) async fn gone(journal: &dyn RunJournal, run_id: &str) -> Result<Gone, BlokError> {
     let stored = journal.stored_values(run_id).await?;
-    let lists = [
-        stored.steps,
-        stored.undos,
-        stored.signals,
-        stored.children,
-        stored
-            .output
-            .map(|out| (String::new(), out))
-            .into_iter()
-            .collect(),
-    ];
-    Ok(lists
-        .iter()
-        .flatten()
-        .any(|(_, value)| holds_placeholder(value)))
+    let output = stored.output.map(|out| (String::new(), out));
+    let lists = [stored.steps, stored.undos, stored.signals, stored.children];
+    let mut found = Gone::Nothing;
+    for (key, value) in lists.iter().flatten().chain(&output) {
+        if !holds_placeholder(value) {
+            continue;
+        }
+        if !crate::reads::ends_with_run(key) {
+            return Ok(Gone::Secrets);
+        }
+        found = Gone::Reads;
+    }
+    Ok(found)
 }
 
 /// Whether [`REDACTED`] stands anywhere in `value`.
@@ -125,18 +142,22 @@ pub(crate) enum Replay {
     Whole,
     /// It completed with this output, and steps of it lost what they hid.
     Answered(Value),
-    /// It did not complete, and steps of it lost what they hid.
-    Lost,
+    /// It did not complete, and steps of it lost this.
+    Lost(Gone),
 }
 
 pub(crate) async fn replay_of(
     journal: &dyn RunJournal,
     fence: &Fence,
 ) -> Result<Replay, BlokError> {
-    if fence.generation <= 1 || !lost(journal, &fence.run_id).await? {
+    if fence.generation <= 1 {
+        return Ok(Replay::Whole);
+    }
+    let gone = gone(journal, &fence.run_id).await?;
+    if gone == Gone::Nothing {
         return Ok(Replay::Whole);
     }
     let run = journal.get_run(&fence.run_id).await?;
     let output = run.and_then(|run| run.output);
-    Ok(output.map_or(Replay::Lost, Replay::Answered))
+    Ok(output.map_or(Replay::Lost(gone), Replay::Answered))
 }

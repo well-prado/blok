@@ -182,6 +182,11 @@
         "title": "Pausing a workflow, and turning a step off"
       },
       {
+        "href": "/docs/guides-storing-nothing",
+        "slug": "guides-storing-nothing",
+        "title": "Content BLOK must not store, and reads that never stop"
+      },
+      {
         "href": "/docs/guides-running-again",
         "slug": "guides-running-again",
         "title": "Running a run again"

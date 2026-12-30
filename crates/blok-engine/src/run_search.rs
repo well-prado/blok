@@ -41,6 +41,10 @@ pub struct RunFacts {
     /// A cron or a channel started it and it changed nothing, so its history is kept once a minute.
     #[serde(skip)]
     pub idle: bool,
+    /// Its workflow is `continuous` (ADR 0083): the passes that change nothing, and the ones that
+    /// fail alike, are kept once a minute whatever the history's budget says.
+    #[serde(skip)]
+    pub continuous: bool,
 }
 
 /// The tags a run of `workflow` starts with. One whose template reads nothing, a list or an object is left

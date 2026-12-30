@@ -1,0 +1,43 @@
+{
+  "id": "content/shaky@1",
+  "description": "Fails for a passing reason the first time it is asked about each id.",
+  "effects": [
+    "mail"
+  ],
+  "errors": [
+    "away"
+  ],
+  "reuse": {
+    "checked": [
+      "db/query@1"
+    ],
+    "why": "A test fixture: what a run reads twice."
+  },
+  "retryable": [
+    "away"
+  ],
+  "input": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "ok": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "ok"
+    ],
+    "additionalProperties": false
+  }
+}

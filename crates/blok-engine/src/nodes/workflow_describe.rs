@@ -20,7 +20,12 @@ pub const ID: &str = "workflow/describe@1";
 /// What the loaded workflows say of themselves, by id. An edit of the project (`blokctl dev`)
 /// fills it again.
 #[derive(Default)]
-pub(crate) struct Cards(RwLock<BTreeMap<String, Value>>);
+pub(crate) struct Cards(RwLock<BTreeMap<String, Card>>);
+
+struct Card {
+    says: Value,
+    never_store: bool,
+}
 
 impl Cards {
     pub(crate) fn fill(
@@ -30,7 +35,13 @@ impl Cards {
     ) {
         let cards = workflows
             .iter()
-            .map(|(id, wf)| (id.clone(), card(id, wf, shapes.get(id))))
+            .map(|(id, wf)| {
+                let card = Card {
+                    says: card(id, wf, shapes.get(id)),
+                    never_store: wf.never_store,
+                };
+                (id.clone(), card)
+            })
             .collect();
         *self
             .0
@@ -43,7 +54,16 @@ impl Cards {
             .0
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cards.get(id).cloned()
+        cards.get(id).map(|card| card.says.clone())
+    }
+
+    /// Whether the workflow has `neverStore` (ADR 0083).
+    pub(crate) fn never_stores(&self, id: &str) -> bool {
+        let cards = self
+            .0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        cards.get(id).is_some_and(|card| card.never_store)
     }
 }
 

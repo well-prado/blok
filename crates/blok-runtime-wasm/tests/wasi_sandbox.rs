@@ -231,6 +231,7 @@ async fn wasi_component_executes_logs_caches_and_runs_inside_engine() {
             retries: None,
             deadline: None,
             off: false,
+            never_store: false,
             on_error: None,
             catch: None,
             undo: None,
@@ -240,6 +241,8 @@ async fn wasi_component_executes_logs_caches_and_runs_inside_engine() {
         response: None,
         tags: std::collections::BTreeMap::new(),
         timeout: None,
+        never_store: false,
+        continuous: false,
     };
 
     let (engine, _) = EngineBuilder::new()

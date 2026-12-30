@@ -342,7 +342,7 @@ impl StreamWorker {
             self.note_stuck(h, record, attempts, &error).await;
         }
         let detail =
-            json!({ "code": error.code, "message": error.message, "offset": record.offset });
+            json!({ "code": error.code, "message": error.told(), "offset": record.offset });
         if !record_failure(self.db.as_ref(), h, attempts, &detail, now).await? {
             return Ok(Delivery::Lost);
         }
@@ -368,7 +368,7 @@ impl StreamWorker {
             "key": record.key,
             "value": record.value,
             "attempts": attempts,
-            "error": { "code": error.code, "message": error.message },
+            "error": { "code": error.code, "message": error.told() },
         });
         let dead = Append {
             stream: &self.trigger.dead_stream(),

@@ -220,6 +220,17 @@ pub struct CallOptions {
     /// Set by the engine when the workflow has a `timeout` (BLOK-421): the next step past it fails
     /// with `run_timeout`. Undo steps do not carry it.
     pub ends: Option<Box<crate::engine::RunEnds>>,
+    /// Set by the engine on what a step or a workflow with `neverStore` calls (ADR 0083): no value
+    /// of it is stored nor logged.
+    pub never_store: bool,
+    /// Set by the engine when the run's own workflow has `neverStore`: nothing can resume it.
+    pub only_try: bool,
+    /// Set by the engine on a step of a resumed run whose inputs read an output that was not
+    /// stored, with what stands for it: one that did not run before cannot run now.
+    pub lost_input: Option<serde_json::Value>,
+    /// Set by the engine on the entries of a step's `onError`: what tells their places from the ones
+    /// of the workflow (`engine/decisions.rs`).
+    pub inside: Option<Arc<str>>,
     /// Set by `Engine::try_out`: the run is somebody trying the workflow out (BLOK-444).
     pub trial: Option<Arc<crate::engine::Trial>>,
 }

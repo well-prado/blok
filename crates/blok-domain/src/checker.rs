@@ -197,6 +197,7 @@ pub fn find_problems(
     crate::http_refused::check_targets(workflows, &mut problems);
     crate::http_live::check_reads(workflows, &node, &mut problems);
     crate::http_stream::check_waits(workflows, &mut problems);
+    crate::never_store::check(workflows, &node, &mut problems);
     check_called_requests(workflows, &shapes, &mut problems);
     (problems, shapes)
 }
@@ -238,6 +239,7 @@ pub fn recheck_workflows(
     crate::http_refused::check_targets(workflows, &mut problems);
     crate::http_live::check_reads(workflows, node, &mut problems);
     crate::http_stream::check_waits(workflows, &mut problems);
+    crate::never_store::check(workflows, node, &mut problems);
     check_called_requests(workflows, &shapes, &mut problems);
     Recheck {
         problems,

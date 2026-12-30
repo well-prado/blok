@@ -1,0 +1,37 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "halved",
+  "description": "The halved route of the neverStore tests.",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/halved",
+      "auth": {
+        "mode": "public"
+      }
+    }
+  },
+  "neverStore": true,
+  "steps": [
+    {
+      "name": "first",
+      "node": "content/send@1",
+      "inputs": {
+        "id": "first",
+        "text": "${request.body.text}"
+      }
+    },
+    {
+      "name": "slow",
+      "node": "content/send@1",
+      "inputs": {
+        "id": "slow",
+        "text": "${request.body.text}",
+        "ms": "${request.body.ms}"
+      }
+    }
+  ],
+  "result": {
+    "ok": true
+  }
+}

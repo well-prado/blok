@@ -22,6 +22,7 @@ use crate::ports::{
     BlockJournal, FailureEnd, Fence, NotedFailure, RunEvent, RunFailure, RunJournal, RunLease,
     RunRecord, RunStatus, RunValues, Signal, SignalTarget, UndoEntry, jitter_permille,
 };
+use crate::reads;
 use crate::redact::Redactor;
 
 type Pending = HashMap<String, Deferred>;
@@ -40,6 +41,8 @@ struct Deferred {
     last_seq: u64,
     /// A value this execution stored hides something (BLOK-310).
     secret: bool,
+    /// The key of the digests of what the run read (`reads.rs`), once it has any.
+    read_key: Option<String>,
     /// `(seq, step_key, output)`, oldest first.
     steps: Vec<(u64, String, Value)>,
     /// Step key to the seq of its oldest entry in `steps`, so a lookup is not a scan: an `each`
@@ -69,6 +72,8 @@ pub(crate) struct DeferredJournal {
     /// How long a write keeps retrying: past a whole lease, another worker may hold the run.
     patience: Duration,
     redactor: Arc<Redactor>,
+    /// The installation's part of the key of those digests; empty without one.
+    secret: String,
 }
 
 /// A run that defers while this lives; dropping it forgets what was never written.
@@ -130,7 +135,76 @@ impl DeferredJournal {
             pending: Arc::new(Mutex::new(HashMap::new())),
             patience,
             redactor,
+            secret: String::new(),
         }
+    }
+
+    pub(crate) fn with_secret(mut self, secret: String) -> Self {
+        self.secret = secret;
+        self
+    }
+
+    /// Whether the step `step_key`, whose output is not stored, read what it had read before in
+    /// this run; the first time, keeps a digest of it for the run's next durable write.
+    pub(crate) async fn reads_the_same(
+        &self,
+        fence: &Fence,
+        step_key: &str,
+        output: &Value,
+    ) -> Result<bool, BlokError> {
+        let run_key = self.run_read_key(fence).await?;
+        let now = Value::String(reads::digest(output, &run_key, &self.secret));
+        let key = reads::read_key(step_key);
+        if let Some(before) = self.done_step(fence, &key).await? {
+            return Ok(before == now);
+        }
+        self.defer_step(fence, &key, &now).await?;
+        Ok(true)
+    }
+
+    /// Whether the step `step_key` read something before in this run.
+    pub(crate) async fn has_read(&self, fence: &Fence, step_key: &str) -> Result<bool, BlokError> {
+        let before = self.done_step(fence, &reads::read_key(step_key)).await?;
+        Ok(before.is_some())
+    }
+
+    async fn run_read_key(&self, fence: &Fence) -> Result<String, BlokError> {
+        let known = |journal: &Self| {
+            let runs = lock(&journal.pending);
+            runs.get(&fence.run_id).and_then(|run| run.read_key.clone())
+        };
+        if let Some(key) = known(self) {
+            return Ok(key);
+        }
+        let stored = self.done_step(fence, reads::RUN_KEY).await?;
+        let (key, new) = match stored {
+            Some(Value::String(key)) => (key, false),
+            _ => (reads::new_key()?, true),
+        };
+        // Two steps side by side: the first one's key is the run's.
+        let (key, mine) = match lock(&self.pending).get_mut(&fence.run_id) {
+            Some(run) => {
+                let mine = run.read_key.is_none();
+                (run.read_key.get_or_insert(key).clone(), mine)
+            }
+            None => (key, true),
+        };
+        if new && mine {
+            self.defer_step(fence, reads::RUN_KEY, &Value::String(key.clone()))
+                .await?;
+        }
+        Ok(key)
+    }
+
+    /// Whether it kept one that the database alone tells what it is of: no secret joins its key.
+    pub(crate) fn has_open_reads(&self, run_id: &str) -> bool {
+        self.secret.is_empty() && self.has_reads(run_id)
+    }
+
+    /// Whether this execution kept a digest, which the end of the run erases.
+    pub(crate) fn has_reads(&self, run_id: &str) -> bool {
+        let runs = lock(&self.pending);
+        runs.get(run_id).is_some_and(|run| run.read_key.is_some())
     }
 
     /// Remembers that the run stores something the redactor hides, if `value` does: only such a

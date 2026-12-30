@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use blok_domain::BlokError;
 use blok_domain::error::CODE_WORKFLOW_SUSPENDED;
+use blok_domain::never_store::json_bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -59,9 +60,33 @@ pub struct StepValues {
     /// A value was over the limit, and so is not here.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub too_large: bool,
+    /// The sizes of values of `neverStore`, kept in their place (ADR 0083).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_stored: Option<ValueSizes>,
     /// Its node was not called: a try took the output from elsewhere (BLOK-444).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub given: Option<Given>,
+}
+
+/// How many bytes a call's values had as JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ValueSizes {
+    pub input: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<u64>,
+}
+
+impl StepValues {
+    pub(crate) fn of_size(input: &Value) -> Self {
+        let sizes = ValueSizes {
+            input: json_bytes(input),
+            output: None,
+        };
+        Self {
+            not_stored: Some(sizes),
+            ..Self::default()
+        }
+    }
 }
 
 /// How an engine keeps values.

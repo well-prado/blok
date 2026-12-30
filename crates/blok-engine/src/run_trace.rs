@@ -9,6 +9,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
+use blok_domain::never_store::json_bytes;
 use blok_domain::{BlokError, Span};
 use serde_json::Value;
 
@@ -105,14 +106,26 @@ fn gathering<T>(with: impl FnOnce(&mut Gathered) -> T) -> Option<T> {
         .flatten()
 }
 
-/// Keeps a step's input, taken before the step runs; `None` when this run keeps no values.
-pub(crate) fn keep_input(input: &Value) -> Option<Box<StepValues>> {
+/// Keeps a step's input, taken before the step runs; `None` when this run keeps no values. Of a
+/// step with `neverStore` (`never`) only the size is kept, whatever the app keeps of others.
+pub(crate) fn keep_input(input: &Value, never: bool) -> Option<Box<StepValues>> {
+    if never {
+        return only_size(input);
+    }
     gathering(|values| Box::new(values.input(input)))
 }
 
 /// Keeps the request of a run.
-pub(crate) fn keep_request(input: &Value) -> Option<Box<StepValues>> {
+pub(crate) fn keep_request(input: &Value, never: bool) -> Option<Box<StepValues>> {
+    if never {
+        return only_size(input);
+    }
     gathering(|values| Box::new(values.request(input)))
+}
+
+fn only_size(input: &Value) -> Option<Box<StepValues>> {
+    learn_secrets(input);
+    inside_traced_run().then(|| Box::new(StepValues::of_size(input)))
 }
 
 /// Learns the secrets of a value a run read, so no later value shows them.
@@ -128,7 +141,11 @@ pub(crate) fn without_secrets(text: &str) -> String {
 /// Puts how a call ended beside its input, on the span just recorded for it.
 pub(crate) fn keep_ended(kept: Option<Box<StepValues>>, ended: Result<&Value, &BlokError>) {
     let Some(mut kept) = kept else { return };
-    let _ = gathering(|values| values.ended(&mut kept, ended));
+    if let Some(sizes) = &mut kept.not_stored {
+        sizes.output = ended.ok().map(json_bytes);
+    } else {
+        let _ = gathering(|values| values.ended(&mut kept, ended));
+    }
     let _ = RUN_COLLECTOR.try_with(|c| {
         if let Ok(mut guard) = c.lock()
             && let Some(last) = guard.spans.last_mut()
@@ -184,9 +201,12 @@ pub(crate) async fn persist_run(
             run_id: run.run_id.clone(),
             span,
             recorded_at_ms,
-            values: values.as_ref().zip(kept).map(|(all, mut kept)| {
-                all.scrub(&mut kept);
-                kept
+            values: kept.and_then(|mut kept| {
+                if kept.not_stored.is_some() {
+                    return Some(kept);
+                }
+                values.as_ref()?.scrub(&mut kept);
+                Some(kept)
             }),
         })
         .collect();

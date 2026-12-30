@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
+use blok_domain::never_store::is_never_stored;
 use blok_domain::{BlokError, CODE_LEASE_LOST, CODE_WORKFLOW_SUSPENDED, ErrorCategory, Principal};
 use blok_engine::{CODE_RUN_KEY_BUSY, CallOptions, Engine, RunRecord, RunStatus};
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,8 @@ use crate::handler::{
 pub const IDEMPOTENCY_HEADER: &str = "idempotency-key";
 /// Set on an answer that comes from the store instead of a new run.
 pub const REPLAYED_HEADER: &str = "idempotent-replayed";
+/// The first request's answer, of a workflow with `neverStore`, is known only to its caller.
+pub const CODE_ANSWER_NOT_STORED: &str = "answer_not_stored";
 /// How long a claim whose run has not started is left to its request before a retry takes it over.
 pub const CLAIM_GRACE_MS: u64 = 60_000;
 /// How long the 202 of an open run holds its key. `ttl` counts from the run's end: with it, a retry
@@ -260,6 +263,8 @@ impl<'a> Once<'a> {
             },
             Ok(Some(run)) => {
                 let ans = answer_of_run(self.binding, &run, self.request, self.options);
+                let lost = run.output.as_ref().is_some_and(is_never_stored);
+                let ans = self.to_keep(&ans, lost, &held.run_id);
                 let failed = (run.status != RunStatus::Completed)
                     .then(|| error_of_text(run.error.as_deref()).code);
                 let settled = self
@@ -298,7 +303,8 @@ impl<'a> Once<'a> {
         match outcome {
             Ok(out) => {
                 let ans = respond(self.binding.success, out, self.request, self.options);
-                let settled = self.settle(record, text, &ans).await;
+                let kept_answer = self.to_keep(&ans, false, &record.run_id);
+                let settled = self.settle(record, text, &kept_answer).await;
                 if settled && kept.load(Ordering::Acquire) {
                     self.engine.forget_answer(&record.run_id).await;
                 }
@@ -322,7 +328,9 @@ impl<'a> Once<'a> {
                     )
                     .await;
                 } else {
-                    self.after_error(record, text, &err.code, &ans).await;
+                    let kept_answer = self.to_keep(&ans, err.is_private(), &record.run_id);
+                    self.after_error(record, text, &err.code, &kept_answer)
+                        .await;
                     if kept.load(Ordering::Acquire) {
                         // Only the error answers again, never the steps.
                         self.engine.forget_answer(&record.run_id).await;
@@ -331,6 +339,24 @@ impl<'a> Once<'a> {
                 ans
             }
         }
+    }
+
+    /// The answer the key keeps: that there was one and its status, when what it says is stored
+    /// nowhere (`neverStore`, ADR 0083).
+    fn to_keep(&self, ans: &HttpAnswer, private: bool, run_id: &str) -> HttpAnswer {
+        let plan = self.engine.plan(&self.binding.workflow_id);
+        if !private && !plan.is_some_and(|plan| plan.answer_not_stored()) {
+            return ans.clone();
+        }
+        HttpAnswer::json(
+            409,
+            json!({
+                "error": CODE_ANSWER_NOT_STORED,
+                "message": "The request with this Idempotency-Key ended, and its answer was not stored. It does not run again.",
+                "status": ans.status,
+                "runId": run_id,
+            }),
+        )
     }
 
     /// A failed run's answer is final; a run retried later keeps the key; nothing run frees it.

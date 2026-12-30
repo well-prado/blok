@@ -1,0 +1,78 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "steps",
+  "description": "The steps route of the neverStore tests.",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/steps",
+      "auth": {
+        "mode": "public"
+      },
+      "errors": {
+        "refused": 422,
+        "away": 503
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "fetch",
+      "node": "content/fetch@1",
+      "inputs": {
+        "ref": "${request.body.ref}"
+      },
+      "neverStore": true
+    },
+    {
+      "name": "send",
+      "node": "content/send@1",
+      "inputs": {
+        "id": "steps",
+        "text": "${fetch.text}"
+      },
+      "neverStore": true
+    },
+    {
+      "name": "inner",
+      "node": "workflows/inner@1",
+      "inputs": {
+        "text": "${fetch.text}"
+      }
+    },
+    {
+      "name": "slow",
+      "node": "content/send@1",
+      "inputs": {
+        "id": "slow",
+        "text": "${request.body.ref}",
+        "ms": "${request.body.ms}"
+      }
+    },
+    {
+      "name": "last",
+      "node": "content/send@1",
+      "inputs": {
+        "id": "last",
+        "text": "${fetch.text}"
+      },
+      "neverStore": true
+    },
+    {
+      "name": "no",
+      "node": "content/refuse@1",
+      "inputs": {
+        "text": "${fetch.text}",
+        "how": "refused"
+      },
+      "neverStore": true,
+      "catch": {
+        "as": "refused"
+      }
+    }
+  ],
+  "result": {
+    "ref": "${request.body.ref}",
+    "text": "${last.text}"
+  }
+}

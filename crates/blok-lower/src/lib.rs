@@ -130,6 +130,33 @@ struct Options {
     http: Map<String, Value>,
     /// What its runs are about: `tags(order = "${request.body.orderId}")`.
     tags: Map<String, Value>,
+    /// `never_store` and `continuous`, written alone.
+    flags: Map<String, Value>,
+}
+
+/// The flag of a workflow that is written alone.
+fn flag(key: &str) -> Option<&'static str> {
+    match key {
+        "never_store" => Some("neverStore"),
+        "continuous" => Some("continuous"),
+        _ => None,
+    }
+}
+
+/// `errors(not_found = 404)`: a status per error code.
+fn statuses(meta: &syn::meta::ParseNestedMeta<'_>) -> syn::Result<Map<String, Value>> {
+    let mut errors = Map::new();
+    meta.parse_nested_meta(|code| {
+        let status: LitInt = code.value()?.parse()?;
+        let code = code
+            .path
+            .get_ident()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        errors.insert(code, json!(status.base10_parse::<u16>()?));
+        Ok(())
+    })?;
+    Ok(errors)
 }
 
 fn options(attr: TokenStream) -> syn::Result<Options> {
@@ -141,17 +168,7 @@ fn options(attr: TokenStream) -> syn::Result<Options> {
             .map(ToString::to_string)
             .unwrap_or_default();
         if key == "errors" {
-            let mut errors = Map::new();
-            meta.parse_nested_meta(|code| {
-                let status: LitInt = code.value()?.parse()?;
-                let code = code
-                    .path
-                    .get_ident()
-                    .map(ToString::to_string)
-                    .unwrap_or_default();
-                errors.insert(code, json!(status.base10_parse::<u16>()?));
-                Ok(())
-            })?;
+            let errors = statuses(&meta)?;
             o.http.insert("errors".into(), Value::Object(errors));
             return Ok(());
         }
@@ -169,6 +186,10 @@ fn options(attr: TokenStream) -> syn::Result<Options> {
         }
         if key == "mcp" {
             o.trigger.insert("mcp".into(), Value::Object(mcp(&meta)?));
+            return Ok(());
+        }
+        if let Some(flag) = flag(&key) {
+            o.flags.insert(flag.into(), json!(true));
             return Ok(());
         }
         if key == "timeout" {
@@ -192,7 +213,7 @@ fn options(attr: TokenStream) -> syn::Result<Options> {
             }
             "cron" => drop(o.trigger.insert("cron".into(), json!({ "schedule": value }))),
             "queue" => drop(o.trigger.insert("queue".into(), json!({ "name": value }))),
-            _ => return Err(meta.error("a workflow takes id, name, timeout, http, auth (required, optional or public), status, errors, idempotency(..), rate_limit(..), tags(..), cron, queue or mcp(..)")),
+            _ => return Err(meta.error("a workflow takes id, name, timeout, http, auth (required, optional or public), status, errors, idempotency(..), rate_limit(..), tags(..), never_store, continuous, cron, queue or mcp(..)")),
         }
         Ok(())
     });
@@ -320,6 +341,9 @@ pub fn workflow(attr: TokenStream, item: &ItemFn) -> syn::Result<Workflow> {
     }
     if let Some(timeout) = o.timeout {
         ir["timeout"] = timeout;
+    }
+    for (flag, on) in o.flags {
+        ir[flag] = on;
     }
     if let Some(result) = lowered.result {
         ir["result"] = result;

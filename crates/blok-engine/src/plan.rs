@@ -6,9 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use blok_domain::never_store;
 use blok_domain::{
-    BlokError, Branch, DB_READ, DB_TOUCH, Entry, ErrorCategory, JsonSchema, NodeContract, Step,
-    Workflow,
+    BlokError, Branch, DB_READ, DB_TOUCH, Entry, ErrorCategory, JsonSchema, NodeContract, Problem,
+    Step, Workflow, reads_only,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -44,6 +45,15 @@ pub struct RunPlan {
     /// What a run of this plan needs to be safe; a stored plan needs the journal.
     #[serde(skip)]
     keeps: Keeps,
+    /// Whether a step or a workflow of it has `neverStore` (ADR 0083).
+    #[serde(skip)]
+    holds_back: bool,
+    /// The workflows of it whose answer is stored nowhere.
+    #[serde(skip)]
+    answers_not_stored: BTreeSet<String>,
+    /// Whether a run of it may change something, as far as its nodes say.
+    #[serde(skip)]
+    changes: bool,
 }
 
 /// What a run must record to be neither lost nor repeated.
@@ -138,6 +148,39 @@ impl RunPlan {
         self.keeps == Keeps::OneCommit
     }
 
+    /// Whether a run may meet an output that was not stored.
+    pub(crate) const fn holds_back(&self) -> bool {
+        self.holds_back
+    }
+
+    /// Whether what a run answers is not stored: only its caller ever has it (ADR 0083).
+    #[must_use]
+    pub fn answer_not_stored(&self) -> bool {
+        self.holds_answer_of(&self.root)
+    }
+
+    /// The same of the workflow `id`, called by a step of it.
+    pub(crate) fn holds_answer_of(&self, id: &str) -> bool {
+        self.answers_not_stored.contains(id)
+    }
+
+    /// Whether a run may change something; one that only asks and reads does not.
+    pub(crate) const fn changes(&self) -> bool {
+        self.changes
+    }
+
+    /// Reads what `neverStore` means for its runs.
+    fn note_held_back(&mut self) {
+        let all = self.workflows.iter();
+        let all: BTreeMap<&str, &Workflow> = all
+            .map(|(id, loaded)| (id.as_str(), &loaded.workflow))
+            .collect();
+        self.holds_back = all.values().any(|wf| never_store::holds_back(wf));
+        if self.holds_back {
+            self.answers_not_stored = never_store::answers_not_stored(&all);
+        }
+    }
+
     /// Whether a block in a `parallel` takes its branch's position in its step keys.
     #[must_use]
     pub const fn branch_keys(&self) -> bool {
@@ -169,6 +212,8 @@ impl RunPlan {
         })?;
         hash.clone_into(&mut plan.hash);
         json.clone_into(&mut plan.json);
+        plan.changes = true;
+        plan.note_held_back();
         Ok(plan)
     }
 
@@ -189,20 +234,27 @@ impl RunPlan {
             todo.extend(nodes.into_iter().map(ToOwned::to_owned));
             workflows.insert(id, wf.clone());
         }
+        // A `GET` of `http/request@1` only asks. Elsewhere it is journaled as it always was, since a
+        // run may count on its answer; a pass of a `continuous` workflow starts over instead.
+        let passes = loaded.get(root).is_some_and(|wf| wf.workflow.continuous);
+        let effects = &|step: &Step| match effects(&step.node) {
+            Some(Does::Acts) if passes && reads_only(step) => Some(Does::Asks),
+            does => does,
+        };
         let changes = workflows
             .values()
             .any(|wf| needs_journal(&wf.workflow.steps, &workflows, effects));
         // A workflow it calls that only reads or computes counts as a node that reads (BLOK-383);
         // one that writes is not looked into, and its caller is journaled.
-        let does = |id: &str| match workflows.get(id) {
-            Some(_) => {
-                only_reads(id, &workflows, effects, MAX_WORKFLOW_DEPTH).then_some(Does::Reads)
-            }
-            None => effects(id),
+        let does = |step: &Step| match workflows.get(&step.node) {
+            Some(_) => only_reads(&step.node, &workflows, effects, MAX_WORKFLOW_DEPTH)
+                .then_some(Does::Reads),
+            None => effects(step),
         };
+        let mut wrote = false;
         let once = workflows
             .get(root)
-            .is_some_and(|wf| commits_once(&wf.workflow.steps, &does, &mut false));
+            .is_some_and(|wf| commits_once(&wf.workflow.steps, &does, &mut wrote));
         let keeps = match (changes, once) {
             (false, _) => Keeps::Nothing,
             (true, true) => Keeps::OneCommit,
@@ -217,7 +269,11 @@ impl RunPlan {
             hash: String::new(),
             json: String::new(),
             keeps,
+            holds_back: false,
+            answers_not_stored: BTreeSet::new(),
+            changes: changes && (wrote || !once),
         };
+        plan.note_held_back();
         // Serializing plain data (strings, numbers, maps) cannot fail.
         plan.json = serde_json::to_string(&plan).unwrap_or_default();
         plan.hash = Sha256::digest(plan.json.as_bytes()).iter().fold(
@@ -259,6 +315,9 @@ fn blocks_side_by_side(entries: &[Entry]) -> bool {
 /// What a node does; `None` for an id that is not a node.
 pub(crate) type Effects<'e> = dyn Fn(&str) -> Option<Does> + 'e;
 
+/// What a step does; `None` when its node is not known.
+type StepDoes<'e> = dyn Fn(&Step) -> Option<Does> + 'e;
+
 /// One plan per loaded workflow, keyed by its id.
 pub(crate) fn seal_plans(
     loaded: &BTreeMap<String, LoadedWorkflow>,
@@ -295,6 +354,159 @@ pub fn journaled(
     kept.map(|(id, _)| id).collect()
 }
 
+/// What keeps a workflow with `continuous` (ADR 0083) from being one: its runs would be journaled,
+/// or something stored starts or answers them.
+#[must_use]
+pub fn continuous_problems(
+    workflows: &[(String, Workflow)],
+    contracts: &BTreeMap<String, NodeContract>,
+    native: &BTreeSet<String>,
+) -> Vec<Problem> {
+    if !workflows.iter().any(|(_, wf)| wf.continuous) {
+        return Vec::new();
+    }
+    let journaled = journaled(workflows, contracts, native);
+    let mut found = Vec::new();
+    for (id, wf) in workflows.iter().filter(|(_, wf)| wf.continuous) {
+        let mut tell = |field: &str, step: Option<String>, why: String| {
+            let line = format!("{id}: the workflow is \"continuous\", and {why}");
+            let hint = "Take \"continuous\" out, or make each pass one commit.";
+            let mut problem = Problem::new("not-continuous", hint, line);
+            problem.workflow = Some(id.clone());
+            problem.field = Some(field.to_owned());
+            problem.step = step;
+            found.push(problem);
+        };
+        if let Some((field, what)) = stored_start(wf) {
+            tell(
+                field,
+                None,
+                format!("{what}, one for each pass. Take one of the two out."),
+            );
+        }
+        if journaled.contains(id) {
+            let (step, why) = why_journaled(&wf.steps, &|id| {
+                let contract = contracts.get(id)?;
+                Some((contract, Does::of(contract, native.contains(id))))
+            });
+            tell(
+                "steps",
+                step,
+                format!("{why}, so BLOK would journal every pass."),
+            );
+        }
+    }
+    found
+}
+
+/// What in the trigger stores something for each run.
+fn stored_start(wf: &Workflow) -> Option<(&'static str, &'static str)> {
+    let trigger = wf.trigger.as_ref()?;
+    let http = trigger.http.as_ref();
+    [
+        (
+            "trigger.queue",
+            trigger.queue.is_some(),
+            "a queue keeps its jobs",
+        ),
+        (
+            "trigger.stream",
+            trigger.stream.is_some(),
+            "a stream keeps its records",
+        ),
+        (
+            "trigger.runs",
+            trigger.runs.is_some(),
+            "a \"runs\" trigger stores the run it starts",
+        ),
+        (
+            "trigger.release",
+            trigger.release.is_some(),
+            "a \"release\" trigger stores the run it starts",
+        ),
+        (
+            "trigger.http.idempotency",
+            http.is_some_and(|http| http.idempotency.is_some()),
+            "\"idempotency\" keeps each request's answer",
+        ),
+        (
+            "trigger.mcp.idempotent",
+            trigger.mcp.as_ref().is_some_and(|mcp| mcp.idempotent),
+            "\"idempotent\" keeps each call's answer",
+        ),
+    ]
+    .into_iter()
+    .find_map(|(field, is, what)| is.then_some((field, what)))
+}
+
+/// The first thing in `entries` that makes a run need the journal, and its step.
+fn why_journaled<'c>(
+    entries: &[Entry],
+    node: &dyn Fn(&str) -> Option<(&'c NodeContract, Does)>,
+) -> (Option<String>, String) {
+    let mut found = None;
+    each_entry(entries, &mut |entry| {
+        if found.is_some() {
+            return;
+        }
+        let why = match entry {
+            Entry::Wait(_) => Some((None, "it has a wait".to_owned())),
+            Entry::Step(step) => why_step(step, node).map(|why| (Some(step.name.clone()), why)),
+            _ => None,
+        };
+        found = why;
+    });
+    found.unwrap_or_else(|| {
+        let why = "it changes the database more than once, or does more after its change than compute (one step, or one \"transaction\" block as the last thing it does, is one commit)";
+        (None, why.to_owned())
+    })
+}
+
+fn why_step<'c>(
+    step: &Step,
+    node: &dyn Fn(&str) -> Option<(&'c NodeContract, Does)>,
+) -> Option<String> {
+    let name = &step.name;
+    if step.undo.as_ref().is_some_and(|undo| !undo.is_empty()) {
+        return Some(format!("step \"{name}\" has an \"undo\""));
+    }
+    if step.deadline.is_some() {
+        return Some(format!("step \"{name}\" has a \"deadline\""));
+    }
+    let (contract, does) = node(&step.node)?;
+    if reads_only(step) {
+        return None;
+    }
+    let effects = contract.effects.join(", ");
+    (does == Does::Acts).then(|| {
+        format!(
+            "step \"{name}\" runs {}, which declares the effect {effects} (one that only looks, and changes nothing, declares an effect that ends in .read: http.read, network.read, local.read)",
+            step.node
+        )
+    })
+}
+
+fn each_entry(entries: &[Entry], see: &mut dyn FnMut(&Entry)) {
+    for entry in entries {
+        see(entry);
+        match entry {
+            Entry::Step(step) => {
+                for list in [&step.on_error, &step.undo].into_iter().flatten() {
+                    each_entry(list, see);
+                }
+            }
+            Entry::Parallel { parallel } => each_entry(parallel, see),
+            Entry::Transaction(block) => each_entry(&block.steps, see),
+            Entry::Conditions { conditions } => {
+                for Branch::If { steps, .. } | Branch::Else { steps } in conditions {
+                    each_entry(steps, see);
+                }
+            }
+            Entry::Wait(_) | Entry::Fail(_) => {}
+        }
+    }
+}
+
 /// The ids of `workflows` the `roots` reach: themselves and every workflow their steps call,
 /// directly or through others (what their plans hold).
 pub(crate) fn reached(
@@ -320,13 +532,13 @@ pub(crate) fn reached(
 fn needs_journal(
     entries: &[Entry],
     workflows: &BTreeMap<String, LoadedWorkflow>,
-    effects: &Effects<'_>,
+    effects: &StepDoes<'_>,
 ) -> bool {
     entries.iter().any(|entry| match entry {
         Entry::Step(step) => {
             step.undo.as_ref().is_some_and(|undo| !undo.is_empty())
                 || (!workflows.contains_key(&step.node)
-                    && effects(&step.node).is_none_or(Does::changes_state))
+                    && effects(step).is_none_or(Does::changes_state))
                 || needs_journal(
                     step.on_error.as_deref().unwrap_or_default(),
                     workflows,
@@ -348,10 +560,10 @@ fn needs_journal(
 /// with only computing after it. `wrote` says whether the commit was behind already, and then
 /// whether it is behind the entries too. Anything this does not know well answers no: the run is
 /// journaled, as it always could be.
-fn commits_once(entries: &[Entry], effects: &Effects<'_>, wrote: &mut bool) -> bool {
+fn commits_once(entries: &[Entry], effects: &StepDoes<'_>, wrote: &mut bool) -> bool {
     entries.iter().all(|entry| match entry {
         Entry::Step(step) => {
-            let does = effects(&step.node).unwrap_or(Does::Acts);
+            let does = effects(step).unwrap_or(Does::Acts);
             if !plain(step, effects) {
                 return false;
             }
@@ -390,14 +602,13 @@ fn commits_once(entries: &[Entry], effects: &Effects<'_>, wrote: &mut bool) -> b
 fn only_reads(
     id: &str,
     workflows: &BTreeMap<String, LoadedWorkflow>,
-    effects: &Effects<'_>,
+    effects: &StepDoes<'_>,
     depth: u32,
 ) -> bool {
-    let does = |id: &str| match workflows.get(id) {
-        Some(_) => {
-            (depth > 0 && only_reads(id, workflows, effects, depth - 1)).then_some(Does::Reads)
-        }
-        None => effects(id),
+    let does = |step: &Step| match workflows.get(&step.node) {
+        Some(_) => (depth > 0 && only_reads(&step.node, workflows, effects, depth - 1))
+            .then_some(Does::Reads),
+        None => effects(step),
     };
     workflows
         .get(id)
@@ -405,17 +616,17 @@ fn only_reads(
 }
 
 /// Whether running the entries changes no state at all.
-fn commits_nothing(entries: &[Entry], effects: &Effects<'_>) -> bool {
+fn commits_nothing(entries: &[Entry], effects: &StepDoes<'_>) -> bool {
     let mut wrote = false;
     commits_once(entries, effects, &mut wrote) && !wrote
 }
 
 /// Whether every step of a `transaction` block commits or rolls back with it.
-fn only_database(entries: &[Entry], effects: &Effects<'_>) -> bool {
+fn only_database(entries: &[Entry], effects: &StepDoes<'_>) -> bool {
     entries.iter().all(|entry| match entry {
         Entry::Step(step) => {
             plain(step, effects)
-                && effects(&step.node).is_some_and(|does| !matches!(does, Does::Asks | Does::Acts))
+                && effects(step).is_some_and(|does| !matches!(does, Does::Asks | Does::Acts))
         }
         Entry::Conditions { conditions } => conditions.iter().all(|branch| {
             let (Branch::If { steps, .. } | Branch::Else { steps }) = branch;
@@ -430,7 +641,7 @@ fn only_database(entries: &[Entry], effects: &Effects<'_>) -> bool {
 
 /// A step with nothing the journal keeps for it: no undo, no deadline, no `onError` that changes
 /// state.
-fn plain(step: &Step, effects: &Effects<'_>) -> bool {
+fn plain(step: &Step, effects: &StepDoes<'_>) -> bool {
     step.undo.as_ref().is_none_or(Vec::is_empty)
         && step.deadline.is_none()
         && step.catch.is_none()

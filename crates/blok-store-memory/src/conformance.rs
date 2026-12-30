@@ -1154,6 +1154,7 @@ fn kept_values() -> StepValues {
         message: Some("No stock.".to_owned()),
         too_large: true,
         given: None,
+        not_stored: None,
     }
 }
 
@@ -1410,6 +1411,7 @@ where
                 retries: None,
                 deadline: None,
                 off: false,
+                never_store: false,
                 on_error: None,
                 catch: None,
                 undo: None,
@@ -1429,6 +1431,7 @@ where
                 retries: None,
                 deadline: None,
                 off: false,
+                never_store: false,
                 on_error: None,
                 catch: None,
                 undo: None,
@@ -1448,6 +1451,7 @@ where
                 retries: None,
                 deadline: None,
                 off: false,
+                never_store: false,
                 on_error: None,
                 catch: None,
                 undo: None,
@@ -1458,6 +1462,8 @@ where
         response: None,
         tags: std::collections::BTreeMap::new(),
         timeout: None,
+        never_store: false,
+        continuous: false,
     };
 
     // Process 1: runs s1, s2, then crashes on s3 -> drop Engine AND Store!
@@ -1583,6 +1589,7 @@ where
                 retries: None,
                 deadline: None,
                 off: false,
+                never_store: false,
                 on_error: None,
                 catch: None,
                 undo: Some(vec![Entry::Step(Step {
@@ -1599,6 +1606,7 @@ where
                     retries: None,
                     deadline: None,
                     off: false,
+                    never_store: false,
                     on_error: None,
                     catch: None,
                     undo: None,
@@ -1630,6 +1638,7 @@ where
                 retries: None,
                 deadline: None,
                 off: false,
+                never_store: false,
                 on_error: None,
                 catch: None,
                 undo: None,
@@ -1640,6 +1649,8 @@ where
         response: None,
         tags: std::collections::BTreeMap::new(),
         timeout: None,
+        never_store: false,
+        continuous: false,
     };
 
     // Process 1: runs `before`, hits `wait: { for: "30s" }` -> suspends (202), NO undo executed!
@@ -1776,6 +1787,7 @@ where
                 retries: None,
                 deadline: None,
                 off: false,
+                never_store: false,
                 on_error: None,
                 catch: None,
                 undo: Some(vec![Entry::Step(Step {
@@ -1792,6 +1804,7 @@ where
                     retries: None,
                     deadline: None,
                     off: false,
+                    never_store: false,
                     on_error: None,
                     catch: None,
                     undo: None,
@@ -1813,6 +1826,7 @@ where
                 retries: None,
                 deadline: None,
                 off: false,
+                never_store: false,
                 on_error: None,
                 catch: None,
                 undo: Some(vec![Entry::Step(Step {
@@ -1829,6 +1843,7 @@ where
                     retries: None,
                     deadline: None,
                     off: false,
+                    never_store: false,
                     on_error: None,
                     catch: None,
                     undo: None,
@@ -1861,6 +1876,7 @@ where
                 retries: None,
                 deadline: None,
                 off: false,
+                never_store: false,
                 on_error: None,
                 catch: None,
                 undo: None,
@@ -1871,6 +1887,8 @@ where
         response: None,
         tags: std::collections::BTreeMap::new(),
         timeout: None,
+        never_store: false,
+        continuous: false,
     };
 
     // Process 1: reserve + hold commit to journal, then workflow suspends at `wait` -> process dies
@@ -2062,6 +2080,7 @@ fn plain_step(name: &str, node: &str) -> Entry {
         retries: None,
         deadline: None,
         off: false,
+        never_store: false,
         on_error: None,
         catch: None,
         undo: None,
@@ -2103,6 +2122,8 @@ fn deferred_engine<S: RunJournal + 'static>(
         response: None,
         tags: std::collections::BTreeMap::new(),
         timeout: None,
+        never_store: false,
+        continuous: false,
     };
     let (engine, _) = EngineBuilder::new()
         .node(Arc::new(counting(

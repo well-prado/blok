@@ -7,6 +7,7 @@
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use blok_domain::never_store::is_never_stored;
 use blok_domain::{BlokError, ErrorCategory};
 
 use super::Engine;
@@ -51,6 +52,14 @@ pub struct Rerun {
     /// False when an earlier request with the same key made it.
     pub created: bool,
     pub repeats: Vec<String>,
+}
+
+/// The error of what would run on the request of a run whose workflow has `neverStore`.
+pub(super) fn input_not_kept(run_id: &str) -> BlokError {
+    let message = format!(
+        "Run \"{run_id}\" stored no request (\"neverStore\", ADR 0083), so it cannot go on or run again. Send the request again."
+    );
+    conflict(CODE_INPUT_NOT_KEPT, message)
 }
 
 impl Engine {
@@ -157,6 +166,9 @@ impl Engine {
         ask: &RerunAsk,
         workflow: &str,
     ) -> Result<(Value, Vec<String>), BlokError> {
+        if is_never_stored(&run.input) {
+            return Err(input_not_kept(&run.run_id));
+        }
         let mut input = run.input.clone();
         for part in ["headers", "cookies"] {
             let reads = format!("request.{part}");
