@@ -19,6 +19,9 @@ use blok_store_sql::{ScratchDatabase, SqlStore};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
+/// How a run ends that lost a value it needs.
+const LOST: &str = "[output_not_kept]";
+
 /// Orders outside the database, which the run changes.
 #[derive(Clone, Default)]
 struct Shop {
@@ -207,8 +210,8 @@ async fn tried_in(
     // Dropped where it waits, as a process that dies there.
     tokio::select! {
         ended = call => {
-            let stops = ended.unwrap_err().code;
-            assert!(["run_retrying", "workflow_suspended"].contains(&stops.as_str()), "{kind}: {stops}");
+            let code = ended.unwrap_err().code;
+            assert!(["run_retrying", "workflow_suspended"].contains(&code.as_str()), "{kind}: {code}");
         }
         () = shop.died.notified() => {}
     }
@@ -622,14 +625,13 @@ async fn the_text_of_an_error_is_gone_too(store: SqlStore) {
     let mut asks = last("z");
     asks["if"] = json!("${no} != null && ${no.message} != 'x'");
     let fail = json!({ "fail": "told", "if": "${no} != null", "message": "${no.message}" });
-    let lost = "[output_not_kept]";
     for (kind, last, want, end) in [
-        ("text", last("${no.message}"), "b", lost),
-        ("caught", caught, "b", lost),
-        ("inside", last("it was ${no.message}"), "b", lost),
-        ("if", asks, "b", lost),
-        ("whole", last("${no}"), "b", lost),
-        ("fail", fail, "b", lost),
+        ("text", last("${no.message}"), "b", LOST),
+        ("caught", caught, "b", LOST),
+        ("inside", last("it was ${no.message}"), "b", LOST),
+        ("if", asks, "b", LOST),
+        ("whole", last("${no}"), "b", LOST),
+        ("fail", fail, "b", LOST),
         ("code", last("${no.code}"), "binvalid_schema", "completed"),
     ] {
         for dies in [false, true] {
@@ -643,7 +645,7 @@ async fn the_text_of_an_error_is_gone_too(store: SqlStore) {
     }
     // The `onError` beside a `catch`, cut short before it was over.
     for (kind, reads, want, end) in [
-        ("told", "${error.message}", "b", lost),
+        ("told", "${error.message}", "b", LOST),
         ("told-code", "${error.code}", "binvalid_schema", "completed"),
     ] {
         for dies in [false, true] {
@@ -696,11 +698,10 @@ async fn a_wait_needs_what_it_reads(store: SqlStore) {
     let take = json!({ "name": "take", "node": "shop/take@1" });
     let (mail, sent) = (mails("mail", "b"), mails("sent", "z"));
     let own = |held: bool| json!({ "name": "own", "node": "shop/found@1", "neverStore": held });
-    let lost = "[output_not_kept]";
     // How each ends when the value is lost once it was reached: a time is known from then on.
     let waits = [
-        ("event", json!({ "event": "go-${own.state}" }), lost),
-        ("whole", json!({ "event": "go-${own}" }), lost),
+        ("event", json!({ "event": "go-${own.state}" }), LOST),
+        ("whole", json!({ "event": "go-${own}" }), LOST),
         ("for", json!({ "for": "${own.hours}" }), "completed"),
         ("until", json!({ "until": "${own.at}" }), "completed"),
         (
@@ -746,22 +747,22 @@ async fn a_wait_needs_what_it_reads(store: SqlStore) {
                 };
                 let kind = format!("wait-{what}-{mark}-{before}-{caught}");
                 let (mailed, end) = tried_in(&store, &shop, &kind, json!([call])).await;
-                let want = match (mark, before) {
+                let ends = match (mark, before) {
                     ("none", _) => "completed",
-                    (_, true) => lost,
+                    (_, true) => LOST,
                     (_, false) => reached,
                 };
                 let all = format!(
                     "{}{}",
                     if before { "b" } else { "" },
-                    if want == lost { "" } else { "z" }
+                    if ends == LOST { "" } else { "z" }
                 );
                 assert!(
-                    mailed == all && end.starts_with(want),
+                    mailed == all && end.starts_with(ends),
                     "{kind}, dies: {dies}: {mailed}, {end}"
                 );
                 assert!(
-                    want != lost || end.contains("Wait \"call:wait\" needs"),
+                    ends != LOST || end.contains("Wait \"call:wait\" needs"),
                     "{kind}: {end}"
                 );
             }
