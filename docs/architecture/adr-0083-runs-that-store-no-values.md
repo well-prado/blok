@@ -22,6 +22,8 @@ Both are written in the workflow. Without them nothing changes.
 
 ### `"neverStore": true`, on a workflow or on a step
 
+On a workflow it is the recommended way. On a step it is experimental: its rules may still change.
+
 The host keeps the state, times, sizes in bytes and error code, and none of the values.
 
 | Where | What is kept |
@@ -65,7 +67,7 @@ were done. When half done is not acceptable, put `neverStore` on the steps that 
   cut short before it decided could not decide any more. One that only reads may be read there: see the next section;
 - in a workflow that a step with `neverStore` calls, however many calls deep, the same as if each of its steps had it: none of them stores anything either;
 - a `wait` or an `undo` that reads any step with `neverStore`: both must act on what the run read the first time. So does one in a called workflow that reads, from its
-  `${request.body}`, a field its caller filled from such a step, however many calls deep;
+  `${request.body}`, a field its caller filled from such a step, however many calls deep, and one that reads the text or the details of an error a `catch` took from such a step (its code, and `!= null`, may be read);
 - a `catch` or an `idempotency.retryOn` that names `output_not_kept`;
 - a tag, or the result of an `idempotent` tool, that reads a step with `neverStore`; a tag that reads the text of its error.
 
@@ -114,8 +116,9 @@ a list of codes or without; by one with `items`, for one item; by the step that 
 `fail` in it does not give it another code. Beside other branches, it is the error their parent reports. A step whose inputs cannot even be built from what is gone (`${found.rows.0.id}`) fails with it too, and so does a `fail` whose
 message reads it. A job of a queue goes to the dead letters, as with any error that is not retried. A node of the app that declares a code of the same name keeps its own.
 
-**An `undo` that lacks the value.** `check` refuses an `undo` that reads a step with `neverStore`, or one of a workflow that such a step calls. It does not refuse one that reads the text of an error a `catch` took, which
-is gone on a later try: that `undo` fails, the others run, and the run is `stuck` with `not undone: "<step>"` in its error, which then does not say to run it again.
+**An `undo` that lacks the value.** `check` refuses an `undo` that reads a step with `neverStore`, or one of a workflow that such a step calls. Nor may it read the text of an error a `catch` took from
+one. A run whose plan is from before may have such an `undo`: it fails, the others run, and the run is `stuck` with `not undone: "<step>"` in its error, which then does not say to run it again.
+`${error.message}` in an `undo` is the one text that is not refused: after a crash it may say that it is not stored, so that an `undo` never fails for want of the reason it runs for. `${error.code}` stays.
 
 A run that failed cannot be resumed by hand: `run_not_resumable` says to run it again as a new one. The error `output_not_kept` says that the value changed, could not be read
 again (with the code and the node of that failure, not its text), or came from a step that does not run twice. It says that `blokctl rerun` repeats what was done outside; never the value. `blokctl rerun` prints the steps that act again before

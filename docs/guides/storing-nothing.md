@@ -8,6 +8,12 @@ never loses it nor does it twice. Two kinds of workflow want less:
 
 Without them, everything is stored as before.
 
+The recommended ways are `neverStore` on the **whole workflow** and `continuous`. `neverStore` on a **step** is experimental: its rules may still change. What a crash does to a run in each:
+
+- **`neverStore` on the workflow**: the run is not resumed and ends `failed` with `input_not_kept`; what its finished steps did stays done.
+- **`continuous`**: nothing is resumed, as nothing was kept; the next request or the next tick is a new pass.
+- **`neverStore` on a step** (experimental): the run goes on, and fails with `output_not_kept` when a step still needs a value that is gone or that changed.
+
 ## Store no value of a workflow
 
 This route takes a text, writes its size and gives the text back:
@@ -100,7 +106,9 @@ Put them in one `transaction` block when they are writes to the database.
 
 ## Store no value of some steps
 
-When a run must survive a crash, send it a reference and mark the steps that touch the content:
+**Experimental.** Prefer `neverStore` on the whole workflow when a run need not survive a crash.
+
+When it must, send it a reference and mark the steps that touch the content:
 
 ```json
 {
@@ -134,8 +142,10 @@ Cancelling the run, or its `timeout`, still undoes what it did. A read that fail
 **A new run does it all again**, what the failed one had already done outside included. `blokctl rerun <run id> --dry-run` lists those steps and creates nothing; without it, the list
 is printed before the run is created. Look at it first when a step sends or charges.
 
-When an `undo` itself needs a value that is gone (the text of an error that a `catch` took), the run ends `stuck`, and its error says `not undone:` with the name of each such step. Undo those by hand, then abandon the run
+When an `undo` itself needs a value that is gone, which `blokctl check` refuses but a run that began before may have, the run ends `stuck`, and its error says `not undone:` with the name of each such step. Undo those by hand, then abandon the run
 (`POST /__blok/api/runs/:id/abandon`, or Studio). Do not run it again: that would do them once more.
+
+In an `undo`, `${error.message}` may read `The text of this error is not stored ("neverStore").` after a crash, when the run failed at a marked step. It is there to tell of the failure; decide by `${error.code}`, which stays.
 
 The cost is that a run refuses to go on more often than it strictly has to. It goes on more often when:
 
@@ -150,7 +160,7 @@ the files of the database and its backups may keep them for a while: without one
 `blokctl check` refuses:
 
 - an `if`, `each`, `until`, or a call of another workflow, that reads what a marked step **with effects** returned: it does not run again, so nothing could be decided by it;
-- a `wait` or an `undo` that reads any marked step: they need what was read the first time. One in a workflow it calls, too, when it reads that value from its `${request.body}`;
+- a `wait` or an `undo` that reads any marked step: they need what was read the first time. One in a workflow it calls, too, when it reads that value from its `${request.body}`. Nor may they read the text or the details of an error a `catch` took from a marked step (`${no.message}`); `${no.code}` and `${no} != null` are fine;
 - any of these in a workflow that a marked step calls, however deep: its steps store nothing either;
 - a `catch`, or `idempotency.retryOn`, that names `output_not_kept`.
 
