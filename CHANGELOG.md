@@ -28,6 +28,13 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **The authoring rules ask for TypeScript in new nodes (BLOK-754)**: the `AGENTS.md` and `CLAUDE.md` that `blokctl init` writes, and the `blok-builder` skill, say so. Nodes in `.mjs` work as before.
 - **A run that wakes reads the steps it finished in one query (BLOK-744)**: it read them one by one, so each wake of an old run cost more than the one before. With 2,000
   finished steps on Postgres, 27 ms where it took 601 ms.
+- **A step that failed for good is not tried again by accident (BLOK-752)**: some runs got a second chance they did not ask for, and now end as failed.
+  - The `onError` of the step meets a passing error (its alert service is away): only the `onError` is tried again. Before, the failed step was too, and the run could end `completed`.
+  - One branch failed for good and another is tried again: only the other is. Before, both were.
+  - An `undo` failed for good and the process died: the run ends `stuck`, as it does without the crash. Before, the undo was tried once more.
+
+  For more tries, have the node list the error in `retryable` and set `"retries"` on the step. A run that ended `failed` or `stuck` goes on by hand (`POST /__blok/api/runs/<id>/resume`), and that tries the
+  step again; one that was undone (`compensated`) runs again as a new run (`blokctl rerun`). While a run is open, the text and details of such an error are stored with it, as those a `catch` takes are; a step with `neverStore` keeps only the code, the node and how long to wait.
 - **`blokctl serve` lets browsers keep an Expo web build for a year (BLOK-748)**: its files carry a whole digest (`entry-60f8a7d9fb5a2879efcecd7d8e67199b.js`) and were asked for
   again on each use, waking an app that sleeps.
 - **A short hash is believed only when it surely is one (BLOK-748)**: the files Vite's `.vite/manifest.json` lists under a hashed name, or, without a manifest, a file in
@@ -43,7 +50,7 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **A failure that led to something stands (BLOK-752)**: a step failed for good, its `onError` sent an alert, and the process died. The run that went on tried the step again, and when that went
   well it did the steps after it and ended `completed`, with the alert sent. With a `wait` in the `onError` this happened with no crash at all. The failure is now stored with whatever the run does
   because of it, in the same commit, and holds while the run is open: for a step that reads or acts, an item of an `each`, a `transaction` block, a called workflow and a `wait` that ran out. A try
-  that is not the last is not kept, and going on with a run that ended `failed` tries its failed steps again, as before. A failed step beside a branch that is retried is no longer tried again with it.
+  that is not the last is not kept, and going on with a run that ended `failed` tries its failed steps again, as before.
 - **A release tries the push of its image again when the registry refuses it (BLOK-746)**.
 
 ## [3.0.0-beta.48] — 2026-12-28

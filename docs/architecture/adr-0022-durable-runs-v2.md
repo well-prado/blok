@@ -396,9 +396,12 @@ sent an alert and the process died: the replay tried the step again, which went 
 - **No query more.** `finished_steps` answers every `~failed` row whatever its limit, so a step that did not fail is known without asking. Only the
   replay of an `each` whose item failed asks once more, for the run's events, to know which items had begun.
 - **Only while the run is open.** An end that is not `completed` deletes the rows in its own commit. Going on with a failed or stuck run (`/resume`, a dead letter put back) tries its failed steps again.
-- **`neverStore`.** The row holds what a `catch` stores: code, node and times, no text nor details. A workflow with `neverStore` is not resumed and stores none.
-- **What changes without a crash.** When one branch failed for good and another is retried, the first is not tried again with it: the run ends with its error. An undo that failed for good is not tried
-  again by a crash either: the run ends `stuck`, as without the crash.
+- **What the row holds.** What a `catch` stores: the whole error, text and details included, until the run ends. Of a step with `neverStore` only the code, node and times. A workflow with
+  `neverStore` is not resumed and stores none.
+- **What changes without a crash.** The `onError` meets a passing error: the next attempt goes on with the `onError` alone, where it also tried the failed step again and could end `completed`. One
+  branch failed for good and another is retried: the first is not tried again with it, and the run ends with its error. A `wait` in the `onError` no longer has the step tried again as the run wakes.
+- **Undos.** An undo that failed for good is not tried again by a crash: the run ends `stuck`, as without the crash.
+- **For a second chance** on purpose: `"retries"` on the step, for an error its node lists in `retryable`, or `/resume` of the run that ended `failed` or `stuck`.
 - **Versions.** No column changes. An older version does not know the rows and tries the step again, as before; runs it stored have none. If an older version also ends such a run, its rows stay, and
   going on with that run by hand on this version fails with the old error; `rerun` it instead.
 - The crashes are in `crates/blok-store-sql/tests/reads_before_effects.rs`, the rest in `failures_stand.rs`.

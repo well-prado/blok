@@ -25,6 +25,8 @@ struct World {
     there: AtomicBool,
     reads: AtomicU32,
     told: AtomicU32,
+    /// Whether the next telling meets a passing error.
+    away: AtomicBool,
 }
 
 struct Part(NodeContract, Arc<World>);
@@ -37,6 +39,10 @@ impl NodeHandler for Part {
 
     async fn run(&self, _: Value, _: &NodeContext) -> Result<Value, BlokError> {
         if self.0.id == "f/tell@1" {
+            if self.1.away.swap(false, Ordering::SeqCst) {
+                let away = BlokError::new("away", "Away.", "f/tell@1", ErrorCategory::Dependency);
+                return Err(away.with_retryable(true));
+            }
             self.1.told.fetch_add(1, Ordering::SeqCst);
             return Ok(json!({}));
         }
@@ -185,6 +191,32 @@ async fn stands_only_while_the_run_is_open(url: &str) {
     );
 }
 
+/// Its `onError` meets a passing error: that is tried again, and not the step that failed.
+async fn only_the_on_error_is_tried_again(url: &str) {
+    let bench = bench(url, false).await;
+    bench.world.away.store(true, Ordering::SeqCst);
+    let options = CallOptions {
+        run_id: Some(bench.run.clone()),
+        ..CallOptions::default()
+    };
+    let ran = bench
+        .engine
+        .call_with_options("workflows/stands@1", json!({}), options);
+    assert_eq!(ran.await.unwrap_err().code, "run_retrying");
+    bench.world.there.store(true, Ordering::SeqCst);
+    for ends in ["workflow_suspended", "gone"] {
+        bench.clock.advance_ms(3_600_000);
+        let ran = bench.engine.resume_run(&bench.run).await;
+        assert_eq!(ran.unwrap_err().code, ends);
+    }
+    assert_eq!(bench.status().await, RunStatus::Failed);
+    let count = |of: &AtomicU32| of.load(Ordering::SeqCst);
+    assert_eq!(
+        (count(&bench.world.reads), count(&bench.world.told)),
+        (1, 2)
+    );
+}
+
 async fn tells_nothing_of_a_step_that_stores_nothing(url: &str) {
     let open = bench(url, false).await;
     open.until_it_waits().await;
@@ -249,6 +281,13 @@ fn urls() -> Vec<String> {
 async fn a_failure_stands_only_while_its_run_is_open() {
     for url in urls() {
         stands_only_while_the_run_is_open(&url).await;
+    }
+}
+
+#[tokio::test]
+async fn a_passing_error_in_an_on_error_does_not_try_the_step_again() {
+    for url in urls() {
+        only_the_on_error_is_tried_again(&url).await;
     }
 }
 
