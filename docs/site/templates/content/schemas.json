@@ -3154,6 +3154,11 @@
               "pattern": "^[A-Za-z0-9_-]+$",
               "type": "string"
             },
+            "neverStore": {
+              "default": false,
+              "description": "Stores no value of this step (ADR 0083): not what it returns, its error's text nor what its node logs. After a crash a step that only reads runs again; one with effects never does, and what still needs its output fails the run with output_not_kept. The request a run stores is not covered: put neverStore on the workflow, or pass a reference.",
+              "type": "boolean"
+            },
             "node": {
               "description": "The node to call (domain/name@1), or a workflow of this project (workflows/<name>@1): its steps run in this run, keyed under this step, and its result is the step's output.",
               "type": "string"
@@ -4366,6 +4371,11 @@
           "description": "The schema this file follows, for editors: the published URL of this schema or a path to a copy (a workflow uses .blok/project-workflow.schema.json, which blokctl writes). BLOK ignores the value.",
           "type": "string"
         },
+        "continuous": {
+          "default": false,
+          "description": "For a route read over and over, or a cron that mostly finds nothing (ADR 0083): its runs keep no journal, and the passes that change nothing, or fail as an earlier one did, are in the history once a minute. blokctl check refuses it on a workflow that does more than read, ask outside and make one commit on the project database. /metrics counts every pass.",
+          "type": "boolean"
+        },
         "description": {
           "description": "What the workflow does: the OpenAPI description of an http route and the description of an MCP tool without its own.",
           "type": "string"
@@ -4377,6 +4387,11 @@
         "name": {
           "description": "The workflow's name, shown in Studio, OpenAPI and run lists.",
           "type": "string"
+        },
+        "neverStore": {
+          "default": false,
+          "description": "Stores no value of a run (ADR 0083): not its request, its answer, what its steps return, an error's text nor what its nodes log. State, times, sizes and error codes stay. A run a crash cuts short is not resumed: it ends failed with input_not_kept. So no wait, no undo, and no queue, stream, runs or release trigger; an Idempotency-Key sent again gets 409 answer_not_stored. The caller always gets the real answer.",
+          "type": "boolean"
         },
         "response": {
           "$ref": "#/$defs/response"

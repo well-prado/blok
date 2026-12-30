@@ -10,7 +10,7 @@ Without them, everything is stored as before.
 
 ## Store no value of a workflow
 
-This route takes a text, writes its size and gives the text back in capitals:
+This route takes a text, writes its size and gives the text back:
 
 ```bash guide-test
 blokctl init notes --runtimes runtime.nodejs
@@ -59,11 +59,11 @@ curl -sf --retry 60 --retry-delay 1 --retry-all-errors http://localhost:3000/hea
 
 # Whoever asks gets the whole answer.
 curl -sf -X POST http://localhost:3000/notes/n1 -H 'idempotency-key: k1' \
-  -d '{ "text": "a private note", "bytes": 14 }' | grep "a private note"
+  -H 'content-type: application/json' -d '{ "text": "a private note", "bytes": 14 }' | grep "a private note"
 
 # The database has the run, and not the note.
 sleep 2
-! grep -a "a private note" .blok/dev.sqlite .blok/dev.sqlite-wal
+test "$(cat .blok/dev.sqlite* | grep -ac 'a private note')" = 0
 ```
 
 BLOK keeps that the run happened, when, how long each step took, how many bytes went in and out, and the code of an error. It does not keep:
@@ -85,7 +85,7 @@ finished steps did stays done, and no step with effects ever runs twice.
 
 ```bash guide-test
 curl -s -X POST http://localhost:3000/notes/n1 -H 'idempotency-key: k1' \
-  -d '{ "text": "a private note", "bytes": 14 }' | grep '"answer_not_stored"'
+  -H 'content-type: application/json' -d '{ "text": "a private note", "bytes": 14 }' | grep '"answer_not_stored"'
 ```
 
   Its body has the `status` the first one had, so a client knows whether it worked.

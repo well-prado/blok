@@ -1156,8 +1156,10 @@ impl Engine {
             parent_span_id: incoming.map(|c| format!("{:016x}", c.span_id)),
             facts,
         };
-        // A run that failed may have gone on as a durable one, which a later execution finishes.
-        let whole = !journaled && (run.ok || self.plans.get(id).is_some_and(|p| !p.durable()));
+        // A run that failed may have gone on as a durable one, which a later execution finishes; a
+        // pass of a `continuous` workflow never does.
+        let ends_here = run.facts.continuous || plan.is_some_and(|plan| !plan.durable());
+        let whole = !journaled && (run.ok || ends_here);
         persist_run(store, self.log.as_ref(), run, spans, whole).await;
         outcome
     }

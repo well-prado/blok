@@ -48,6 +48,7 @@ The rules for a coding agent are in https://github.com/well-prado/blok/blob/main
 - [Time limits](https://blok-docs.tetrix.pro/docs/guides-time-limits): Each step can have a limit (its contract's timeoutMs) and so can each wait.
 - [Stopping a run](https://blok-docs.tetrix.pro/docs/guides-stopping-runs): A run can stop halfway because somebody asked: the customer gave up, the order was wrong, a newer run takes its place.
 - [Pausing a workflow, and turning a step off](https://blok-docs.tetrix.pro/docs/guides-pausing): A provider is down, or a queue's workflow writes something wrong.
+- [Content BLOK must not store, and reads that never stop](https://blok-docs.tetrix.pro/docs/guides-storing-nothing): A run that changes something is journaled: its request, what each step returned and its answer are in the database, so a crash never loses it nor does it twice.
 - [Running a run again](https://blok-docs.tetrix.pro/docs/guides-running-again): A run failed because of a bug, and the bug is fixed.
 - [Finding a run](https://blok-docs.tetrix.pro/docs/guides-finding-runs): A customer asks about order 1042.
 
