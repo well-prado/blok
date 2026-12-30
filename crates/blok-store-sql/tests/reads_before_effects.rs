@@ -9,6 +9,10 @@
 //! the same behind. With branches side by side two whole runs may differ too, so there every read
 //! that ended before an effect began must read the same for good. `BLOK_TEST_DRAWS` sets how many
 //! workflows are drawn.
+//!
+//! BLOK-752: the same of a step that failed for good. Some reads and effects fail for want of what
+//! an `onError` then puts back, so one that is tried again after a crash goes well. `aimed` holds a
+//! case of each kind.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -108,7 +112,8 @@ impl StepLayer for Around {
             None => key.clone(),
         };
         // One inside a `transaction` that did not commit goes with it, and the block runs anew.
-        let reads = req.contract.id == "w/read@1" && !key.ends_with("-read");
+        let tells = ["w/read@1", "w/need@1", "w/pay@1"].contains(&req.contract.id.as_str());
+        let reads = tells && !key.ends_with("-read");
         let stops = {
             let mut course = self.0.course.lock().unwrap();
             course.stops_at.take_if(|at| *at == key).is_some()
@@ -125,11 +130,21 @@ impl StepLayer for Around {
             store.cancel_run(&target, &cancel, false).await.unwrap();
         }
         self.0.point().await;
+        if req.contract.id == "w/mixed@1" && req.input["n"] != 2 {
+            // Starts once the item beside it failed.
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        }
         let ran = next.run(req).await;
         if let (true, Ok(outcome)) = (reads, &ran) {
-            self.0.read(step, &outcome.output);
+            self.0.read(step.clone(), &outcome.output);
         }
         self.0.point().await;
+        // Here, as the engine keeps a failure once this layer has handed it on.
+        if let (true, Err(failure)) = (reads, &ran)
+            && failure.error.code == "few"
+        {
+            self.0.read(step, &json!("few"));
+        }
         ran
     }
 }
@@ -145,6 +160,10 @@ fn take(run: &str, step: &str) -> Vec<SqlStatement> {
         sql(take, vec![json!(run), json!(step)]),
         did(run, step, "take"),
     ]
+}
+
+fn least(input: &Value) -> usize {
+    usize::try_from(input["least"].as_u64().unwrap_or(0)).unwrap()
 }
 
 fn did(run: &str, step: &str, what: &str) -> SqlStatement {
@@ -177,34 +196,63 @@ impl NodeHandler for Part {
         let ids = || async {
             let ids = "SELECT id FROM stock WHERE run = $1 ORDER BY id";
             let read = [sql(ids, vec![json!(run)])];
-            let read = ctx.sql.as_ref().unwrap().read(&read).await?;
+            // Inside a `transaction`, what the block wrote.
+            let read = match &ctx.sql {
+                Some(sql) => sql.read(&read).await?,
+                None => self.1.store.read(&read).await?,
+            };
             let ids: Vec<Value> = read[0].rows.iter().map(|row| row["id"].clone()).collect();
             Ok::<_, BlokError>(ids)
         };
+        if !["w/read@1", "w/need@1", "w/shaky@1", "w/slow@1", "w/move@1"].contains(&&*self.0.id) {
+            self.1.acts();
+        }
         let act = match self.0.id.as_str() {
             "w/read@1" => {
                 let ids = ids().await?;
                 return Ok(json!({ "ids": ids, "count": ids.len() }));
             }
-            "w/need@1" => {
-                let least = usize::try_from(input["least"].as_u64().unwrap()).unwrap();
-                if ids().await?.len() < least {
-                    let few = BlokError::new("few", "Few.", "w/need@1", ErrorCategory::Conflict);
-                    return Err(few.with_retryable(false));
+            "w/slow@1" => {
+                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                return Ok(json!({}));
+            }
+            "w/shaky@1" => {
+                let early = u64::from(ctx.attempt) < input["from"].as_u64().unwrap_or(0);
+                if early || ids().await?.len() < least(&input) {
+                    let away =
+                        BlokError::new("away", "Away.", "w/shaky@1", ErrorCategory::Dependency);
+                    return Err(away.with_retryable(true));
                 }
                 return Ok(json!({}));
+            }
+            "w/need@1" | "w/pay@1" if ids().await?.len() < least(&input) => {
+                let few = BlokError::new("few", "Few.", &self.0.id, ErrorCategory::Conflict);
+                return Err(few.with_retryable(false));
+            }
+            "w/need@1" => return Ok(json!({})),
+            // One item of a list fails for want of more, and another puts it back meanwhile.
+            "w/mixed@1" if input["n"] == 2 => {
+                if ids().await?.len() < 3 {
+                    let few = BlokError::new("few", "Few.", &self.0.id, ErrorCategory::Conflict);
+                    return Err(few.with_retryable(false));
+                }
+                vec![did(&run, &step, "mixed")]
             }
             "w/move@1" => {
                 ctx.sql.as_ref().unwrap().run(&take(&run, &step)).await?;
                 return Ok(json!({}));
             }
             "w/take@1" => take(&run, &step),
-            "w/give@1" => give(&run, &step),
+            "w/give@1" | "w/mixed@1" => give(&run, &step),
             _ => vec![did(&run, &step, &input["what"].to_string())],
         };
-        self.1.acts();
         self.1.point().await;
         self.1.store.run(&act).await?;
+        if self.0.id == "w/late@1" {
+            let target = SignalTarget::Run(run.clone());
+            let store = &self.1.store;
+            store.signal(&target, "late", &json!({}), &step, 1).await?;
+        }
         self.1.point().await;
         Ok(json!({}))
     }
@@ -252,8 +300,12 @@ impl Draw {
                 each["concurrency"] = json!(at_once);
                 each
             }
-            2 => json!({ "name": name, "node": "workflows/item@1",
-                "each": format!("${{{read}.ids}}"), "concurrency": at_once }),
+            2 => {
+                let mut each = json!({ "name": name, "node": self.called(),
+                    "each": format!("${{{read}.ids}}"), "concurrency": at_once });
+                self.tells(&mut each, depth);
+                each
+            }
             3 => json!({ "fail": "enough", "if": format!("${{{read}.count}} < {least}") }),
             _ => {
                 let (then, other) = (1 + self.below(2), self.below(2));
@@ -268,13 +320,47 @@ impl Draw {
         }
     }
 
+    fn called(&mut self) -> &'static str {
+        ["workflows/item@1", "workflows/needy@1"][self.below(2)]
+    }
+
+    /// Gives the step an `onError`, two times of three.
+    fn tells(&mut self, step: &mut Value, depth: usize) {
+        if depth > 0 && self.below(3) > 0 {
+            let give = self.name();
+            let mut told = vec![self::step(&give, "w/give@1", json!({}))];
+            told.extend((0..self.below(3)).map(|_| self.entry(0, &mut Vec::new())));
+            step["onError"] = json!(told);
+        }
+    }
+
+    /// A step that may fail, for good or for this attempt, and what goes on when its `catch` takes it.
+    fn fails(&mut self, name: &str, depth: usize) -> Value {
+        let node = ["w/need@1", "w/need@1", "w/pay@1", "w/shaky@1"][self.below(4)];
+        let inputs = json!({ "least": 1 + self.below(3), "from": self.below(3) });
+        let mut fails = step(name, node, inputs);
+        self.tells(&mut fails, depth);
+        if self.below(3) > 0 {
+            return fails;
+        }
+        let (bad, then, other) = (format!("bad{name}"), self.name(), self.name());
+        fails["catch"] = json!({ "as": bad });
+        let send = |name: &str| step(name, "w/send@1", json!({ "what": bad }));
+        json!({ "conditions": [{ "if": "${request.body.no} == null", "steps": [fails,
+            { "conditions": [
+                { "if": format!("${{{bad}}} != null"), "steps": [send(&then)] },
+                { "else": [send(&other)] }
+            ] }
+        ] }] })
+    }
+
     fn entry(&mut self, depth: usize, reads: &mut Vec<String>) -> Value {
         if !reads.is_empty() && self.below(5) < 2 {
             let read = reads[self.below(reads.len())].clone();
             return self.uses(&read, depth, reads);
         }
         let name = self.name();
-        match self.below(if self.beside { 14 } else { 11 }) {
+        match self.below(if self.beside { 16 } else { 13 }) {
             0 | 1 => {
                 let mut take = step(&name, "w/take@1", json!({}));
                 take["undo"] = json!([
@@ -291,13 +377,17 @@ impl Draw {
                 { "conditions": [{ "if": format!("${{{name}-read.count}} >= 2"), "steps": [
                     step(&format!("{name}-more"), "w/move@1", json!({}))] }] }
             ] }),
-            5 => json!({ "name": name, "node": "workflows/item@1" }),
-            6 => step(&name, "w/need@1", json!({ "least": 1 + self.below(3) })),
+            5 => {
+                let mut call = json!({ "name": name, "node": self.called() });
+                self.tells(&mut call, depth);
+                call
+            }
+            6 | 11 | 12 => self.fails(&name, depth),
             7 => {
                 let wait = [json!({ "for": "1m" }), json!({ "event": "go" })];
                 json!({ "name": name, "wait": wait[self.below(2)] })
             }
-            11.. if depth > 0 => {
+            13.. if depth > 0 => {
                 let branches = (0..2 + self.below(2))
                     .map(|_| self.entry(depth - 1, &mut reads.clone()))
                     .collect::<Vec<_>>();
@@ -324,6 +414,114 @@ fn plain(by: &str) -> Value {
     json!([read, step("s2", "w/take@1", json!({})), tell])
 }
 
+/// How a run cut short is held against the whole one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// It ends the same and leaves the same.
+    Same,
+    /// It ends the same and nothing that was taken stays so.
+    Undone,
+}
+
+/// Failures that lead to an effect, another way or an undo. In each the effect puts back what the
+/// failed step lacked (or sends the signal its wait no longer waits for).
+#[allow(clippy::too_many_lines)]
+fn aimed() -> Vec<(&'static str, Held, Value)> {
+    let take = || step("s1", "w/take@1", json!({}));
+    let give = |name: &str| step(name, "w/give@1", json!({}));
+    let send = |name: &str| step(name, "w/send@1", json!({ "what": name }));
+    let need = |name: &str, node: &str, least: u64, on_error: Value| {
+        let mut need = step(name, node, json!({ "least": least }));
+        need["onError"] = on_error;
+        need
+    };
+    let call =
+        |node: &str, on_error: Value| json!({ "name": "s2", "node": node, "onError": on_error });
+    let slowly = |then: Value| {
+        let steps = json!([step("slow", "w/slow@1", json!({})), then, send("b1")]);
+        json!({ "conditions": [{ "if": "${request.body.no} == null", "steps": steps }] })
+    };
+    let mut caught = need("s2", "w/need@1", 3, json!([give("e1")]));
+    caught["catch"] = json!({ "as": "bad" });
+    let ways = json!({ "conditions": [
+        { "if": "${bad} != null", "steps": [send("a1")] }, { "else": [send("a2")] }
+    ] });
+    let list = || step("list", "w/read@1", json!({}));
+    let each = |node: &str, at_once: u32| {
+        json!({ "name": "s2", "node": node, "each": "${list.ids}", "concurrency": at_once,
+            "inputs": { "n": "${item}" } })
+    };
+    let mut needy = each("workflows/needy@1", 1);
+    needy["inputs"] = json!({});
+    needy["onError"] = json!([give("e1")]);
+    let mut torn = each("workflows/torn@1", 2);
+    torn["onError"] = json!([send("e1")]);
+    let block = json!({ "transaction": "s2", "steps": [
+        step("block-move", "w/move@1", json!({})),
+        step("block-read", "w/need@1", json!({ "least": 2 }))
+    ] });
+    let waits = json!([give("e1"), { "name": "w", "wait": { "for": "1m" } }, send("e2")]);
+    let late = json!([step("e1", "w/late@1", json!({})), send("e2")]);
+    let tries = step("s2", "w/shaky@1", json!({ "from": 2 }));
+    let of_kind =
+        |node: &str| json!([take(), need("s2", node, 3, json!([give("e1")])), send("s3")]);
+    let same = |name, steps| (name, Held::Same, steps);
+    vec![
+        same("a read's onError", of_kind("w/need@1")),
+        same("an effect's onError", of_kind("w/pay@1")),
+        same("the last try's onError", of_kind("w/shaky@1")),
+        same(
+            "a try that is not the last",
+            json!([take(), tries, send("s3")]),
+        ),
+        same("a catch", json!([take(), caught, ways])),
+        same(
+            "an onError that waits",
+            json!([take(), need("s2", "w/need@1", 3, waits), send("s3")]),
+        ),
+        same(
+            "a called workflow",
+            json!([call("workflows/needy@1", json!([give("e1")])), send("s3")]),
+        ),
+        same("an each of workflows", json!([list(), needy, send("s3")])),
+        same(
+            "a wait that ran out",
+            json!([call("workflows/late@1", late), send("s3")]),
+        ),
+        same(
+            "a transaction in a called workflow",
+            json!([
+                take(),
+                call("workflows/block@1", json!([give("e1")])),
+                send("s3")
+            ]),
+        ),
+        same(
+            "a branch beside",
+            json!([take(), { "parallel": [
+                step("s2", "w/need@1", json!({ "least": 3 })), slowly(give("b0"))] }, send("s3")]),
+        ),
+        same(
+            "a transaction beside",
+            json!([take(), { "parallel": [block, slowly(give("b0"))] }, send("s3")]),
+        ),
+        same(
+            "an item beside",
+            json!([take(), list(), each("w/mixed@1", 2), send("s3")]),
+        ),
+        // The second is under way when the first fails, and the third never begins.
+        same(
+            "a workflow under way beside",
+            json!([list(), each("workflows/under@1", 2), send("s3")]),
+        ),
+        (
+            "workflows beside",
+            Held::Undone,
+            json!([list(), torn, send("s3")]),
+        ),
+    ]
+}
+
 fn step(name: &str, node: &str, inputs: Value) -> Value {
     json!({ "name": name, "node": node, "inputs": inputs })
 }
@@ -333,12 +531,53 @@ fn workflow(steps: &Value) -> Workflow {
     serde_json::from_value(raw).unwrap()
 }
 
+/// The workflows others call.
+fn called() -> Vec<(&'static str, Value)> {
+    let mut take = step("t", "w/take@1", json!({}));
+    take["undo"] = json!([step("give-t", "w/give@1", json!({}))]);
+    let last = step("m", "w/send@1", json!({ "what": "went on" }));
+    let need = |least: u64| step("n", "w/need@1", json!({ "least": least }));
+    let slow = |name: &str| step(name, "w/slow@1", json!({}));
+    let late = json!({ "name": "w", "wait": { "event": "late", "timeout": "1m" } });
+    let moves = step("v-move", "w/move@1", json!({}));
+    let mut enough = need(2);
+    enough["name"] = json!("v-read");
+    let torn = json!([{ "conditions": [
+        { "if": "${request.body.n} == 1", "steps": [slow("a"), slow("b"), need(4)] },
+        { "else": [take, last] }
+    ] }]);
+    let tell = step("m", "w/send@1", json!({ "what": "${r.ids}" }));
+    let item = json!([step("r", "w/read@1", json!({})), take,
+        { "conditions": [{ "if": "${r.count} >= 2", "steps": [tell] }] }]);
+    let under = json!([{ "conditions": [
+        { "if": "${request.body.n} == 1", "steps": [need(4)] },
+        { "else": [slow("a"), take, last] }
+    ] }]);
+    let block = json!([{ "transaction": "v", "steps": [moves, enough] }]);
+    vec![
+        ("workflows/item@1", item),
+        ("workflows/needy@1", json!([take, need(3), last])),
+        ("workflows/late@1", json!([take, late, last])),
+        ("workflows/block@1", block),
+        ("workflows/torn@1", torn),
+        ("workflows/under@1", under),
+    ]
+}
+
 /// What a run left: how it ended, what was done and what there is.
 #[derive(Debug, PartialEq, Eq)]
 struct Left {
     status: RunStatus,
     did: BTreeSet<(String, String)>,
     stock: Vec<i64>,
+}
+
+impl Left {
+    /// Whether each take was given back.
+    fn nothing_taken(&self) -> bool {
+        let count = |of: &str| self.did.iter().filter(|(_, what)| what == of).count();
+        count("take") == count("give")
+    }
 }
 
 struct Bench {
@@ -360,13 +599,9 @@ impl Bench {
         let part = |id: &str, effect: &str| {
             let mut contract = NodeContract::new(id, JsonSchema::any(), JsonSchema::any());
             contract.effects = vec![effect.to_owned()];
+            contract.retries = (id == "w/shaky@1").then_some(1);
             Arc::new(Part(contract, Arc::clone(&world)))
         };
-        let mut take = step("t", "w/take@1", json!({}));
-        take["undo"] = json!([step("give-t", "w/give@1", json!({}))]);
-        let tell = step("m", "w/send@1", json!({ "what": "${r.ids}" }));
-        let item = json!([step("r", "w/read@1", json!({})), take,
-            { "conditions": [{ "if": "${r.count} >= 2", "steps": [tell] }] }]);
         let mut builder = EngineBuilder::new()
             .node(part("w/read@1", "db.read"))
             .node(part("w/need@1", "db.read"))
@@ -374,11 +609,18 @@ impl Bench {
             .node(part("w/take@1", "stock"))
             .node(part("w/give@1", "stock"))
             .node(part("w/send@1", "mail"))
-            .workflow("workflows/item@1", workflow(&item))
+            .node(part("w/pay@1", "payment"))
+            .node(part("w/mixed@1", "stock"))
+            .node(part("w/late@1", "mail"))
+            .node(part("w/shaky@1", "db.read"))
+            .node(part("w/slow@1", "db.read"))
             .outer_layer(Arc::new(Around(Arc::clone(&world))))
             .journal(Arc::<SqlStore>::clone(&store) as Arc<dyn RunJournal>)
             .sql(store as Arc<dyn SqlGateway>)
             .clock(Arc::<FixedClock>::clone(&clock) as Arc<dyn Clock>);
+        for (id, steps) in called() {
+            builder = builder.workflow(id, workflow(&steps));
+        }
         for (at, steps) in workflows.iter().enumerate() {
             builder = builder.workflow(format!("workflows/w{at}@1"), workflow(steps));
         }
@@ -512,6 +754,49 @@ async fn kill_everywhere(url: &str, seed: u64, count: usize, beside: bool) -> Fo
     found
 }
 
+/// Kills each of the `aimed` workflows at every point; the wrong ones, by name.
+async fn kill_the_aimed(url: &str) -> (usize, BTreeMap<&'static str, Vec<String>>) {
+    let aimed = aimed();
+    let steps: Vec<Value> = aimed.iter().map(|(_, _, steps)| steps.clone()).collect();
+    let bench = Bench::new(url, &steps).await;
+    let (mut runs, mut wrong) = (0, BTreeMap::<_, Vec<String>>::new());
+    for (at, (name, held, _)) in aimed.iter().enumerate() {
+        for queued in [false, true] {
+            let run = format!("a{at}-{queued}");
+            let (whole, passed) = bench.ran(at, &run, queued, Course::default()).await;
+            for point in 1..=passed.points {
+                let course = Course {
+                    dies_at: Some(point),
+                    ..Course::default()
+                };
+                let run = format!("{run}-{point}");
+                let (left, passed) = bench.ran(at, &run, queued, course).await;
+                runs += 1;
+                let same = match held {
+                    Held::Same => left == whole,
+                    Held::Undone => left.status == whole.status && left.nothing_taken(),
+                };
+                if !same || !passed.broken.is_empty() {
+                    let broken = &passed.broken;
+                    let told = format!("{run}\n  whole {whole:?}\n  left  {left:?}\n  {broken:?}");
+                    wrong.entry(*name).or_default().push(told);
+                }
+            }
+        }
+    }
+    (runs, wrong)
+}
+
+fn judge_the_aimed(on: &str, (runs, wrong): (usize, BTreeMap<&'static str, Vec<String>>)) {
+    let counts: Vec<String> = (wrong.iter())
+        .map(|(name, wrong)| format!("{name}: {}", wrong.len()))
+        .collect();
+    let all: usize = wrong.values().map(Vec::len).sum();
+    eprintln!("aimed, {on}: {all} wrong of {runs} runs cut short {counts:#?}");
+    let first: Vec<&String> = wrong.values().filter_map(|wrong| wrong.first()).collect();
+    assert!(wrong.is_empty(), "{first:#?}");
+}
+
 fn judge(name: &str, found: &Found) {
     let (runs, wrong) = (found.runs, found.wrong.len());
     eprintln!(
@@ -520,7 +805,7 @@ fn judge(name: &str, found: &Found) {
     );
     let few: Vec<&str> = found.wrong.iter().take(3).map(String::as_str).collect();
     assert_eq!(wrong, 0, "{}", few.join("\n"));
-    for end in ["completed", "compensated", "cancelled"] {
+    for end in ["completed", "failed", "compensated", "cancelled"] {
         assert!(
             found.ends.contains_key(end),
             "none ended {end}: {:?}",
@@ -677,6 +962,31 @@ async fn what_a_branch_reads_while_an_effect_gets_ready_is_stored_first() {
             a_late_read_is_stored(&url, never).await;
         }
     }
+}
+
+#[tokio::test]
+async fn a_failure_that_led_to_something_stands_on_sqlite() {
+    let name = format!("blok-752-{}.sqlite", std::process::id());
+    let path = std::env::temp_dir().join(name);
+    let url = format!("sqlite://{}?mode=rwc", path.display());
+    let found = kill_the_aimed(&url).await;
+    for end in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{end}", path.display()));
+    }
+    judge_the_aimed("sqlite", found);
+}
+
+#[tokio::test]
+async fn a_failure_that_led_to_something_stands_on_postgres() {
+    let Ok(admin) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let scratch = ScratchDatabase::create(&admin, &format!("aimed_{now}")).await;
+    let scratch = scratch.unwrap();
+    let found = kill_the_aimed(scratch.url()).await;
+    scratch.drop_database().await.unwrap();
+    judge_the_aimed("postgres", found);
 }
 
 #[tokio::test]

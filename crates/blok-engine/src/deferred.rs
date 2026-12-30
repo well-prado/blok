@@ -19,8 +19,9 @@ use blok_domain::{BlokError, CODE_LEASE_LOST, FailureKind};
 use serde_json::Value;
 
 use crate::ports::{
-    BlockJournal, FailureEnd, Fence, NotedFailure, RunEvent, RunFailure, RunJournal, RunLease,
-    RunRecord, RunStatus, RunValues, Signal, SignalTarget, UndoEntry, jitter_permille,
+    BlockJournal, FAILED_FOR_GOOD, FailureEnd, Fence, NotedFailure, RunEvent, RunFailure,
+    RunJournal, RunLease, RunRecord, RunStatus, RunValues, Signal, SignalTarget, UndoEntry,
+    jitter_permille,
 };
 use crate::reads;
 use crate::redact::Redactor;
@@ -29,6 +30,18 @@ type Pending = HashMap<String, Deferred>;
 
 /// How much of a resumed run's finished steps is read at once and kept until the replay asks.
 const REPLAY_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Where an execution is with what earlier generations of its run finished.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Before {
+    /// There was none.
+    #[default]
+    Nothing,
+    Unread,
+    Reading,
+    /// Read, with every failure that stands: one that is not in `finished` is not stored.
+    Read,
+}
 
 /// One run's deferred steps. Executions of the same run at once share it: any of them writes all.
 #[derive(Default)]
@@ -48,8 +61,7 @@ struct Deferred {
     /// Step key to the seq of its oldest entry in `steps`, so a lookup is not a scan: an `each`
     /// asks for every item's step, which made a long one quadratic (BLOK-171).
     first: HashMap<String, u64>,
-    /// A later generation holds the run and has not read what the earlier ones finished.
-    unread: bool,
+    before: Before,
     /// Finished steps read at once when the run resumed, which the replay did not ask for yet
     /// (BLOK-744). A stored step never changes while its run is open.
     finished: HashMap<String, Value>,
@@ -241,7 +253,9 @@ impl DeferredJournal {
         let run_id = fence.run_id.as_str();
         let mut pending = lock(&self.pending);
         let run = pending.entry(run_id.to_owned()).or_default();
-        run.unread |= run.executions == 0 && fence.generation > 1;
+        if run.executions == 0 && fence.generation > 1 {
+            run.before = Before::Unread;
+        }
         run.executions += 1;
         run.shared |= run.executions > 1;
         Tracked {
@@ -272,15 +286,48 @@ impl DeferredJournal {
     /// query each made a wake cost more the older the run was (BLOK-744). Steps asked for
     /// meanwhile go to the store by themselves.
     async fn read_finished(&self, run_id: &str) -> Result<(), BlokError> {
-        let unread = |run: &mut Deferred| std::mem::take(&mut run.unread);
-        if !lock(&self.pending).get_mut(run_id).is_some_and(unread) {
-            return Ok(());
+        match lock(&self.pending).get_mut(run_id) {
+            Some(run) if run.before == Before::Unread => run.before = Before::Reading,
+            _ => return Ok(()),
         }
         let steps = self.inner.finished_steps(run_id, REPLAY_BYTES).await?;
         if let Some(run) = lock(&self.pending).get_mut(run_id) {
             run.finished = steps.into_iter().collect();
+            run.before = Before::Read;
         }
         Ok(())
+    }
+
+    /// Keeps that `key` failed for good, with the run's next durable write: that of whatever the run
+    /// does because of it (BLOK-752). A run that ends first does not store it.
+    pub(crate) async fn keep_failure(
+        &self,
+        fence: &Fence,
+        key: &str,
+        error: &Value,
+    ) -> Result<(), BlokError> {
+        self.defer_step(fence, &format!("{key}{FAILED_FOR_GOOD}"), error)
+            .await
+    }
+
+    /// The error by which `key` failed for good before. All of them come with the steps a resumed
+    /// run reads at once, so a step that did not fail costs no query.
+    pub(crate) async fn known_failure(
+        &self,
+        fence: &Fence,
+        key: &str,
+    ) -> Result<Option<Value>, BlokError> {
+        let run_id = fence.run_id.as_str();
+        let key = format!("{key}{FAILED_FOR_GOOD}");
+        self.read_finished(run_id).await?;
+        if let Some(run) = lock(&self.pending).get(run_id)
+            && !run.shared
+            && (run.before == Before::Read || fence.generation == 1)
+        {
+            let known = run.get(&key).or_else(|| run.finished.get(&key));
+            return Ok(known.cloned());
+        }
+        self.inner.get_step(run_id, &key).await
     }
 
     /// Records that a step with effects starts, after the deferred results it may have used.
@@ -503,7 +550,8 @@ impl RunJournal for DeferredJournal {
         for value in steps.iter().map(|(_, value)| value).chain(output) {
             self.note(&fence.run_id, value);
         }
-        let (upto, steps) = self.with_pending(&fence.run_id, steps);
+        let (upto, mut steps) = self.with_pending(&fence.run_id, steps);
+        steps.retain(|(key, _)| !key.ends_with(FAILED_FOR_GOOD));
         retried(&fence.run_id, self.patience, || {
             self.inner
                 .complete_run_with_steps(fence, &steps, status, output, error, updated_at_ms)

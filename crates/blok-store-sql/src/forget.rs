@@ -63,7 +63,8 @@ pub(crate) async fn stored(
     })
 }
 
-/// The steps the run finished, oldest first, until they add up to `max` bytes as stored.
+/// The steps the run finished, oldest first, until they add up to `max` bytes as stored, and every
+/// failure that stands (`FAILED_FOR_GOOD`), which add up first.
 pub(crate) async fn finished(
     conn: &mut AnyConnection,
     seal: Option<&JournalSeal>,
@@ -73,12 +74,12 @@ pub(crate) async fn finished(
 ) -> Result<Vec<(String, Value)>, BlokError> {
     let sql = if postgres {
         "SELECT k, '' AS place, v FROM (SELECT step_key AS k, output_json AS v, at_ms,
-            SUM(OCTET_LENGTH(output_json)) OVER (ORDER BY at_ms, step_key) AS upto
-            FROM blok_run_steps WHERE run_id = $1) s WHERE upto <= $2 ORDER BY at_ms, k"
+            SUM(OCTET_LENGTH(output_json)) OVER (ORDER BY step_key NOT LIKE '%~failed', at_ms, step_key) AS upto
+            FROM blok_run_steps WHERE run_id = $1) s WHERE upto <= $2 OR k LIKE '%~failed' ORDER BY at_ms, k"
     } else {
         "SELECT k, '' AS place, v FROM (SELECT step_key AS k, output_json AS v, at_ms,
-            SUM(LENGTH(CAST(output_json AS BLOB))) OVER (ORDER BY at_ms, step_key) AS upto
-            FROM blok_run_steps WHERE run_id = $1) s WHERE upto <= $2 ORDER BY at_ms, k"
+            SUM(LENGTH(CAST(output_json AS BLOB))) OVER (ORDER BY step_key NOT LIKE '%~failed', at_ms, step_key) AS upto
+            FROM blok_run_steps WHERE run_id = $1) s WHERE upto <= $2 OR k LIKE '%~failed' ORDER BY at_ms, k"
     };
     let query = sqlx::query(sql).bind(run_id).bind(max);
     values(conn, query, |raw, key, _| {

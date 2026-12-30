@@ -480,8 +480,18 @@ async fn jobs_and_stopped_runs(bed: &Bed, replica: &Replica) {
     let error = ended[1]["error_text"].as_str().unwrap();
     assert!(error.contains("[output_not_kept]"), "{error}");
     assert_eq!((bed.times("first-moves"), bed.times("last-moves")), (1, 0));
-    let dead = "SELECT COUNT(*) AS n FROM blok_dispatch_dead";
-    assert_eq!(bed.kept.db.count(dead, vec![]).await, 1);
+    // Its run ends first, and then the worker puts the job among the dead letters.
+    let dead = async || {
+        let sql = "SELECT COUNT(*) AS n FROM blok_dispatch_dead";
+        bed.kept.db.count(sql, vec![]).await
+    };
+    for _ in 0..200 {
+        if dead().await > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(dead().await, 1);
 
     let held = post(&replica.base, "/holds", &[], json!({ "ref": "doc6" })).await;
     assert_eq!(held.status, 202, "{held:?}");

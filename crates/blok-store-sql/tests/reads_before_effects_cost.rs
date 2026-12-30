@@ -28,6 +28,10 @@ impl NodeHandler for Part {
         &self.0
     }
     async fn run(&self, input: Value, _: &NodeContext) -> Result<Value, BlokError> {
+        if self.0.id == "c/fail@1" {
+            let refused = BlokError::business("refused", "x".repeat(200), "c/fail@1");
+            return Err(refused.with_retryable(false));
+        }
         let n = input["n"].as_u64().unwrap_or(0);
         Ok(json!({ "ids": (0..n).collect::<Vec<_>>(), "note": "x".repeat(200) }))
     }
@@ -39,6 +43,10 @@ fn read(name: &str) -> Value {
 
 fn send(name: &str) -> Value {
     json!({ "name": name, "node": "c/send@1" })
+}
+
+fn fail(name: &str, on_error: &Value) -> Value {
+    json!({ "name": name, "node": "c/fail@1", "onError": on_error })
 }
 
 fn each(name: &str, node: &str, at_once: u32) -> Value {
@@ -93,6 +101,24 @@ fn flows() -> Vec<(&'static str, u32, Value)> {
             json!([list, each("e", pair, 16)]),
         ),
         (
+            "a failure (BLOK-752)",
+            300,
+            json!([send("a"), fail("b", &json!([]))]),
+        ),
+        (
+            "a failure, 1 effect in its onError",
+            300,
+            json!([send("a"), fail("b", &json!([send("c")]))]),
+        ),
+        (
+            "a failure, 3 effects in its onError",
+            300,
+            json!([
+                send("a"),
+                fail("b", &json!([send("c"), send("d"), send("e")]))
+            ]),
+        ),
+        (
             "8 branches of (read, effect)",
             100,
             json!([{ "parallel": beside }]),
@@ -113,6 +139,7 @@ fn engine(store: &Arc<SqlStore>, steps: &Value) -> Engine {
     EngineBuilder::new()
         .node(part("c/read@1", "db.read"))
         .node(part("c/send@1", "mail"))
+        .node(part("c/fail@1", "db.read"))
         .workflow("workflows/pair@1", workflow(json!([read("r"), send("s")])))
         .workflow("workflows/cost@1", workflow(steps.clone()))
         .journal(Arc::<SqlStore>::clone(store) as Arc<dyn RunJournal>)
@@ -237,7 +264,8 @@ async fn timed(engine: &Engine, run: u32) -> f64 {
     };
     let start = Instant::now();
     let ran = engine.call_with_options("workflows/cost@1", json!({}), options);
-    ran.await.unwrap();
+    let ran = ran.await;
+    assert!(ran.is_ok() || ran.is_err_and(|err| err.code == "refused"));
     start.elapsed().as_secs_f64() * 1e3
 }
 
