@@ -54,6 +54,7 @@ impl AccessRule {
                 retries: None,
                 deadline: None,
                 off: false,
+                never_store: false,
                 on_error: None,
                 catch: None,
                 undo: None,

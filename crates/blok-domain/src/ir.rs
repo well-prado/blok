@@ -39,6 +39,13 @@ impl OrderedInputs {
         }
     }
 
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.0
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, value)| value)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
         self.0.iter().map(|(k, v)| (k, v))
     }
@@ -554,6 +561,9 @@ pub struct Step {
     /// they come (ADR 0071).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<Box<crate::http_stream::StepStream>>,
+    /// The host stores no value of this step: its output, its error's text, its lines (ADR 0083).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub never_store: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -676,6 +686,14 @@ pub struct Workflow {
     /// How long a whole run may take; past it the run fails with `run_timeout` (BLOK-421).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout: Option<crate::run_timeout::RunTimeout>,
+    /// The host stores no value of a run: not its request, its answer nor what its steps return
+    /// (ADR 0083). Such a run acts at most once: a crash does not resume it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub never_store: bool,
+    /// It runs over and over, so its runs keep no journal and the passes that find nothing new
+    /// are in the history once a minute (ADR 0083).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continuous: bool,
 }
 
 impl Workflow {

@@ -1,0 +1,38 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "inner",
+  "description": "The inner route of the neverStore tests.",
+  "neverStore": true,
+  "input": {
+    "type": "object",
+    "properties": {
+      "text": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "additionalProperties": false
+  },
+  "steps": [
+    {
+      "name": "read",
+      "node": "content/read@1",
+      "inputs": {
+        "text": "${request.body.text}"
+      }
+    },
+    {
+      "name": "send",
+      "node": "content/send@1",
+      "inputs": {
+        "id": "inner",
+        "text": "${read.text}"
+      }
+    }
+  ],
+  "result": {
+    "text": "${send.text}"
+  }
+}

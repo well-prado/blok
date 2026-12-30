@@ -69,21 +69,22 @@ pub use engine::{
     Trial, Tried, TryAsk, is_try, placeholders,
 };
 pub use freeze::{BEAT_EVERY, Freeze, Phase, Work, freeze};
-pub use kept_values::{KeepValues, StepValues};
+pub use kept_values::{KeepValues, StepValues, ValueSizes};
 pub use kv::{
     CODE_KV_INVALID, CODE_KV_NOT_A_NUMBER, CODE_KV_UNAVAILABLE, KV_EFFECT, KV_MAX_KEY_BYTES,
     KV_MAX_PUBLISH_BYTES, KV_MAX_VALUE_BYTES, KvCapabilityLayer, KvDeliver, KvOp, KvStore,
 };
 pub use layers::{
-    ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
-    SqlCapabilityLayer, StepCall, StepFailure, StepLayer, StepOutcome, ValidationLayer,
+    CODE_OUTPUT_NOT_KEPT, ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next,
+    RetryTimeoutLayer, SpanLayer, SqlCapabilityLayer, StepCall, StepFailure, StepLayer,
+    StepOutcome, ValidationLayer,
 };
 pub use live::{LIVE_CHANNEL, LIVE_WATCH, Live, LiveCursor, LiveNews, LiveState, Numbered, live};
 pub use made_up::MadeUp;
 pub use nodes::contracts as system_contracts;
 pub use nodes::system_node_tests;
 pub use pieces::{CODE_CLIENT_CLOSED, PieceWriter, Pieces, StreamOut};
-pub use plan::{RunPlan, journaled};
+pub use plan::{RunPlan, continuous_problems, journaled};
 pub use ports::{
     BlockJournal, CODE_EXTERNAL_SPANS_UNSUPPORTED, CODE_RUN_KEY_BUSY, CODE_RUN_NEVER_ENDED,
     CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING, CODE_SQL_BUSY, CODE_SQL_CONSTRAINT_FAILED,

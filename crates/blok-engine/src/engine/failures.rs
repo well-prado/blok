@@ -119,7 +119,7 @@ impl Engine {
             || err.node.clone(),
             |step| format!("step \"{step}\" ({})", err.node),
         );
-        let message = without_secrets(&self.redactor.message(&err.message));
+        let message = without_secrets(&self.redactor.message(err.told()));
         self.log.error(&format!(
             "{workflow} failed with \"{}\" at {at}: {message} (run {run_id}, in the background)",
             err.code
@@ -202,7 +202,7 @@ impl Engine {
         err: &BlokError,
     ) -> RunFailure {
         let now = self.clock.now_ms();
-        let message = without_secrets(&self.redactor.message(&err.message));
+        let message = without_secrets(&self.redactor.message(err.told()));
         RunFailure {
             run_id: run_id.to_owned(),
             kind,

@@ -223,6 +223,7 @@ async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
             retries: None,
             deadline: None,
             off: false,
+            never_store: false,
             on_error: None,
             catch: None,
             undo: None,
@@ -232,6 +233,8 @@ async fn axum_http_and_mcp_routers_serve_workflows_and_enforce_auth() {
         response: None,
         tags: std::collections::BTreeMap::new(),
         timeout: None,
+        never_store: false,
+        continuous: false,
     };
 
     let (engine, shapes) = EngineBuilder::new()
@@ -429,6 +432,7 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
             retries: None,
             deadline: None,
             off: false,
+            never_store: false,
             on_error: None,
             catch: None,
             undo: None,
@@ -438,6 +442,8 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
         response: None,
         tags: std::collections::BTreeMap::new(),
         timeout: None,
+        never_store: false,
+        continuous: false,
     };
     let queue_wf = Workflow {
         input: None,
@@ -460,6 +466,7 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
             retries: None,
             deadline: None,
             off: false,
+            never_store: false,
             on_error: None,
             catch: None,
             undo: None,
@@ -469,6 +476,8 @@ async fn distributed_cron_executes_once_across_competing_replicas_and_queue_work
         response: None,
         tags: std::collections::BTreeMap::new(),
         timeout: None,
+        never_store: false,
+        continuous: false,
     };
 
     let (engine, _) = EngineBuilder::new()
@@ -592,6 +601,7 @@ async fn a_queue_job_longer_than_its_lease_is_not_claimed_twice() {
             retries: None,
             deadline: None,
             off: false,
+            never_store: false,
             on_error: None,
             catch: None,
             undo: None,
@@ -601,6 +611,8 @@ async fn a_queue_job_longer_than_its_lease_is_not_claimed_twice() {
         response: None,
         tags: std::collections::BTreeMap::new(),
         timeout: None,
+        never_store: false,
+        continuous: false,
     };
     let (engine, _) = EngineBuilder::new()
         .node(Arc::new(EchoNode {
@@ -680,6 +692,7 @@ async fn a_queue_job_whose_second_step_fails_once_runs_its_first_step_once() {
             retries: None,
             deadline: None,
             off: false,
+            never_store: false,
             on_error: None,
             catch: None,
             undo: None,
@@ -698,6 +711,8 @@ async fn a_queue_job_whose_second_step_fails_once_runs_its_first_step_once() {
         response: None,
         tags: std::collections::BTreeMap::new(),
         timeout: None,
+        never_store: false,
+        continuous: false,
     };
     let node = |id: &str, calls: &Arc<AtomicU32>, fail_first_retryable| EchoNode {
         contract: echo_contract(id),

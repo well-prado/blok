@@ -1,0 +1,49 @@
+{
+  "id": "content/send@1",
+  "description": "Sends content outside: one line in a file for each call, which says the size. It may take its time.",
+  "effects": [
+    "mail"
+  ],
+  "errors": [],
+  "reuse": {
+    "checked": [
+      "data/map@1"
+    ],
+    "why": "A test fixture that carries content no table may hold."
+  },
+  "input": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "text": {
+        "type": "string"
+      },
+      "ms": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "id",
+      "text"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      },
+      "text": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id",
+      "text"
+    ],
+    "additionalProperties": false
+  }
+}

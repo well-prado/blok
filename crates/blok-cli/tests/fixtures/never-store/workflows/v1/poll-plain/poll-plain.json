@@ -1,0 +1,24 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "poll-plain",
+  "description": "The poll-plain route of the neverStore tests.",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/poll-plain",
+      "auth": {
+        "mode": "public"
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "sizes",
+      "node": "db/query@1",
+      "inputs": {
+        "query": "sizes"
+      }
+    }
+  ],
+  "result": "${sizes.rows}"
+}

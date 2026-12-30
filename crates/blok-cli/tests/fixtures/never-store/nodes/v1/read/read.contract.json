@@ -1,0 +1,38 @@
+{
+  "id": "content/read@1",
+  "description": "Reads content and says it aloud, in every way a handler can.",
+  "effects": [
+    "db.read"
+  ],
+  "errors": [],
+  "reuse": {
+    "checked": [
+      "data/map@1"
+    ],
+    "why": "A test fixture that carries content no table may hold."
+  },
+  "input": {
+    "type": "object",
+    "properties": {
+      "text": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "text": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "additionalProperties": false
+  }
+}

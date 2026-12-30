@@ -14,13 +14,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use blok_domain::error::{CODE_TRY_STOPPED, RETRY_AFTER_MS};
+use blok_domain::never_store::{is_never_stored, never_stored, reads_name, step_reads};
 use blok_domain::{
     BlokError, Branch, CODE_LEASE_LOST, CODE_RUN_CANCELLED, CODE_WORKFLOW_SUSPENDED,
-    ConnectionBudget, Entry, ErrorCategory, Finding, Lookup, NodeContract, NodeShape, OnTimeout,
-    Principal, Problem, Recheck, Scope, Span, Step, UnitKind, WaitEntry, Workflow, WorkflowShape,
-    access_step, coerce_request, dig_json, eval_condition, find_problems, normalize_json_in_place,
-    parse_duration_ms, parse_rfc3339_ms, recheck_workflows, render_json, render_string,
-    render_with_nulls, required_paths, validate_and_apply_defaults, verify_workflow,
+    ConnectionBudget, Entry, ErrorCategory, Finding, JsonSchema, Lookup, NodeContract, NodeShape,
+    OnTimeout, Principal, Problem, Recheck, Scope, Span, Step, UnitKind, WaitEntry, Workflow,
+    WorkflowShape, access_step, coerce_request, dig_json, eval_condition, find_problems,
+    normalize_json_in_place, parse_duration_ms, parse_rfc3339_ms, recheck_workflows, render_json,
+    render_string, render_with_nulls, required_paths, validate_and_apply_defaults, verify_workflow,
 };
 use futures::future::join_all;
 use serde_json::{Map, Value, json};
@@ -48,7 +49,7 @@ use crate::nodes::SystemDeps;
 use crate::nodes::parse_named_files;
 use crate::nodes::signal::fresh_dedupe_key;
 use crate::pieces::StreamOut;
-use crate::plan::{Does, LoadedWorkflow, RunPlan, reached, seal_plans};
+use crate::plan::{Does, LoadedWorkflow, RunPlan, continuous_problems, reached, seal_plans};
 use crate::ports::StudioMetadataStore;
 use crate::ports::{
     BlockJournal, CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING, CODE_WAIT_TIMEOUT, Clock, Fence,
@@ -542,6 +543,8 @@ impl EngineBuilder {
             .collect();
         let (checked, shapes) = find_problems(&self.workflows, &contracts);
         problems.extend(checked);
+        let journaled = continuous_problems(&self.workflows, &contracts, &self.native);
+        problems.extend(journaled);
         if !self.only_shown {
             self.no_problems(&problems)?;
         }
@@ -831,6 +834,12 @@ impl Engine {
             .collect();
         let mut problems = check_queries(&edited, &self.queries);
         problems.extend(check_templates(&edited, &self.templates));
+        if workflows.iter().any(|(_, wf)| wf.continuous) {
+            let nodes = self.nodes.iter();
+            let contracts = nodes.map(|(id, node)| (id.clone(), node.contract().clone()));
+            let contracts = contracts.collect();
+            problems.extend(continuous_problems(workflows, &contracts, &self.native));
+        }
         problems.append(&mut recheck.problems);
         recheck.problems = problems;
         recheck
@@ -1126,7 +1135,12 @@ impl Engine {
         if let Some(late) = late {
             facts.tags.extend(late.all());
         }
-        facts.idle = made_up.is_some_and(|run| !run.has_changed());
+        let plan = self.plans.get(id);
+        facts.continuous = plan
+            .and_then(|plan| plan.workflow(id))
+            .is_some_and(|wf| wf.workflow.continuous);
+        let still = plan.is_some_and(|plan| !plan.changes());
+        facts.idle = made_up.is_some_and(|run| !run.has_changed()) || facts.continuous && still;
         let run = TraceRun {
             run_id,
             workflow_id: id.to_owned(),
@@ -1366,6 +1380,9 @@ impl Engine {
                 "engine",
                 blok_domain::ErrorCategory::Conflict,
             ));
+        }
+        if record.status == RunStatus::Failed && is_never_stored(&record.input) {
+            return Err(rerun::input_not_kept(run_id));
         }
         if record.status == RunStatus::Failed
             && (input_lost_secrets(&record.input)
@@ -1673,7 +1690,11 @@ impl Engine {
             if options.depth > MAX_WORKFLOW_DEPTH {
                 return Err(too_deep(&wf.id));
             }
+        } else {
+            options.only_try = wf.workflow.never_store;
         }
+        options.never_store |= wf.workflow.never_store;
+        let never = options.never_store;
         // Under way until it ends, whoever started it: the process is not frozen meanwhile.
         let _work = options.parent.is_none().then(|| crate::freeze().work());
         let start = std::time::Instant::now();
@@ -1695,9 +1716,11 @@ impl Engine {
         }
         // A step that calls a workflow gives it a request made of its inputs.
         let kept = match &path {
-            Some(_) => keep_input(given.get("body").unwrap_or(&Value::Null)),
-            None => keep_request(&given),
+            Some(_) => keep_input(given.get("body").unwrap_or(&Value::Null), never),
+            None => keep_request(&given, never),
         };
+        let held =
+            !never && (options.plan.as_ref()).is_some_and(|plan| plan.holds_answer_of(&wf.id));
         let outcome = self.run_workflow_held(wf, &given, options).await;
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         let node = path.as_ref().map(|_| wf.id.as_str());
@@ -1715,7 +1738,11 @@ impl Engine {
             within,
             branch,
         });
-        keep_ended(kept, outcome.as_ref());
+        match &outcome {
+            // It read a step with `neverStore`: the run keeps the size of its answer.
+            Ok(answer) if held && kept.is_some() => keep_ended(kept, Ok(&never_stored(answer))),
+            outcome => keep_ended(kept, outcome.as_ref()),
+        }
         outcome
     }
 
@@ -1755,19 +1782,27 @@ impl Engine {
     ) -> Result<Value, BlokError> {
         options.ends = timeout::ends(wf, options, self.clock.now_ms());
         if self.commits_once(options) {
-            let ran = self.run_one_commit(wf, given, options).await;
-            if let Some(outcome) = ran {
-                return outcome;
-            }
+            let passing = match self.run_one_commit(wf, given, options).await {
+                Ok(outcome) => return outcome,
+                Err(passing) => passing,
+            };
             if let (Some(run), Some(db)) = (&options.made_up, &self.sql) {
                 run.claim_on(db.as_ref()).await?;
             }
+            if wf.workflow.continuous {
+                // The next pass is its next try (ADR 0083).
+                return Err(passing);
+            }
+        }
+        if options.parent.is_none() && options.fence.is_some() && is_never_stored(given) {
+            return Err(self.end_unkept(wf, options).await);
         }
         let scope = match self.workflow_scope(wf, given, options) {
             Ok(scope) => scope,
             // A run the journal holds already ends here: left open, it would be claimed and
             // refused again until it was taken for one that never ends.
             Err(err) => {
+                let err = as_told(options, err);
                 let end = self.record_run_finish(options, RunStatus::Failed, None, Some(&err));
                 end.await?;
                 return Err(err);
@@ -1808,33 +1843,48 @@ impl Engine {
             && options.plan.as_ref().is_some_and(|plan| plan.one_commit())
     }
 
-    /// Runs a workflow whose one change is one commit, without the journal. `None` when it failed
-    /// for a passing reason (a busy database, a lost worker) with nothing committed: the caller
+    /// Runs a workflow whose one change is one commit, without the journal. An outer error when it
+    /// failed for a passing reason (a busy database, a lost worker) with nothing committed: the caller
     /// then runs it again as a journaled run, which retries it as any durable run.
     async fn run_one_commit(
         &self,
         wf: &LoadedWorkflow,
         given: &Value,
         options: &mut CallOptions,
-    ) -> Option<Result<Value, BlokError>> {
+    ) -> Result<Result<Value, BlokError>, BlokError> {
         let scope = match self.workflow_scope(wf, given, options) {
             Ok(scope) => scope,
-            Err(err) => return Some(Err(err)),
+            Err(err) => return Ok(Err(err)),
         };
         let once = OneCommit::of(options.made_up.clone());
         options.one_commit = Some(once.clone());
         let outcome = self.execute_workflow_body(wf, scope, options).await;
         options.one_commit = None;
         match outcome {
-            Err(err) if err.retryable && !once.committed() => None,
-            outcome => Some(outcome),
+            Err(err) if err.retryable && !once.committed() => Err(err),
+            outcome => Ok(outcome),
         }
+    }
+
+    /// Ends a run a crash cut short whose workflow has `neverStore`: nothing has its request, so it
+    /// cannot go on. What its steps did stays, and its rows say which ones ended.
+    async fn end_unkept(&self, wf: &LoadedWorkflow, options: &CallOptions) -> BlokError {
+        let run_id = options.run_id.as_deref().unwrap_or_default();
+        // One that was stopped ends as such.
+        let err = match &options.unwinding {
+            Some(stopped) => unwound_error(stopped),
+            None => rerun::input_not_kept(run_id),
+        };
+        self.end_failed(&wf.id, Vec::new(), err, options).await
     }
 
     /// The input an open run stores: credential headers and cookies only when its workflow reads
     /// them, so a retry sees them (BLOK-148) and a run that never needs them never stores them; a
     /// header the project never stores, not even then (BLOK-238).
     fn stored_input(&self, wf: &LoadedWorkflow, given: &Value) -> Value {
+        if wf.workflow.never_store {
+            return never_stored(given);
+        }
         let text = serde_json::to_string(&wf.workflow).unwrap_or_default();
         let reads = |what: &str| text.contains(what);
         let mut input = open_run_input(given, reads("request.headers"), reads("request.cookies"));
@@ -2134,6 +2184,15 @@ impl Engine {
             (Ok(()), None) => {}
         }
 
+        if resumed_unkept(options) && answer_lost(&wf.workflow, &scope) {
+            // Only its caller, which a crash took, was to have this answer.
+            let lost = never_stored(&Value::Null);
+            self.record_run_finish(options, RunStatus::Completed, Some(&lost), None)
+                .await
+                .map_err(|err| self.still_running(options, err))?;
+            return Ok(lost);
+        }
+
         // Headers, cookies, page and redirect for the http answer; a parent workflow gets the
         // bare result.
         let http = match (&wf.workflow.response, &options.parent) {
@@ -2177,6 +2236,11 @@ impl Engine {
         err: BlokError,
         options: &CallOptions,
     ) -> BlokError {
+        let err = if err.code == CODE_WORKFLOW_SUSPENDED && options.only_try {
+            cannot_wait(wf_id)
+        } else {
+            as_told(options, err)
+        };
         if err.code == CODE_WORKFLOW_SUSPENDED {
             return match self.suspend_run(options, &err).await {
                 Ok(()) => err,
@@ -2243,7 +2307,8 @@ impl Engine {
         };
         let message = format!(
             "Run \"{}\" did not finish yet and will on a later attempt: {}",
-            fence.run_id, cause.message
+            fence.run_id,
+            cause.told()
         );
         BlokError::new(
             CODE_RUN_RETRYING,
@@ -2313,6 +2378,10 @@ impl Engine {
         let (Some(journal), Some(fence)) = (&self.journal, &options.fence) else {
             return Ok(false);
         };
+        if options.only_try {
+            // Another try would read a request nothing stored (ADR 0083).
+            return Ok(false);
+        }
         if !err.retryable {
             return Ok(false);
         }
@@ -2535,11 +2604,16 @@ impl Engine {
         self.note_end(journal, &fence.run_id, (status, err), options)
             .await;
         let err_msg = err.map(ToString::to_string);
+        let unkept = (options.plan.as_ref())
+            .is_some_and(|plan| plan.answer_not_stored())
+            .then(|| output.filter(|output| !is_never_stored(output)))
+            .flatten()
+            .map(never_stored);
         journal
             .complete_run(
                 fence,
                 status,
-                output,
+                unkept.as_ref().or(output),
                 err_msg.as_deref(),
                 self.clock.now_ms(),
             )
@@ -2865,7 +2939,7 @@ impl Engine {
         };
         if let (Some(journal), Some(fence)) = (&self.journal, &options.fence) {
             journal
-                .save_step(fence, &caught_key(options, step), &error)
+                .save_step(fence, &caught_key(options, step), &stored_error(&err))
                 .await?;
         }
         self.go_on(wf_id, step, &catch.name, error, scope, undos, options)
@@ -2976,18 +3050,7 @@ impl Engine {
             self.close_step_deadline(options, key).await?;
         }
 
-        if step.undo.is_some()
-            && let (Some(journal), Some(fence)) = (&self.journal, &options.fence)
-        {
-            match options.transaction.as_ref().and_then(TxBlock::running) {
-                Some(block) => block.hold_undo(&undo_key(options, &step.name), &output),
-                None => {
-                    journal
-                        .record_undo(fence, &undo_key(options, &step.name), &output)
-                        .await?;
-                }
-            }
-        }
+        self.keep_undo(step, &output, options).await?;
         set_output(step, scope, output, refused);
         if let Some(undo_steps) = trial::to_undo(step, options) {
             undos.push(UndoRecord {
@@ -2999,6 +3062,32 @@ impl Engine {
         }
         scope.alias("prev", &step.name);
         Ok(())
+    }
+
+    /// Keeps what the `undo` of a finished step reads of it.
+    async fn keep_undo(
+        &self,
+        step: &Step,
+        output: &Value,
+        options: &CallOptions,
+    ) -> Result<(), BlokError> {
+        let (Some(_), Some(journal), Some(fence)) = (&step.undo, &self.journal, &options.fence)
+        else {
+            return Ok(());
+        };
+        let plan = options.plan.as_ref();
+        let unkept = (holds_back(step, options)
+            || plan.is_some_and(|plan| plan.holds_answer_of(&step.node)))
+        .then(|| never_stored(output));
+        let payload = unkept.as_ref().unwrap_or(output);
+        let key = undo_key(options, &step.name);
+        match options.transaction.as_ref().and_then(TxBlock::running) {
+            Some(block) => {
+                block.hold_undo(&key, payload);
+                Ok(())
+            }
+            None => journal.record_undo(fence, &key, payload).await,
+        }
     }
 
     /// Records when a step with a `deadline` is due (CLOUD-34); its journal key, if any.
@@ -3144,10 +3233,14 @@ impl Engine {
         if !of_items.is_some_and(|catch| catch.takes(&err.code)) {
             return Err((err, true));
         }
-        let mut error = error_as_scope_value(&err);
-        error["index"] = json!(idx);
+        let indexed = |mut error: Value| {
+            error["index"] = json!(idx);
+            error
+        };
+        let error = indexed(error_as_scope_value(&err));
         if let Some((journal, fence)) = journal {
-            let saved = journal.save_step(fence, &key, &error).await;
+            let kept = indexed(stored_error(&err));
+            let saved = journal.save_step(fence, &key, &kept).await;
             saved.map_err(ends_all)?;
         }
         Ok(ItemEnd::Refused(error))
@@ -3245,16 +3338,16 @@ impl Engine {
             as_step: parent_options.trial.is_some(),
             trial: parent_options.trial.clone(),
             stream: Self::step_stream(wf_id, step, scope, parent_options)?,
-            ..CallOptions::default()
+            ..unkept_options(step, scope, parent_options)
         };
+        let never_store = child_opts.never_store;
         self.plain_in_time(parent_options)?;
-        let output = self
+        let called = self
             .call_with_options(&step.node, payload, child_opts)
-            .await?;
-        // `ValidationLayer` checks a node's output against the step's; a sub-workflow's, here.
+            .await;
+        let output = called.map_err(|err| if never_store { err.into_private() } else { err })?;
         match &step.output {
-            Some(schema) if is_subworkflow => validate_and_apply_defaults(schema, output)
-                .map_err(|msg| BlokError::invalid_output(msg, &step.node)),
+            Some(schema) if is_subworkflow => as_declared(schema, output, step, parent_options),
             _ => Ok(output),
         }
     }
@@ -3717,6 +3810,85 @@ fn child_prefix_options(options: &CallOptions, segment: &str) -> CallOptions {
     cloned
 }
 
+/// What the journal keeps of an error a `catch` took.
+fn stored_error(err: &BlokError) -> Value {
+    error_as_scope_value(&err.to_store())
+}
+
+/// The error of a run or a step whose values are not stored, for whoever stores or logs it.
+fn as_told(options: &CallOptions, err: BlokError) -> BlokError {
+    if options.never_store {
+        err.into_private()
+    } else {
+        err
+    }
+}
+
+/// Whether this execution goes on with a run that may miss an output it did not store.
+fn resumed_unkept(options: &CallOptions) -> bool {
+    options.fence.as_ref().is_some_and(|f| f.generation > 1)
+        && options.plan.as_ref().is_some_and(|plan| plan.holds_back())
+}
+
+/// Whether no value of the step is stored: it has `neverStore`, or the workflow it is in or the one
+/// it runs has.
+fn holds_back(step: &Step, options: &CallOptions) -> bool {
+    let plan = options.plan.as_ref();
+    options.never_store
+        || step.never_store
+        || plan
+            .and_then(|plan| plan.workflow(&step.node))
+            .is_some_and(|wf| wf.workflow.never_store)
+}
+
+/// What `neverStore` means for one call of the step (ADR 0083).
+fn unkept_options(step: &Step, scope: &Scope, options: &CallOptions) -> CallOptions {
+    let lost = |root: &str| scope.get_root(root).is_some_and(is_never_stored);
+    CallOptions {
+        never_store: holds_back(step, options),
+        only_try: options.only_try,
+        lost_input: resumed_unkept(options) && step_reads(step, &lost),
+        ..CallOptions::default()
+    }
+}
+
+/// The output of a sub-workflow, checked against the step's: `ValidationLayer` checks a node's.
+fn as_declared(
+    schema: &JsonSchema,
+    output: Value,
+    step: &Step,
+    options: &CallOptions,
+) -> Result<Value, BlokError> {
+    if resumed_unkept(options) && is_never_stored(&output) {
+        return Ok(output);
+    }
+    validate_and_apply_defaults(schema, output)
+        .map_err(|msg| BlokError::invalid_output(msg, &step.node))
+}
+
+/// Whether what `workflow` answers reads an output that was not stored.
+fn answer_lost(workflow: &Workflow, scope: &Scope) -> bool {
+    let lost = |root: &str| scope.get_root(root).is_some_and(is_never_stored);
+    let result = match &workflow.result {
+        Some(result) => reads_name(result, &lost),
+        None => lost("prev"),
+    };
+    let response = workflow.response.as_ref();
+    let response = response.and_then(|response| serde_json::to_value(response).ok());
+    result || response.is_some_and(|response| reads_name(&response, &lost))
+}
+
+/// A run nothing can resume has no later (ADR 0083); the checker refuses what waits, and this is
+/// for a node that does so by itself.
+fn cannot_wait(wf_id: &str) -> BlokError {
+    BlokError::new(
+        "never_store_cannot_wait",
+        "The workflow has \"neverStore\", so its run cannot stop and go on later.",
+        wf_id,
+        ErrorCategory::Configuration,
+    )
+}
+
 fn error_as_scope_value(err: &BlokError) -> Value {
     let mut map = Map::new();
     map.insert("code".to_owned(), Value::String(err.code.clone()));
@@ -3803,7 +3975,7 @@ fn untraced_segment(options: &CallOptions, now_ms: u64) -> Option<TraceContext> 
 fn stuck_error(cause: &BlokError, undo: &str) -> BlokError {
     BlokError::new(
         cause.code.clone(),
-        format!("{} ({undo})", cause.message),
+        format!("{} ({undo})", cause.told()),
         cause.node.clone(),
         cause.category,
     )

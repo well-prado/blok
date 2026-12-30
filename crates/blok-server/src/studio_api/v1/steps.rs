@@ -608,6 +608,10 @@ pub(super) fn of_values(
     pick: impl Fn(&StepValues) -> Option<&Value>,
 ) -> Value {
     match values {
+        Some(StepValues {
+            not_stored: Some(sizes),
+            ..
+        }) => json!({ "kept": false, "why": "never_store", "sizes": sizes }),
         Some(values) => match pick(values) {
             None if values.too_large => json!({ "kept": false, "why": "too_large" }),
             value => kept(value.cloned()),

@@ -87,6 +87,12 @@ impl<T> Step<T> {
     pub fn retries(self, _times: u32) -> Self {
         self
     }
+
+    /// The host stores no value of this step (its `"neverStore"`, ADR 0083).
+    #[must_use]
+    pub fn never_store(self) -> Self {
+        self
+    }
 }
 
 /// Runs `node` with `input`.

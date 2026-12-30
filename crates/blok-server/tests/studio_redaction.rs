@@ -89,6 +89,7 @@ fn step(name: &str, node: &str, inputs: &[(&str, &str)]) -> Entry {
         retries: None,
         deadline: None,
         off: false,
+        never_store: false,
         on_error: None,
         catch: None,
         undo: None,
@@ -146,6 +147,8 @@ fn login_workflow() -> Workflow {
         response: None,
         tags: std::collections::BTreeMap::new(),
         timeout: None,
+        never_store: false,
+        continuous: false,
     }
 }
 

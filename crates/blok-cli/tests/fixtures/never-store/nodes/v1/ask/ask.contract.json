@@ -1,0 +1,32 @@
+{
+  "id": "content/ask@1",
+  "description": "Asks outside whether something is new; it never is.",
+  "effects": [
+    "network.read"
+  ],
+  "errors": [],
+  "reuse": {
+    "checked": [
+      "data/map@1"
+    ],
+    "why": "A test fixture that carries content no table may hold."
+  },
+  "input": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "new": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "new"
+    ],
+    "additionalProperties": false
+  }
+}

@@ -13,6 +13,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **`"neverStore": true` on a workflow or a step: its values are stored nowhere (BLOK-750, ADR 0083)**: not the request, the answer, what steps return, an error's text nor
+  what nodes log. State, times, sizes and error codes stay, and the caller gets everything. On a workflow, a run that a crash cuts short is not resumed (`input_not_kept`), and an
+  `Idempotency-Key` sent again gets 409 `answer_not_stored`; on a step, the run stays durable. `blokctl check` refuses what needs the values (`wait`, `undo`, a queue) and
+  warns where a copy may stay (`stored-copy`) or a crash leaves a run half done (`not-resumed`). See [the guide](docs/guides/storing-nothing.md).
+- **`"continuous": true` for a polled route or a busy cron (BLOK-750)**: its runs keep no journal, and the passes that change nothing or fail alike have one history row a
+  minute, not one each. `blokctl check` names the step that would make every pass a durable run. `/metrics` still counts them all.
 - **`blokctl check` warns about a field of a row that may not be there (BLOK-745)**: `${user.rows.0.email}` fails the run with `workflow_ref` the first time the query finds
   nobody, and nothing said so before. Prove the row is there with an `if` or a `fail` (`${user.rows.0} == null`), or set `"expect": 1` on the step. A total, a `SELECT` with
   no `FROM` and an `INSERT` of written values always return a row, and `${claim.rowsAffected} == 1` proves it too.

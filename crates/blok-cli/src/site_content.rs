@@ -95,6 +95,11 @@ const PAGES: &[(&str, &str, &str)] = &[
     ),
     ("guides-pausing", "guides/pausing.md", "Background work"),
     (
+        "guides-storing-nothing",
+        "guides/storing-nothing.md",
+        "Background work",
+    ),
+    (
         "guides-running-again",
         "guides/running-again.md",
         "Background work",

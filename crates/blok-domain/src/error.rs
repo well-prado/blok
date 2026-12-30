@@ -68,11 +68,17 @@ pub struct BlokErrorExtra {
     /// How many attempts the failed step's own `retries` allows its run; never on the wire.
     #[serde(skip)]
     pub attempts: Option<u32>,
+    /// It came from a step or a workflow with `neverStore`: its text is only for the caller.
+    #[serde(skip)]
+    pub private: bool,
 }
+
+/// Said where the text of such an error would be stored or logged.
+pub const NEVER_STORED_TEXT: &str = "The text of this error is not stored (\"neverStore\").";
 
 /// Canonical error carried across `blok-domain`, `blok-engine`, `blok-http`, gRPC, WASI, N-API, and `PyO3`.
 #[derive(Debug, Clone, PartialEq, Error, Serialize, Deserialize)]
-#[error("[{code}] ({node}): {message}")]
+#[error("[{code}] ({node}): {}", self.told())]
 pub struct BlokError {
     pub code: String,
     pub message: String,
@@ -185,6 +191,51 @@ impl BlokError {
     pub fn retry_after_ms(&self) -> Option<u64> {
         let details = self.extra.as_ref()?.details.as_ref()?;
         details.get(RETRY_AFTER_MS)?.as_u64()
+    }
+
+    /// Marks the error of a step or a workflow with `neverStore` (ADR 0083): whoever stores or logs
+    /// it shows its code and node ([`Self::told`], `Display`), and its caller still gets it whole.
+    /// One the run itself raises says nothing of its values and stays as it is.
+    #[must_use]
+    pub fn into_private(mut self) -> Self {
+        if self.node == RUN_NODE {
+            return self;
+        }
+        self.extra.get_or_insert_with(Default::default).private = true;
+        self
+    }
+
+    #[must_use]
+    pub fn is_private(&self) -> bool {
+        self.extra.as_ref().is_some_and(|extra| extra.private)
+    }
+
+    /// Its message, as it may be stored and logged.
+    #[must_use]
+    pub fn told(&self) -> &str {
+        if self.is_private() {
+            NEVER_STORED_TEXT
+        } else {
+            &self.message
+        }
+    }
+
+    /// The error as it may be stored: a private one without its text, details and causes, but for
+    /// how long to wait before the next try.
+    #[must_use]
+    pub fn to_store(&self) -> Self {
+        if !self.is_private() {
+            return self.clone();
+        }
+        let mut stored = Self {
+            message: NEVER_STORED_TEXT.to_owned(),
+            extra: None,
+            ..self.clone()
+        };
+        if let Some(wait) = self.retry_after_ms() {
+            stored = stored.with_retry_after_ms(wait);
+        }
+        stored
     }
 
     /// Lets the run make `attempts` attempts on this error: a step's own `retries` (BLOK-377). A
@@ -365,7 +416,7 @@ impl BlokError {
     pub fn run_timeout(run: Option<&str>, after: Option<&Self>) -> Self {
         let run = run.map_or_else(|| "The run".to_owned(), |id| format!("Run \"{id}\""));
         let last = after.map_or_else(String::new, |err| {
-            format!(" It had failed with \"{}\": {}", err.code, err.message)
+            format!(" It had failed with \"{}\": {}", err.code, err.told())
         });
         Self::new(
             CODE_RUN_TIMEOUT,

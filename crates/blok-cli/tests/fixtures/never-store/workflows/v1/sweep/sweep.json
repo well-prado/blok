@@ -1,0 +1,20 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "sweep",
+  "description": "The sweep route of the neverStore tests.",
+  "trigger": {
+    "cron": {
+      "schedule": "* * * * * *"
+    }
+  },
+  "continuous": true,
+  "steps": [
+    {
+      "name": "ask",
+      "node": "content/ask@1"
+    }
+  ],
+  "result": {
+    "new": "${ask.new}"
+  }
+}

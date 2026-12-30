@@ -176,6 +176,7 @@ fn lower_workflow(
         timeout,
         trigger,
         tags,
+        flags,
     } = options.map_or_else(|| Ok(Options::default()), workflow_options)?;
     let mut ir = json!({ "name": title.unwrap_or_else(|| name.to_owned()), "steps": steps });
     if !trigger.is_empty() {
@@ -186,6 +187,9 @@ fn lower_workflow(
     }
     if let Some(timeout) = timeout {
         ir["timeout"] = timeout;
+    }
+    for (flag, on) in flags {
+        ir[flag] = on;
     }
     if let Some(result) = result {
         ir["result"] = result;
@@ -217,6 +221,8 @@ struct Options {
     timeout: Option<Value>,
     trigger: Map<String, Value>,
     tags: Option<Value>,
+    /// `neverStore` and `continuous`.
+    flags: Map<String, Value>,
 }
 
 fn workflow_options(expr: &Expression<'_>) -> Lowered<Options> {
@@ -239,10 +245,22 @@ fn workflow_options(expr: &Expression<'_>) -> Lowered<Options> {
                 });
             }
             "tags" => options.tags = Some(plain_object(value)?),
+            "neverStore" | "continuous" => match value.get_inner_expression() {
+                Expression::BooleanLiteral(on) if on.value => {
+                    options.flags.insert(key, json!(true));
+                }
+                Expression::BooleanLiteral(_) => {}
+                _ => {
+                    return refuse(
+                        value.span(),
+                        "`neverStore` and `continuous` are true or false",
+                    );
+                }
+            },
             _ => {
                 return refuse(
                     value.span(),
-                    "a workflow takes id, name, timeout, trigger and tags",
+                    "a workflow takes id, name, timeout, trigger, tags, neverStore and continuous",
                 );
             }
         }
@@ -661,7 +679,8 @@ impl Lower<'_> {
         let Some(options) = options else {
             return Ok(step);
         };
-        let usage = "a step's options are `{ undo: (out) => step(..), retries: 0 }`";
+        let usage =
+            "a step's options are `{ undo: (out) => step(..), retries: 0, neverStore: true }`";
         let Expression::ObjectExpression(object) = options.get_inner_expression() else {
             return refuse(options.span(), usage);
         };
@@ -676,6 +695,11 @@ impl Lower<'_> {
                         return refuse(value.span(), usage);
                     };
                     step["retries"] = json!(times);
+                }
+                ("neverStore", Expression::BooleanLiteral(on)) => {
+                    if on.value {
+                        step["neverStore"] = json!(true);
+                    }
                 }
                 _ => return refuse(value.span(), usage),
             }
@@ -1320,6 +1344,26 @@ mod tests {
             assert_eq!(rust.ir["timeout"], ir);
             assert_eq!(lower_ts(&ts)?, rust.ir);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn what_is_not_stored_lowers_alike_in_both_languages() -> Result<(), String> {
+        let rust = RUST.replacen("#[workflow(", "#[workflow(never_store, continuous, ", 1);
+        let rust = rust.replacen(".retries(0)", ".never_store()", 1);
+        let ts = TS.replacen(
+            "trigger:",
+            "neverStore: true, continuous: true, trigger:",
+            1,
+        );
+        let ts = ts.replacen("retries: 0", "neverStore: true", 1);
+        let mut rust = crate::file(&rust).map_err(|e| e.to_string())?.remove(0);
+        rust.resolve(ids).map_err(|e| e.to_string())?;
+        assert_eq!(rust.ir["neverStore"], true);
+        assert_eq!(rust.ir["continuous"], true);
+        let steps = rust.ir["steps"].to_string();
+        assert!(steps.contains(r#""neverStore":true"#), "{steps}");
+        assert_eq!(lower_ts(&ts)?, rust.ir);
         Ok(())
     }
 

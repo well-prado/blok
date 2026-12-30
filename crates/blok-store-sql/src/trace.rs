@@ -98,9 +98,10 @@ impl TraceQueue {
     /// Whether an idle run of `workflow` is the first in [`IDLE_EVERY_MS`] (BLOK-557): a cron of
     /// every second that finds nothing to do wrote 86,400 runs a day.
     fn is_idle_due(&self, workflow: &str, at_ms: u64) -> bool {
-        if self.plain_per_second.load(Ordering::Relaxed) == 0 {
-            return true;
-        }
+        self.plain_per_second.load(Ordering::Relaxed) == 0 || self.is_minute_due(workflow, at_ms)
+    }
+
+    fn is_minute_due(&self, workflow: &str, at_ms: u64) -> bool {
         let mut kept = lock(&self.idle_kept);
         let last = kept.get(workflow);
         let due = last.is_none_or(|last| at_ms.abs_diff(*last) >= IDLE_EVERY_MS);
@@ -112,6 +113,11 @@ impl TraceQueue {
 
     fn keeps(&self, run: &TraceRun) -> bool {
         let (workflow, at_ms) = (run.workflow_id.as_str(), run.started_at_ms);
+        if run.facts.continuous && (run.facts.idle || !run.ok) {
+            // One a minute of the still passes and of each error, however slow (ADR 0083).
+            let code = run.error_code.as_deref().unwrap_or_default();
+            return self.is_minute_due(&format!("{workflow} {code}"), at_ms);
+        }
         stands_out(run)
             || (!run.facts.idle || self.is_idle_due(workflow, at_ms))
                 && self.has_place(workflow, at_ms)

@@ -18,13 +18,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
+use blok_domain::never_store::is_never_stored;
 use blok_domain::{BlokError, CODE_WORKFLOW_SUSPENDED, DB_READ, DB_TOUCH, Principal, UnitKind};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::context::CallOptions;
-use crate::engine::Engine;
-use crate::layers::{Next, StepCall, StepFailure, StepLayer, StepOutcome};
+use crate::engine::{CODE_INPUT_NOT_KEPT, Engine};
+use crate::layers::{
+    CODE_OUTPUT_NOT_KEPT, Next, StepCall, StepFailure, StepLayer, StepOutcome, runs_again,
+};
+use crate::plan::RunPlan;
 use crate::ports::{
     Clock, FixedClock, RUN_LEASE_MS, RunCancel, RunEventKind, RunJournal, RunLease, RunRecord,
     RunStatus, SignalTarget,
@@ -404,8 +408,11 @@ impl StepLayer for FaultLayer {
             Act::Twice => {
                 let again = req.copy();
                 let layers = next.layers;
-                Next::new(layers).run(req).await?;
-                Next::new(layers).run(again).await
+                let first = Next::new(layers).run(req).await?;
+                let second = Next::new(layers).run(again).await?;
+                // The journal knows that a step with `neverStore` ran, not what it returned.
+                let unkept = is_never_stored(&second.output);
+                Ok(if unkept { first } else { second })
             }
             // The block already holds the database: its commit would be refused, so it ends as if
             // it had stopped here.
@@ -457,7 +464,8 @@ impl StepLayer for LedgerLayer {
                 state.children.push(child);
             }
         }
-        let counts = contract.kind == UnitKind::Node && contract.changes_state();
+        let again = req.options.never_store && runs_again(contract, &req.input);
+        let counts = contract.kind == UnitKind::Node && contract.changes_state() && !again;
         // Only the database takes back what a block did.
         let only_db = contract
             .effects
@@ -581,6 +589,11 @@ pub async fn run_with_faults_on(
         let expected = match plan {
             FaultPlan::Fail(_) | FaultPlan::UndoTwice(_) => None,
             FaultPlan::Cancel(_) if kit.state().stopped => Some((Some(RunStatus::Cancelled), None)),
+            FaultPlan::CrashBefore(_) | FaultPlan::CrashAfter(_) | FaultPlan::LoseLease(_)
+                if ends_unkept(kit, &engine, &run_id).await? =>
+            {
+                None
+            }
             _ => Some((base_status, base_output.clone())),
         };
         let outcome = check(kit, &engine, plan, &run_id, expected).await?;
@@ -590,6 +603,21 @@ pub async fn run_with_faults_on(
         report.outcomes.push(outcome);
     }
     Ok(report)
+}
+
+/// Whether a crash ended the run as `neverStore` says it does (ADR 0083): failed, once, for want of
+/// what it did not store.
+async fn ends_unkept(kit: &FaultKit, engine: &Engine, run_id: &str) -> Result<bool, BlokError> {
+    let Some(run) = kit.journal().get_run(run_id).await? else {
+        return Ok(false);
+    };
+    let holds_back = |plan: &Arc<RunPlan>| plan.holds_back();
+    let error = run.error.unwrap_or_default();
+    let codes = [CODE_INPUT_NOT_KEPT, CODE_OUTPUT_NOT_KEPT];
+    Ok(engine.plan(&run.workflow_id).is_some_and(holds_back)
+        && codes
+            .iter()
+            .any(|code| error.starts_with(&format!("[{code}]"))))
 }
 
 fn not_followed(kit: &FaultKit) -> Vec<String> {

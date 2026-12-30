@@ -1,0 +1,55 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "plain",
+  "description": "The plain route of the neverStore tests.",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/plain/:id",
+      "auth": {
+        "mode": "public"
+      },
+      "idempotency": {}
+    }
+  },
+  "steps": [
+    {
+      "name": "read",
+      "node": "content/read@1",
+      "inputs": {
+        "text": "${request.body.text}|${request.query.q}|${request.headers.x-note}|${request.params.id}"
+      }
+    },
+    {
+      "transaction": "both",
+      "steps": [
+        {
+          "name": "again",
+          "node": "content/read@1",
+          "inputs": {
+            "text": "${read.text}"
+          }
+        },
+        {
+          "name": "save",
+          "node": "content/save@1",
+          "inputs": {
+            "id": "a",
+            "text": "${again.text}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "send",
+      "node": "content/send@1",
+      "inputs": {
+        "id": "a",
+        "text": "${save.text}"
+      }
+    }
+  ],
+  "result": {
+    "text": "${send.text}"
+  }
+}

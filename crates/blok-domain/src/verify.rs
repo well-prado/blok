@@ -27,12 +27,17 @@
 //! - `kept-writes`: a step inside a `transaction` block whose node keeps its writes on an error
 //!   (contract `keepsWrites`): the error rolls the whole block back,
 //!   and the write that had to stay (a counted login try) with it.
+//! - `stored-copy`: content of `neverStore` (ADR 0083) goes where BLOK stores it: through a step
+//!   without it, a queue, a stream or a child run, or the stored request.
+//! - `not-resumed`: a workflow with `neverStore` leaves more than one thing behind, one after the
+//!   other, and a crash between them leaves it half done.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use crate::contract::{NodeContract, step_raises};
 use crate::ir::{Branch, Entry, HttpTrigger, OnTimeout, Step, WaitEntry, Workflow};
+use crate::never_store::{self, RULE_NOT_RESUMED, RULE_STORED_COPY};
 use crate::problem::Problem;
 use crate::schema::{JsonSchema, SchemaType};
 
@@ -90,6 +95,8 @@ impl Finding {
             RULE_WAIT_FOREVER => "Give the wait a \"timeout\".",
             RULE_BLOCKED_STREAM => "Set \"maxAttempts\" on the stream trigger.",
             RULE_KEPT_WRITES => "Move the step out of the \"transaction\" block.",
+            RULE_STORED_COPY => "Give the step \"neverStore\" too, or pass a reference.",
+            RULE_NOT_RESUMED => "Make its changes one \"transaction\" block.",
             _ => "Take it out, or give the \"fail\" before it an \"if\".",
         };
         let mut problem = Problem::new(self.rule, hint, self.to_string()).warning();
@@ -141,9 +148,14 @@ pub fn verify_workflows(
 ) -> Vec<Finding> {
     let contract = |id: &str| contracts.get(id);
     let units = Units::new(workflows, &contract);
+    let effects = |id: &str| contracts.get(id).map(|c| c.effects.clone());
     let each = workflows.iter();
     let mut findings: Vec<Finding> = each
-        .flat_map(|(id, workflow)| verify_one(id, workflow, &units))
+        .flat_map(|(id, workflow)| {
+            let mut found = verify_one(id, workflow, &units);
+            found.extend(never_store::findings(id, workflow, workflows, &effects));
+            found
+        })
         .collect();
     findings.sort();
     findings.dedup();
@@ -164,7 +176,12 @@ pub fn verify_workflow<'a>(
 ) -> Vec<Finding> {
     let units = Units::new(workflows, contract);
     let own = workflows.iter().find(|(known, _)| known == id);
-    let mut findings = own.map_or_else(Vec::new, |(id, wf)| verify_one(id, wf, &units));
+    let effects = |id: &str| contract(id).map(|c| c.effects.clone());
+    let mut findings = own.map_or_else(Vec::new, |(id, wf)| {
+        let mut found = verify_one(id, wf, &units);
+        found.extend(never_store::findings(id, wf, workflows, &effects));
+        found
+    });
     findings.sort();
     findings.dedup();
     findings
@@ -810,6 +827,8 @@ mod tests {
             response: None,
             tags: std::collections::BTreeMap::new(),
             timeout: None,
+            never_store: false,
+            continuous: false,
         });
         verify_workflows(&[("workflows/pay@1".to_owned(), workflow)], &contracts())
     }
@@ -1057,6 +1076,8 @@ mod tests {
             response: None,
             tags: std::collections::BTreeMap::new(),
             timeout: None,
+            never_store: false,
+            continuous: false,
         }
     }
 }

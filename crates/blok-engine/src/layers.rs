@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use blok_domain::never_store::{is_never_stored, json_bytes, never_stored};
 use blok_domain::{
     BlokError, NodeContract, Span, UnitKind, normalize_json_in_place, validate_and_apply_defaults,
 };
@@ -23,6 +24,78 @@ use crate::ports::{
     SystemClock,
 };
 use crate::run_trace::{keep_ended, keep_input};
+use crate::telling::NodeLine;
+
+/// A step of a resumed run reads an output that `neverStore` kept out of the journal, and did not
+/// run before.
+pub const CODE_OUTPUT_NOT_KEPT: &str = "output_not_kept";
+
+const HTTP: &str = "http/request@1";
+
+/// Whether running the node again changes nothing: what a resumed run does with a step that has
+/// `neverStore`, as nothing of it is stored (ADR 0083).
+pub(crate) fn runs_again(contract: &NodeContract, input: &Value) -> bool {
+    let method = input.get("method").and_then(Value::as_str);
+    let gets = method.is_none_or(|m| ["get", "head"].iter().any(|g| m.eq_ignore_ascii_case(g)));
+    contract.kind == UnitKind::Node && (!contract.leaves_a_change() || contract.id == HTTP && gets)
+}
+
+/// How a step ends that would run on an input a crash took away; `None` when it has its input. One
+/// that only reads is passed by, as nothing may need it: whatever does ends here in its turn.
+pub(crate) fn without_input(req: &StepCall) -> Option<Result<StepOutcome, StepFailure>> {
+    if !req.options.lost_input {
+        return None;
+    }
+    // A method that is not there may be what was lost.
+    let method = req.contract.id != HTTP || req.input.get("method").is_some();
+    if method && runs_again(&req.contract, &req.input) {
+        return Some(Ok(StepOutcome {
+            output: never_stored(&Value::Null),
+            attempts: 0,
+        }));
+    }
+    let step = req.options.key.as_deref().unwrap_or_default();
+    let error = BlokError::new(
+        CODE_OUTPUT_NOT_KEPT,
+        format!(
+            "The run was resumed, and step \"{step}\" reads what a step with \"neverStore\" returned before the crash, which was not stored."
+        ),
+        "engine",
+        blok_domain::ErrorCategory::Conflict,
+    );
+    let error = error.with_retryable(false);
+    Some(Err(StepFailure { error, attempts: 0 }))
+}
+
+/// The lines of a node whose values are not stored: level, call and size, no text nor fields.
+struct SizesOnly(Arc<dyn Logger>);
+
+impl SizesOnly {
+    fn said(bytes: usize) -> String {
+        format!("[not stored: {bytes} bytes] (\"neverStore\")")
+    }
+}
+
+impl Logger for SizesOnly {
+    fn info(&self, message: &str) {
+        self.0.info(&Self::said(message.len()));
+    }
+
+    fn error(&self, message: &str) {
+        self.0.error(&Self::said(message.len()));
+    }
+
+    fn line(&self, mut line: NodeLine) -> Option<NodeLine> {
+        let fields = std::mem::take(&mut line.fields);
+        let fields = if fields.is_empty() {
+            0
+        } else {
+            usize::try_from(json_bytes(&Value::Object(fields))).unwrap_or(usize::MAX)
+        };
+        line.message = Self::said(line.message.len().saturating_add(fields));
+        self.0.line(line)
+    }
+}
 
 /// Whether the run stopped to wait: nothing failed (BLOK-422).
 pub(crate) fn is_waiting(err: &BlokError) -> bool {
@@ -113,7 +186,12 @@ impl<'a> Next<'a> {
             }
             layers = rest;
         }
-        let mut ctx = NodeContext::new(call.contract, Arc::clone(&call.log));
+        let log = if call.options.never_store {
+            Arc::new(SizesOnly(call.log))
+        } else {
+            call.log
+        };
+        let mut ctx = NodeContext::new(call.contract, log);
         ctx.connections = call.connections;
         ctx.step_key = call
             .options
@@ -205,7 +283,7 @@ impl StepLayer for SpanLayer {
         });
         let within = req.options.within.clone();
         let branch = req.options.branch.as_deref().map(str::to_owned);
-        let kept = keep_input(&req.input);
+        let kept = keep_input(&req.input, req.options.never_store);
         let root = req.options.plan.as_ref().map(|plan| plan.root().to_owned());
         let subject = Subject::new(req.options.run_id.clone(), root.unwrap_or_default());
         let start = Instant::now();
@@ -263,12 +341,17 @@ impl StepLayer for ValidationLayer {
         let handler = Arc::clone(&req.handler);
         let contract = handler.contract();
         if contract.kind == UnitKind::Node {
-            let input = std::mem::take(&mut req.input);
-            req.input =
-                validate_and_apply_defaults(&contract.input, input).map_err(|msg| StepFailure {
-                    error: BlokError::invalid_input(msg, &contract.id),
-                    attempts: 0,
+            // On an input that was not stored the node never runs (`without_input`), and what the
+            // journal knows of the step needs none.
+            if !req.options.lost_input {
+                let input = std::mem::take(&mut req.input);
+                req.input = validate_and_apply_defaults(&contract.input, input).map_err(|msg| {
+                    StepFailure {
+                        error: BlokError::invalid_input(msg, &contract.id),
+                        attempts: 0,
+                    }
                 })?;
+            }
             if !contract.implemented {
                 return Err(StepFailure {
                     error: BlokError::not_implemented(&contract.id),
@@ -280,6 +363,10 @@ impl StepLayer for ValidationLayer {
         let declared = req.options.output.take();
         let mut outcome = next.run(req).await?;
         if contract.kind == UnitKind::Node {
+            // What a resumed run reads where an output was not stored is no output.
+            if outcome.attempts == 0 && is_never_stored(&outcome.output) {
+                return Ok(outcome);
+            }
             for schema in std::iter::once(&contract.output).chain(declared.as_deref()) {
                 let output = std::mem::take(&mut outcome.output);
                 outcome.output =
@@ -610,6 +697,26 @@ impl JournalLayer {
             .await
     }
 
+    /// Keeps the output of a step that ended. Of one with `neverStore` (`never`), a replay runs what
+    /// only reads again, and only knows that what acted did.
+    async fn save(
+        &self,
+        fence: &Fence,
+        step_key: &str,
+        output: &Value,
+        (never, effect_free): (bool, bool),
+    ) -> Result<(), BlokError> {
+        match (never, effect_free) {
+            (true, true) => Ok(()),
+            (true, false) => {
+                let marker = never_stored(output);
+                self.journal.save_step(fence, step_key, &marker).await
+            }
+            (false, true) => self.journal.defer_step(fence, step_key, output).await,
+            (false, false) => self.journal.save_step(fence, step_key, output).await,
+        }
+    }
+
     async fn event(
         &self,
         fence: &Fence,
@@ -658,8 +765,12 @@ impl StepLayer for JournalLayer {
             });
         }
         crate::engine::stopped(&req.options, self.clock.now_ms()).map_err(fail)?;
+        if let Some(ended) = without_input(&req) {
+            return ended;
+        }
         let contract = req.handler.contract();
-        let effect_free = contract.kind == UnitKind::Node && !contract.changes_state();
+        let effect_free = contract.kind == UnitKind::Node && !contract.changes_state()
+            || req.options.never_store && runs_again(contract, &req.input);
         if !effect_free && let Some(stopped) = &req.options.unwinding {
             return Err(fail(crate::engine::unwound_error(stopped)));
         }
@@ -676,6 +787,7 @@ impl StepLayer for JournalLayer {
                 .await
                 .map_err(fail)?;
         }
+        let never = req.options.never_store;
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         req.options.handler_called = Some(Arc::clone(&called));
         let outcome = match next.run(req).await {
@@ -689,15 +801,8 @@ impl StepLayer for JournalLayer {
                 };
             }
         };
-        let saved = if effect_free {
-            self.journal
-                .defer_step(&fence, &step_key, &outcome.output)
-                .await
-        } else {
-            self.journal
-                .save_step(&fence, &step_key, &outcome.output)
-                .await
-        };
+        let how = (never, effect_free);
+        let saved = self.save(&fence, &step_key, &outcome.output, how).await;
         saved.map_err(|error| StepFailure {
             error,
             attempts: outcome.attempts,
@@ -738,7 +843,7 @@ impl IdempotencyLayer {
 #[async_trait]
 impl StepLayer for IdempotencyLayer {
     fn applies(&self, req: &StepCall) -> bool {
-        req.options.idempotency_key.is_some()
+        req.options.idempotency_key.is_some() && !req.options.never_store
     }
 
     async fn call(&self, req: StepCall, next: Next<'_>) -> Result<StepOutcome, StepFailure> {
