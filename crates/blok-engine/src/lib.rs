@@ -35,6 +35,7 @@ pub use connection_health::{ConnectionHealth, Refusal, Spent};
 pub use run_trace::fresh_id;
 pub mod runtime;
 mod sealed;
+mod settle;
 mod stdlib;
 mod stop;
 pub use stop::{StopFlag, Stops, stops};

@@ -452,6 +452,7 @@ impl TxStepLayer {
             .start_step(&event(RunEventKind::Started, None), !only_db)
             .await
             .map_err(failure)?;
+        journal.settle(&fence).await.map_err(failure)?;
         let tx = db.begin().await.map_err(failure)?;
         let block = TxBlock::open(Arc::clone(&tx));
         req.options.transaction = Some(block.clone());

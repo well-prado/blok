@@ -766,22 +766,19 @@ impl JournalLayer {
         }
     }
 
-    /// Records that a step with effects starts, and says how often it had. In a run that holds a step with `neverStore`, the
-    /// way it went is stored first (`decisions.rs`): what it read is not, and this may change it.
+    /// Records that a step with effects starts, and says how often it had. What the run read so far
+    /// is stored with it: the effect may change that, and a replay must read the same (BLOK-751). Of a
+    /// step with `neverStore` that is its digest, and the way the run went by it (`decisions.rs`).
     async fn started(
         &self,
         fence: &Fence,
         step_key: &str,
-        options: &CallOptions,
         contract: &NodeContract,
     ) -> Result<u32, BlokError> {
         let earlier = self.earlier_starts(fence, step_key, contract.settling_errors());
         let earlier = earlier.await?;
-        if options.plan.as_ref().is_some_and(|plan| plan.holds_back()) {
-            self.journal.save_steps(fence, &[]).await?;
-        }
-        self.event(fence, step_key, RunEventKind::Started, None)
-            .await?;
+        let started = self.event_of(fence, step_key, RunEventKind::Started, None);
+        self.journal.start_step(&started, true).await?;
         Ok(earlier)
     }
 
@@ -813,15 +810,25 @@ impl JournalLayer {
         detail: Option<String>,
     ) -> Result<(), BlokError> {
         self.journal
-            .append_event(&RunEvent {
-                run_id: fence.run_id.clone(),
-                generation: fence.generation,
-                step_key: step_key.to_owned(),
-                kind,
-                at_ms: self.clock.now_ms(),
-                detail,
-            })
+            .append_event(&self.event_of(fence, step_key, kind, detail))
             .await
+    }
+
+    fn event_of(
+        &self,
+        fence: &Fence,
+        step_key: &str,
+        kind: RunEventKind,
+        detail: Option<String>,
+    ) -> RunEvent {
+        RunEvent {
+            run_id: fence.run_id.clone(),
+            generation: fence.generation,
+            step_key: step_key.to_owned(),
+            kind,
+            at_ms: self.clock.now_ms(),
+            detail,
+        }
     }
 }
 
@@ -873,7 +880,7 @@ impl StepLayer for JournalLayer {
             self.journal.note_secret(&fence.run_id);
         }
         if !effect_free {
-            let started = self.started(&fence, &step_key, &req.options, contract);
+            let started = self.started(&fence, &step_key, contract);
             req.options.step_starts = started.await.map_err(fail)?;
         }
         let never = req.options.never_store;

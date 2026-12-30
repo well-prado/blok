@@ -35,6 +35,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **What a run read is stored before a step acts outside (BLOK-751)**: a step that acts outside (a call, a mail, a payment) started before what the run had read was stored. When
+  the process died during such a step, the run read again, could find what the step itself had changed, take the other side of an `if` or miss an item of an `each`, and still end `completed`.
+  What it read is now stored as the step starts, in the same commit, and stays the same when the run goes on. A run that was undoing when its process died also goes on undoing, where
+  it could end `completed` half undone. One gap is left: a read that **failed** is not stored before its `onError` acts, so after a crash there the run reads again and may go on (BLOK-752).
 - **A release tries the push of its image again when the registry refuses it (BLOK-746)**.
 
 ## [3.0.0-beta.48] — 2026-12-28

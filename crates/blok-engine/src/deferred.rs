@@ -2,10 +2,10 @@
 //!
 //! A node whose contract declares `effects: []` can run again on replay without harm, so its
 //! result waits in memory and is written with the run's next durable write: a step with effects,
-//! an undo record, a wait's wakeup or the run's end. The waiting results go first, so a step with
-//! effects is never stored before the effect-free results it used, and a replay after a crash
-//! never pairs a cached effect with an input computed again. Results nothing durable used yet are
-//! lost in a crash and computed again on replay.
+//! an undo record, a wait's wakeup or the run's end. A step with effects writes them as it starts,
+//! before it acts: it may change what they read, and a replay after a crash that read it again would
+//! go another way (BLOK-751). Results nothing durable used yet are lost in a crash and computed again
+//! on replay.
 //!
 //! Every write retries with jittered backoff until it lands or the run's lease is lost (ADR 0022).
 
@@ -53,6 +53,8 @@ struct Deferred {
     /// Finished steps read at once when the run resumed, which the replay did not ask for yet
     /// (BLOK-744). A stored step never changes while its run is open.
     finished: HashMap<String, Value>,
+    /// Held by the branch that stores what waits before its step acts.
+    settling: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Deferred {
@@ -290,6 +292,28 @@ impl DeferredJournal {
         .await?;
         self.written(&event.run_id, upto);
         Ok(())
+    }
+
+    /// Stores the results that wait, until none does: branches beside may finish more meanwhile.
+    /// One branch at a time, so that two do not write the same ones.
+    pub(crate) async fn settle(&self, fence: &Fence) -> Result<(), BlokError> {
+        let turn = |run: &Deferred| Arc::clone(&run.settling);
+        let Some(turn) = lock(&self.pending).get(&fence.run_id).map(turn) else {
+            return Ok(());
+        };
+        while self.defers(&fence.run_id) {
+            let _mine = turn.lock().await;
+            if self.defers(&fence.run_id) {
+                self.flush(fence).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether results of the run wait for its next durable write.
+    pub(crate) fn defers(&self, run_id: &str) -> bool {
+        let runs = lock(&self.pending);
+        runs.get(run_id).is_some_and(|run| !run.steps.is_empty())
     }
 
     /// Keeps an effect-free step's result for the run's next durable write. A run nobody tracks
@@ -786,6 +810,35 @@ mod tests {
         journal.defer_step(&r, "d", &json!(4)).await.unwrap();
         let writes = writes.steps.lock().unwrap().clone();
         assert_eq!(writes, vec![vec!["a", "b", "c"], vec!["d"]]);
+    }
+
+    #[tokio::test]
+    async fn what_waits_is_stored_with_a_start_or_before_the_step_acts() {
+        let writes = Arc::new(Writes::default());
+        let store = Arc::clone(&writes) as Arc<dyn RunJournal>;
+        let journal = DeferredJournal::new(store, Duration::from_secs(1), Arc::default());
+        let r = fence("r");
+        let _tracked = journal.track(&r);
+        let started = RunEvent {
+            run_id: r.run_id.clone(),
+            generation: r.generation,
+            step_key: "pay".to_owned(),
+            kind: crate::ports::RunEventKind::Started,
+            at_ms: 1,
+            detail: None,
+        };
+        journal.defer_step(&r, "a", &json!(1)).await.unwrap();
+        journal.start_step(&started, true).await.unwrap();
+        assert!(!journal.defers("r"));
+        journal.settle(&r).await.unwrap();
+        journal.defer_step(&r, "b", &json!(2)).await.unwrap();
+        journal.settle(&r).await.unwrap();
+        let writes = writes.steps.lock().unwrap().clone();
+        assert_eq!(
+            writes,
+            vec![vec!["a"], vec!["b"]],
+            "nothing waits, nothing is written"
+        );
     }
 
     #[tokio::test]

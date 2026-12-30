@@ -14,10 +14,7 @@
 //! had one that refuses, did nothing that comes after it, and undid what has an `undo`. A run that ends
 //! with `output_not_kept` did nothing that contradicts itself. `BLOK_TEST_DRAWS` sets how many are drawn.
 //!
-//! The plain runs show that the measure is fair: with a passing error it finds nothing wrong in them. When
-//! the process dies while branches work side by side, a few of them do go two ways. A step with an
-//! outside effect starts before what its run read so far is stored, so the next try reads it anew.
-//! With `neverStore` that is stored first, and there is none.
+//! The plain runs show that the measure is fair: it finds nothing wrong in them either.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -768,14 +765,12 @@ fn judge(all: &[Found]) {
     let wrong: Vec<&String> = all.iter().flat_map(|found| &found.wrong).collect();
     let of = |kind: &str| wrong.iter().filter(|one| one.contains(kind)).count();
     let (plain, never) = (of("never: false"), of("never: true"));
-    let ours = |one: &&&String| one.contains("never: true") || one.contains("dies: false");
-    let few = wrong.iter().filter(ours).take(4);
+    let few = wrong.iter().take(4);
     let few: Vec<&str> = few.map(|one| one.as_str()).collect();
     eprintln!(
         "{completed} completed ({other} in another order of branches than the plain run), {barred} ended by a gate, {refused} refused, {never} wrong, {plain} wrong without the option"
     );
-    assert_eq!(never, 0, "{}", few.join("\n"));
-    assert_eq!(of("dies: false"), 0, "{}", few.join("\n"));
+    assert_eq!((never, plain), (0, 0), "{}", few.join("\n"));
     assert!(completed > refused && refused > 0 && barred > 0);
 }
 

@@ -473,6 +473,10 @@ async fn nobody_goes_on(store: SqlStore) {
             assert_eq!(mailed, "b", "{kind}, dies: {dies}: {end}");
             assert!(end.starts_with("[output_not_kept]"), "{kind}: {end}");
             assert!(end.contains("it changed since"), "{kind}: {end}");
+            // It asked for its value before it said that it starts.
+            let events = store.list_events(&format!("{kind}-{dies}")).await.unwrap();
+            let last = events.iter().find(|event| event.step_key.contains("last"));
+            assert!(last.is_none(), "{kind}: {last:?}");
         }
     }
 }
