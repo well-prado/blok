@@ -44,5 +44,14 @@ other work on it, optimised build without LTO), 15 to 300 runs of each.
 - SQLite writes more bytes when each effect follows a read of its own: whole pages, and those of the steps' table now change in both commits.
 - Times are not given: they were taken on a machine with other work on it, and have to be measured again on a free one. Commits and bytes do not depend on that.
 
+A failure that led to something is stored the same way (BLOK-752), so it adds no commit either. The flows above cost the same before and after it. Each flow here starts with an effect; the
+failed step's error has a text of 200 characters. Taken with a debug build, 300 runs of each.
+
+| One run | SQLite: commits | SQLite: KB | Postgres: commits | Postgres: KB |
+|---|---|---|---|---|
+| A step fails, no `onError` | 4 → 4 | 79 → 79 | 4 → 4 | 2.7 → 2.7 |
+| A step fails, one effect in its `onError` | 6 → 6 | 97 → 120 | 6 → 6 | 3.6 → 4.2 |
+| A step fails, three effects in its `onError` | 10 → 10 | 135 → 153 | 10 → 10 | 5.4 → 6.0 |
+
 Reproduce: `cargo test --release -p blok-store-sql --test reads_before_effects_cost -- --ignored --nocapture`, with `BLOK_TEST_POSTGRES_URL` for Postgres (a superuser of a server with
 `pg_walinspect` that does nothing else).

@@ -2,6 +2,7 @@
 
 mod cancel;
 mod decisions;
+mod failed;
 mod failures;
 mod pause;
 mod releases;
@@ -28,7 +29,7 @@ use blok_domain::{
 };
 use futures::future::join_all;
 use serde_json::{Map, Value, json};
-use tokio::sync::Semaphore;
+use tokio::sync::{OnceCell, Semaphore};
 
 pub use failures::{FAILURE_GAP_MS, FailedStep};
 pub use pause::{CODE_WORKFLOW_PAUSED, CRON_MARKS, PAUSED_QUEUES, PAUSES, Pause};
@@ -2787,7 +2788,7 @@ impl Engine {
         };
         let took = self.has_wait(wait_key, wait, scope, options).await?;
         let target = self
-            .wait_target(wf_id, wait_key, wait, scope, fence, now)
+            .wait_target(wf_id, wait_key, wait, scope, options, now)
             .await?;
         let suspend = |event| {
             // A run that only undoes never waits again: a wait not over yet is where it stops.
@@ -2828,7 +2829,7 @@ impl Engine {
             return suspend(Some(event));
         }
         if !goes_on {
-            return Err(wait_timeout(event, wf_id));
+            return self.ran_out(wait_key, event, wf_id, options).await;
         }
         let at = json!({ "at": now });
         journal.save_step(fence, &late_key, &at).await?;
@@ -2883,18 +2884,22 @@ impl Engine {
     }
 
     /// When the wait is over, written in the journal the first time (`None`: only its event ends it).
+    /// One the run failed by fails again: a signal that came since does not save it.
     async fn wait_target(
         &self,
         wf_id: &str,
         wait_key: &str,
         wait: &WaitEntry,
         scope: &Scope,
-        fence: &Fence,
+        options: &CallOptions,
         now: u64,
     ) -> Result<Option<u64>, BlokError> {
-        let Some(journal) = &self.journal else {
+        let (Some(journal), Some(fence)) = (&self.journal, &options.fence) else {
             return Ok(None);
         };
+        if let Some(err) = self.known_failure(wait_key, options).await? {
+            return Err(err);
+        }
         // A row without `until` was a wait passed by a manual resume before targets existed.
         if let Some(recorded) = journal.get_step(&fence.run_id, wait_key).await? {
             Ok(recorded.get("until").and_then(Value::as_u64))
@@ -3005,8 +3010,8 @@ impl Engine {
 
     /// What a step's failure does: nothing yet when the run stops (suspended, lease lost) or will
     /// retry it (`will_retry`), else its `onError`, and then the run fails with it, unless its
-    /// `catch` takes it. That is journaled first, so a run that stops after it never tries again
-    /// a step the entries after it already know as failed.
+    /// `catch` takes it. Either is journaled first, so a run that stops after it never tries again
+    /// a step the entries after it already know as failed (BLOK-752).
     async fn step_failed(
         &self,
         wf_id: &str,
@@ -3021,27 +3026,23 @@ impl Engine {
         if run_ends || self.will_retry(options, &err).await? {
             return Err(err);
         }
-        let error = error_as_scope_value(&err);
         // An unwinding run goes nowhere: it only finds what to undo.
         let caught = step
             .catch
             .as_ref()
             .filter(|c| !c.items && c.takes(&err.code) && options.unwinding.is_none())
             .filter(|_| !err.lost_a_value());
-        if let Some(failed) = &options.failed_step {
-            failed.set(undo_key(options, &step.name));
-        }
+        let key = undo_key(options, &step.name);
         let Some(catch) = caught else {
-            let told = self.run_on_error(wf_id, step, error, scope, undos, options);
-            return match told.await {
-                // It may tell of a value the run lost, and not turn that into an error others take.
-                Err(own) if err.lost_a_value() && !self.goes_on_later(options, &own).await? => {
-                    Err(err)
-                }
-                Err(own) => Err(own),
-                Ok(()) => Err(err),
-            };
+            self.keep_failure(&key, &err, options).await?;
+            return self
+                .after_failure(wf_id, step, err, scope, undos, options)
+                .await;
         };
+        if let Some(failed) = &options.failed_step {
+            failed.set(key);
+        }
+        let error = error_as_scope_value(&err);
         if let (Some(journal), Some(fence)) = (&self.journal, &options.fence) {
             journal
                 .save_step(fence, &caught_key(options, step), &stored_error(&err))
@@ -3140,6 +3141,12 @@ impl Engine {
         {
             return self
                 .go_on(wf_id, step, &catch.name, error, scope, undos, options)
+                .await;
+        }
+        let key = undo_key(options, &step.name);
+        if let Some(err) = self.known_failure(&key, options).await? {
+            return self
+                .failed_before(wf_id, step, err, scope, undos, options)
                 .await;
         }
         let deadline = self.open_step_deadline(wf_id, step, options).await?;
@@ -3299,6 +3306,7 @@ impl Engine {
         let limit = step.concurrency.unwrap_or(1).max(1);
         let semaphore = Arc::new(Semaphore::new(limit));
         let failed = Arc::new(AtomicBool::new(false));
+        let events = &OnceCell::new();
 
         let tasks = list.into_iter().enumerate().map(|(idx, item)| {
             let sem = Arc::clone(&semaphore);
@@ -3309,7 +3317,10 @@ impl Engine {
                 let Ok(_permit) = sem.acquire_owned().await else {
                     return Ok(None);
                 };
-                if fail_flag.load(Ordering::SeqCst) {
+                // One that began before a crash goes on, as it would have beside the failed one.
+                if fail_flag.load(Ordering::SeqCst)
+                    && !self.item_began((step, idx), options, events).await?
+                {
                     return Ok(None);
                 }
                 let done = self
@@ -3355,7 +3366,14 @@ impl Engine {
     ) -> Result<ItemEnd, (BlokError, bool)> {
         let ends_all = |err| (err, true);
         let of_items = step.catch.as_ref().filter(|catch| catch.items);
-        let key = format!("{}[{idx}]~caught", undo_key(options, &step.name));
+        let item = undo_key(options, &format!("{}[{idx}]", step.name));
+        let known = self.known_item_failure(step, &item, options).await;
+        if let Some(err) = known.map_err(ends_all)? {
+            let undos = self.undos_of_item(wf_id, (step, idx), inside, options, sink);
+            undos.await.map_err(ends_all)?;
+            return Err((err, true));
+        }
+        let key = format!("{item}~caught");
         let journal = self.journal.as_ref().zip(options.fence.as_ref());
         if let (Some(_), Some((journal, fence))) = (of_items, journal)
             && let Some(error) = journal.done_step(fence, &key).await.map_err(ends_all)?
@@ -3373,6 +3391,8 @@ impl Engine {
         let ends = err.stops_run() || err.cancels_run() || err.times_run_out();
         let lost = err.is_reread() || err.lost_a_value();
         if of_items.is_none() || ends || lost || options.unwinding.is_some() {
+            let kept = self.keep_item_failure(step, &item, &err, options).await;
+            kept.map_err(ends_all)?;
             return Err((err, !suspended));
         }
         let err = out_of_step_retries(step, options, err);
@@ -3380,6 +3400,8 @@ impl Engine {
             return Err((err, false));
         }
         if !of_items.is_some_and(|catch| catch.takes(&err.code)) {
+            let kept = self.keep_item_failure(step, &item, &err, options).await;
+            kept.map_err(ends_all)?;
             return Err((err, true));
         }
         let indexed = |mut error: Value| {
@@ -3619,6 +3641,9 @@ impl Engine {
         if let Some(stopped) = &options.unwinding {
             return Err(unwound_error(stopped));
         }
+        if let Some(err) = self.known_failure(prefix, options).await? {
+            return Err(err);
+        }
         let tx = gateway.begin().await?;
         let block = TxBlock::open(Arc::clone(&tx));
         inner.transaction = Some(block.clone());
@@ -3645,6 +3670,7 @@ impl Engine {
         // Nothing the block did is left to undo; its events still tell what happened.
         undos.truncate(before);
         self.append_events(&held.events).await;
+        self.keep_if_final(prefix, &err, options).await?;
         Err(err)
     }
 

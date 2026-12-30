@@ -14,12 +14,12 @@ use async_trait::async_trait;
 use blok_domain::{BlokError, FailureKind};
 use blok_engine::{
     CancelledRun, ConcurrencyLeaseStore, DeadLetter, DeadReason, DeletedRuns, DispatchItem,
-    DispatchStatus, DispatchStore, ExternalSpan, FailureEnd, Fence, IdempotencyStore, KeptWhy,
-    MetadataRecord, NotedFailure, OpenSteps, OverdueDeadline, PathStep, QueueStats, RunAbandon,
-    RunCancel, RunCursor, RunEvent, RunEventKind, RunFailure, RunJournal, RunLease, RunPage,
-    RunRecord, RunRow, RunSearch, RunState, RunStatus, RunValues, Signal, SignalTarget,
-    StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry, is_try,
-    kept_because, path_of, run_backoff_ms, run_error, run_key_busy, stops,
+    DispatchStatus, DispatchStore, ExternalSpan, FAILED_FOR_GOOD, FailureEnd, Fence,
+    IdempotencyStore, KeptWhy, MetadataRecord, NotedFailure, OpenSteps, OverdueDeadline, PathStep,
+    QueueStats, RunAbandon, RunCancel, RunCursor, RunEvent, RunEventKind, RunFailure, RunJournal,
+    RunLease, RunPage, RunRecord, RunRow, RunSearch, RunState, RunStatus, RunValues, Signal,
+    SignalTarget, StudioMetadataStore, TraceQuery, TraceRun, TraceSpan, TraceStore, UndoEntry,
+    is_try, kept_because, path_of, run_backoff_ms, run_error, run_key_busy, stops,
 };
 use serde_json::Value;
 
@@ -605,6 +605,11 @@ impl RunJournal for MemoryStore {
         run.updated_at_ms = updated_at_ms;
         run.lease.owner = None;
         run.lease.lease_until_ms = None;
+        if status != RunStatus::Completed {
+            let stands =
+                |run: &str, key: &str| run == fence.run_id && key.ends_with(FAILED_FOR_GOOD);
+            st.steps.retain(|(run, key), _| !stands(run, key));
+        }
         Ok(())
     }
 
@@ -624,13 +629,17 @@ impl RunJournal for MemoryStore {
         let state = self.read()?;
         let mut left = max_bytes;
         let of_run = state.steps.iter().filter(|((run, _), _)| run == run_id);
-        let fits = of_run.take_while(|(_, output)| {
+        let (failed, steps): (Vec<_>, Vec<_>) =
+            of_run.partition(|((_, key), _)| key.ends_with(FAILED_FOR_GOOD));
+        let fits = steps.into_iter().take_while(|(_, output)| {
             let bytes = output.to_string().len() as u64;
             let fits = bytes <= left;
             left = left.saturating_sub(bytes);
             fits
         });
-        Ok(fits
+        Ok(failed
+            .into_iter()
+            .chain(fits)
             .map(|((_, key), output)| (key.clone(), output.clone()))
             .collect())
     }

@@ -378,12 +378,30 @@ answer: the replay read `old`, skipped the `if` for a new order and ended `compl
 - **What it does not promise.** A read that ends in one branch while an effect of another is already under way may come before or after it, as always, and a crash may read it again.
   The writes of a `transaction` block, or of a step that writes the project database, show when they commit; a read that ends beside them before that commit is such a read.
   On SQLite a power cut, unlike a crash of the process, may still take the last commits (`synchronous = NORMAL`).
-- **What is left.** A read that failed is not stored before its `onError` acts. After a crash there the run reads again, and when the read goes well it goes on and ends `completed`, with
-  the alert of the `onError` sent (BLOK-752).
 - No column and no format changes, so runs of the version before resume, and an older version resumes the runs of this one, with the old gap. A run whose process died in that gap before the
   upgrade has lost what it read.
 - `crates/blok-store-sql/tests/reads_before_effects.rs` draws workflows and kills each at every point, on SQLite and Postgres. The cost is in
   [docs/benchmarks/engine-durable.md](../benchmarks/engine-durable.md).
+
+*A failure that led to something stands (BLOK-752, 2026-12-30):* a step that failed for good left nothing in the journal but, for one with effects, a `failed` event no replay read. Its `onError`
+sent an alert and the process died: the replay tried the step again, which went well, and the run ended `completed`. A `wait` in the `onError` did the same without a crash.
+
+- **What is stored.** The error, under the step's key and `~failed`, once `will_retry` says no try is left. An error that suspends, cancels or times out the run is never stored, nor one of a run
+  that only undoes. An item of an `each` with `concurrency`, a `transaction` block (as a whole: it rolled back) and an `event` wait that ran out have a row of their own, since a branch beside
+  them may act by then.
+- **When.** It waits in memory like the result of a read and lands with the run's next durable write: the `started` of the effect it led to, a wake-up, a release. No commit is added. A run that
+  ends first does not store it.
+- **On a replay** the step does not run. The replay walks the workflow it called only to find its undos, as a run that unwinds does, then goes on with the `onError` and fails with the same error, no
+  longer retryable. In an `each` whose item failed, the items that had begun beside it go on, as they would have without the crash, and no other starts.
+- **No query more.** `finished_steps` answers every `~failed` row whatever its limit, so a step that did not fail is known without asking. Only the
+  replay of an `each` whose item failed asks once more, for the run's events, to know which items had begun.
+- **Only while the run is open.** An end that is not `completed` deletes the rows in its own commit. Going on with a failed or stuck run (`/resume`, a dead letter put back) tries its failed steps again.
+- **`neverStore`.** The row holds what a `catch` stores: code, node and times, no text nor details. A workflow with `neverStore` is not resumed and stores none.
+- **What changes without a crash.** When one branch failed for good and another is retried, the first is not tried again with it: the run ends with its error. An undo that failed for good is not tried
+  again by a crash either: the run ends `stuck`, as without the crash.
+- **Versions.** No column changes. An older version does not know the rows and tries the step again, as before; runs it stored have none. If an older version also ends such a run, its rows stay, and
+  going on with that run by hand on this version fails with the old error; `rerun` it instead.
+- The crashes are in `crates/blok-store-sql/tests/reads_before_effects.rs`, the rest in `failures_stand.rs`.
 
 ## Not decided here
 
