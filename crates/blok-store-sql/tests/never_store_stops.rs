@@ -6,7 +6,7 @@
 //! ends as the same workflow without the option does.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -162,7 +162,12 @@ struct Bench {
     store: Arc<SqlStore>,
     world: Arc<World>,
     clock: Arc<FixedClock>,
+    /// Begins the ids of its runs: one is told to stop by its id, process-wide, and the test on the
+    /// other database runs beside this one.
+    of: u32,
 }
+
+static BENCHES: AtomicU32 = AtomicU32::new(0);
 
 impl Bench {
     fn new(store: &Arc<SqlStore>, workflows: Vec<(String, Workflow)>) -> Self {
@@ -191,6 +196,7 @@ impl Bench {
             store: Arc::clone(store),
             world,
             clock,
+            of: BENCHES.fetch_add(1, Ordering::SeqCst),
         }
     }
 
@@ -209,7 +215,7 @@ impl Bench {
     /// What a run of the workflow `id` did, undos included, and how it ended once it was stopped.
     async fn stopped(&self, id: &str, stop: Stop, dies: bool, undo: Undo) -> (Vec<String>, String) {
         self.world.begin(dies, undo);
-        let run_id = format!("{id}-{stop:?}-{dies}-{undo:?}");
+        let run_id = format!("{}-{id}-{stop:?}-{dies}-{undo:?}", self.of);
         let options = CallOptions {
             run_id: Some(run_id.clone()),
             ..CallOptions::default()

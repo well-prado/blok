@@ -3,6 +3,10 @@
 //! that sends what was read. Each runs as it is and with `neverStore` on its reads, the failure a
 //! passing error or the death of the process, and is tried again until it ends.
 //!
+//! The shorter orders also run with a `catch` on every step that may take a failure as data, with a
+//! list of codes and without, on a list's items, and on the step of another workflow that calls this one;
+//! and with an `onError` that fails with a code of its own.
+//!
 //! With `neverStore` a run may refuse to go on (`output_not_kept`) where the other goes on. It never
 //! ends `completed` having done anything else than the other did, nor does it send twice.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -19,6 +23,27 @@ use blok_engine::{
 use blok_store_sql::{ScratchDatabase, SqlStore};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
+
+/// Who takes a step's failure as data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    Nobody,
+    Steps,
+    StepsByCode,
+    Parent,
+    ParentByCode,
+    /// Each step's `onError` turns its failure into another, which the parent takes.
+    Renamed,
+}
+
+const TAKEN: [Taken; 6] = [
+    Taken::Nobody,
+    Taken::Steps,
+    Taken::StepsByCode,
+    Taken::Parent,
+    Taken::ParentByCode,
+    Taken::Renamed,
+];
 
 const LETTERS: [char; 7] = ['R', 'E', 'T', 'F', 'D', 'L', 'S'];
 
@@ -62,9 +87,8 @@ impl NodeHandler for Part {
         match self.0.id.as_str() {
             "w/read@1" => {
                 let ids = world.ids.lock().unwrap().clone();
-                return Ok(
-                    json!({ "ids": ids, "state": if ids.len() == 3 { "new" } else { "old" } }),
-                );
+                return Ok(json!({ "ids": ids, "rows": [{ "n": ids.len() }],
+                        "state": if ids.len() == 3 { "new" } else { "old" } }));
             }
             // Takes the first order out: each time it is read again there is less.
             "w/take@1" | "w/take-db@1" => {
@@ -91,8 +115,33 @@ impl NodeHandler for Part {
     }
 }
 
+/// `step`, which gives its failure to whoever `taken` says.
+fn takes(mut step: Value, taken: Taken) -> Value {
+    let name = format!("{}-no", step["name"].as_str().unwrap());
+    match taken {
+        Taken::Steps => step["catch"] = json!({ "as": name }),
+        Taken::StepsByCode => step["catch"] = json!({ "as": name, "codes": ["away"] }),
+        Taken::Renamed => step["onError"] = json!([{ "fail": "renamed" }]),
+        _ => {}
+    }
+    step
+}
+
+/// A workflow that calls `id`, takes its failure as data and does one thing more.
+fn parent(id: &str, taken: Taken) -> Workflow {
+    let mut call = json!({ "name": "call", "node": id, "catch": { "as": "no" } });
+    match taken {
+        Taken::ParentByCode => call["catch"]["codes"] = json!(["away"]),
+        Taken::Renamed => call["catch"]["codes"] = json!(["renamed"]),
+        _ => {}
+    }
+    let after = json!({ "name": "after", "node": "w/send@1", "inputs": { "what": "after" } });
+    let raw = json!({ "name": "parent", "steps": [call, after], "result": { "ok": true } });
+    serde_json::from_value(raw).unwrap()
+}
+
 /// The workflow of an order such as `REFD`; `None` for one that decides by a read that never was.
-fn workflow(order: &[char], never: bool) -> Option<Workflow> {
+fn workflow(order: &[char], never: bool, taken: Taken) -> Option<Workflow> {
     let mut steps = Vec::new();
     let mut read = None;
     for (at, letter) in order.iter().enumerate() {
@@ -105,12 +154,12 @@ fn workflow(order: &[char], never: bool) -> Option<Workflow> {
                 read["neverStore"] = json!(never);
                 read
             }
-            'E' => step("take"),
+            'E' => takes(step("take"), taken),
             'T' => json!({ "transaction": name, "steps": [step("take-db")] }),
-            'F' => step("fail"),
+            'F' => takes(step("fail"), taken),
             _ => {
                 let read = read.as_ref()?;
-                let mut send = step("send");
+                let mut send = takes(step("send"), taken);
                 match letter {
                     'D' => {
                         send["inputs"] = json!({ "what": "news" });
@@ -120,10 +169,14 @@ fn workflow(order: &[char], never: bool) -> Option<Workflow> {
                     'L' => {
                         send["each"] = json!(format!("${{{read}.ids}}"));
                         send["inputs"] = json!({ "what": "${item}" });
+                        if at % 2 == 1 && !send["catch"].is_null() {
+                            send["catch"]["items"] = json!(true);
+                        }
                         send
                     }
                     _ => {
-                        send["inputs"] = json!({ "what": format!("${{{read}.ids}}") });
+                        // What a query returned is read by its place, which nothing but a list has.
+                        send["inputs"] = json!({ "what": format!("${{{read}.ids}}"), "n": format!("${{{read}.rows.0.n}}") });
                         send
                     }
                 }
@@ -149,6 +202,7 @@ impl Bench {
         let part = |id: &str, effect: &str| {
             let mut contract = NodeContract::new(id, JsonSchema::any(), JsonSchema::any());
             contract.effects = vec![effect.to_owned()];
+            contract.errors = vec!["away".to_owned()];
             Arc::new(Part(contract, Arc::clone(&world)))
         };
         let journal: Arc<dyn RunJournal> = Arc::<SqlStore>::clone(store);
@@ -217,29 +271,47 @@ fn orders() -> Vec<Vec<char>> {
     found
 }
 
+type Named = Vec<(String, Workflow)>;
+
+/// The workflows of one order, and the ids of the two to run: as it is, and with `neverStore`.
+fn both(order: &[char], taken: Taken) -> Option<(Named, [String; 2])> {
+    let name: String = order.iter().collect();
+    let mut workflows = Vec::new();
+    let mut ids = Vec::new();
+    for (kind, never) in [("plain", false), ("never", true)] {
+        let id = format!("workflows/{name}-{taken:?}-{kind}@1");
+        workflows.push((id.clone(), workflow(order, never, taken)?));
+        ids.push(match taken {
+            Taken::Parent | Taken::ParentByCode | Taken::Renamed => {
+                let calls = format!("workflows/{name}-{taken:?}-{kind}-parent@1");
+                workflows.push((calls.clone(), parent(&id, taken)));
+                calls
+            }
+            _ => id,
+        });
+    }
+    Some((workflows, [ids.remove(0), ids.remove(0)]))
+}
+
 /// Runs `orders` both ways: how many ended the same, how many refused, and what went wrong.
 async fn compare(store: Arc<SqlStore>, orders: Vec<Vec<char>>) -> (usize, usize, Vec<String>) {
-    let name = |order: &Vec<char>| order.iter().collect::<String>();
-    let both = orders.iter().filter_map(|order| {
-        let plain = format!("workflows/{}-plain@1", name(order));
-        let never = format!("workflows/{}-never@1", name(order));
-        Some([
-            (plain, workflow(order, false)?),
-            (never, workflow(order, true)?),
-        ])
+    let all = orders.iter().flat_map(|order| {
+        let taken = if order.len() < 5 {
+            &TAKEN[..]
+        } else {
+            &TAKEN[..1]
+        };
+        taken.iter().filter_map(|taken| both(order, *taken))
     });
-    let both: Vec<_> = both.collect();
-    let ids: Vec<_> = both
-        .iter()
-        .map(|[a, b]| (a.0.clone(), b.0.clone()))
-        .collect();
-    let bench = Bench::new(&store, both.into_iter().flatten().collect());
+    let (workflows, ids): (Vec<_>, Vec<_>) = all.unzip();
+    let bench = Bench::new(&store, workflows.into_iter().flatten().collect());
     let (mut same, mut refused, mut wrong) = (0, 0, Vec::new());
-    for (plain, never) in ids {
+    for [plain, never] in ids {
         for dies in [false, true] {
             let (want, end) = bench.ran(&plain, dies).await;
             assert_eq!(end, "completed", "{plain}");
             let (did, end) = bench.ran(&never, dies).await;
+            // Its keys say which workflow it is a step of, the same in both.
             if end == "completed" && did == want {
                 same += 1;
             } else if end.starts_with("[output_not_kept]") && want.starts_with(&did) {

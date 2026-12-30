@@ -124,9 +124,16 @@ After a crash the run goes on:
 
 **A read that changed counts as gone.** The run's own steps may have changed what is read again: an order that was `pending` is now `sent`. BLOK keeps a digest of what each marked step
 read, and compares. The same: the run goes on. Another: what it had done and decided stands, and whatever still needs that value fails the run with `output_not_kept`, and what came before is
-undone. It never goes the other way in silence.
+undone. It never goes the other way in silence, and no `catch` takes `output_not_kept`, on the step, on an item of a list, on the step that calls a workflow or on `run/start@1`: the run would go on
+without what it left out. `blokctl check` refuses a `catch` that names it.
 
 Cancelling the run, or its `timeout`, still undoes what it did. A read that fails is tried again before it counts as gone. A run that failed is not resumed by hand; `blokctl rerun` starts a new one.
+
+**A new run does it all again**, what the failed one had already done outside included. `blokctl rerun <run id> --dry-run` lists those steps and creates nothing; without it, the list
+is printed before the run is created. Look at it first when a step sends or charges.
+
+When an `undo` itself needs a value that is gone, the run ends `stuck`, and its error says `not undone:` with the name of each such step. Undo those by hand, then abandon the run
+(`POST /__blok/api/runs/:id/abandon`, or Studio). Do not run it again: that would do them once more.
 
 So the run goes on more often when:
 
@@ -139,7 +146,8 @@ the files of the database and its backups may keep them for a while: without one
 `blokctl check` refuses:
 
 - an `if`, `each`, `until`, or a call of another workflow, that reads what a marked step **with effects** returned: it does not run again, so nothing could be decided by it;
-- a `wait` or an `undo` that reads any marked step: they need what was read the first time.
+- a `wait` or an `undo` that reads any marked step: they need what was read the first time. One in a workflow it calls, too, when it reads that value from its `${request.body}`;
+- a `catch`, or `idempotency.retryOn`, that names `output_not_kept`.
 
 It warns (`stored-copy`) where a copy may still be stored:
 

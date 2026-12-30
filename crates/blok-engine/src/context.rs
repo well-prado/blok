@@ -226,8 +226,8 @@ pub struct CallOptions {
     /// Set by the engine when the run's own workflow has `neverStore`: nothing can resume it.
     pub only_try: bool,
     /// Set by the engine on a step of a resumed run whose inputs read an output that was not
-    /// stored: one that did not run before cannot run now.
-    pub lost_input: bool,
+    /// stored, with what stands for it: one that did not run before cannot run now.
+    pub lost_input: Option<serde_json::Value>,
     /// Set by the engine on the entries of a step's `onError`: what tells their places from the ones
     /// of the workflow (`engine/decisions.rs`).
     pub inside: Option<Arc<str>>,

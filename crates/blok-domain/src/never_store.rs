@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use crate::checker::NodeShape;
 use crate::contract::{DB_READ, DB_TOUCH, KV_READ, STREAM_SOURCE};
+use crate::error::CODE_OUTPUT_NOT_KEPT;
 use crate::ir::{Branch, Entry, Step, WaitEntry, Workflow};
 use crate::problem::{Code, Problem};
 use crate::verify::{Finding, reads_only};
@@ -34,6 +35,22 @@ const KEEPERS: &[&str] = &[
 #[must_use]
 pub fn never_stored(value: &Value) -> Value {
     json!({ NEVER_STORED: { "bytes": json_bytes(value) } })
+}
+
+/// What a run that goes on has in the place of a value it read again: `why` says what became of it,
+/// never what it was.
+#[must_use]
+pub fn read_no_more(why: &str) -> Value {
+    json!({ NEVER_STORED: { "why": why } })
+}
+
+/// Why the value `marker` stands for is gone, when that is known.
+#[must_use]
+pub fn why_gone(marker: &Value) -> Option<&str> {
+    match marker {
+        Value::Array(items) => items.iter().find_map(why_gone),
+        marker => marker.get(NEVER_STORED)?.get("why")?.as_str(),
+    }
 }
 
 /// Whether `value` stands for one that was not stored, or is a list that holds one (an `each`).
@@ -268,7 +285,9 @@ pub(crate) fn check(
             answers_again(id, wf, &project, problems);
         }
         started_runs(id, wf, &project, problems);
+        taken(id, wf, problems);
         if resumed.contains(id.as_str()) {
+            let mut calls = Vec::new();
             let mut walk = Walk {
                 id,
                 wf,
@@ -276,10 +295,14 @@ pub(crate) fn check(
                 held: BTreeSet::new(),
                 lasting: BTreeSet::new(),
                 prev: None,
+                given: BTreeSet::new(),
+                item: false,
+                calls: &mut calls,
                 problems,
             };
             walk.entries(&wf.steps, false);
             walk.tags();
+            given_on(id, &project, calls, problems);
         }
     }
 }
@@ -294,6 +317,33 @@ fn answers_again(id: &str, wf: &Workflow, project: &Project<'_>, problems: &mut 
     if mcp.is_some_and(|mcp| mcp.idempotent) && project.held.contains(id) {
         let line = "the tool is \"idempotent\", so a call made again is answered with the stored result, and its result reads a step with \"neverStore\". Answer with something else, or take \"idempotent\" out.";
         problems.push(refused(id, "trigger.mcp.idempotent", line));
+    }
+}
+
+/// What a run without a value it needs ends with is taken by nobody.
+fn taken(id: &str, wf: &Workflow, problems: &mut Vec<Problem>) {
+    any_step(&wf.steps, &mut |step| {
+        let codes = step
+            .catch
+            .iter()
+            .flat_map(|catch| catch.codes.iter().flatten());
+        if codes.into_iter().any(|code| code == CODE_OUTPUT_NOT_KEPT) {
+            let line = format!(
+                "the \"catch\" of step \"{}\" names \"{CODE_OUTPUT_NOT_KEPT}\", which no \"catch\" takes: the run would go on without what it left out. Take it out of the list.",
+                step.name
+            );
+            let problem = refused(id, "catch.codes", &line);
+            problems.push(problem.in_step(Some(&step.name), wf));
+        }
+        false
+    });
+    let http = wf.trigger.as_ref().and_then(|t| t.http.as_ref());
+    let again = http.and_then(|http| http.idempotency.as_ref());
+    if again.is_some_and(|i| i.retry_on.iter().any(|code| code == CODE_OUTPUT_NOT_KEPT)) {
+        let line = format!(
+            "idempotency.retryOn names \"{CODE_OUTPUT_NOT_KEPT}\", and a run that ends so has done part of its work: the same key would do it twice. Take it out of the list."
+        );
+        problems.push(refused(id, "trigger.http.idempotency.retryOn", &line));
     }
 }
 
@@ -427,6 +477,48 @@ fn needs_resuming(entries: &[Entry], found: &mut Vec<(String, Option<String>)>) 
     }
 }
 
+/// The fields of its request a called workflow is given out of what is not stored.
+type Given = (String, BTreeSet<String>);
+
+/// Follows what `id` gives the workflows it calls: an `undo` or a `wait` in one of them that reads it
+/// from its request is as much without it as one of `id` itself.
+fn given_on(id: &str, project: &Project<'_>, mut calls: Vec<Given>, problems: &mut Vec<Problem>) {
+    let mut seen = BTreeSet::new();
+    while let Some((called, given)) = calls.pop() {
+        let Some((called, wf)) = project.workflows.get_key_value(called.as_str()) else {
+            continue;
+        };
+        if !seen.insert((*called, given.clone())) {
+            continue;
+        }
+        let mut own = Vec::new();
+        let mut walk = Walk {
+            id: called,
+            wf,
+            project,
+            held: BTreeSet::new(),
+            lasting: BTreeSet::new(),
+            prev: None,
+            given,
+            item: false,
+            calls: &mut calls,
+            problems: &mut own,
+        };
+        walk.entries(&wf.steps, false);
+        // What it does with its own steps is told of it already.
+        let of_request = own
+            .into_iter()
+            .filter(|problem| problem.to_string().contains(GIVEN));
+        problems.extend(of_request.map(|problem| {
+            let line = problem.to_string();
+            refused(id, "steps", &format!("it runs {line}"))
+        }));
+    }
+}
+
+/// Says that a problem is with what the caller gave.
+const GIVEN: &str = "what its caller read with \"neverStore\"";
+
 /// Goes over a workflow whose run may be resumed, for what reads a value that will not be there.
 struct Walk<'a, 'p> {
     id: &'a str,
@@ -437,6 +529,13 @@ struct Walk<'a, 'p> {
     /// The ones of `held` a resumed run does not run again.
     lasting: BTreeSet<String>,
     prev: Option<String>,
+    /// The fields of `request.body` its caller gave it out of what is not stored; empty for one that is
+    /// looked at by itself.
+    given: BTreeSet<String>,
+    /// Inside a step whose `each` goes over such a value: `${item}` is one too.
+    item: bool,
+    /// The workflows it calls with such values.
+    calls: &'p mut Vec<Given>,
     problems: &'p mut Vec<Problem>,
 }
 
@@ -448,6 +547,44 @@ impl Walk<'_, '_> {
             root
         };
         of.contains(name)
+    }
+
+    /// Whether a text of `value` reads one of the fields the caller gave out of what is not stored.
+    fn reads_given(&self, value: &Value) -> bool {
+        !self.given.is_empty()
+            && match value {
+                Value::String(text) => text.split("${request").skip(1).any(|rest| {
+                    let Some(rest) = rest.strip_prefix(".body") else {
+                        // Its address and its caller are no part of the body; anything else may be all of it.
+                        return !rest.starts_with(".ip") && !rest.starts_with(".params");
+                    };
+                    let rest = rest.trim_start_matches(['.', '[', '\'', '"']);
+                    let end = rest.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-'));
+                    let field = rest.get(..end.unwrap_or(rest.len())).unwrap_or_default();
+                    field.is_empty() || self.given.contains(field)
+                }),
+                Value::Array(items) => items.iter().any(|item| self.reads_given(item)),
+                Value::Object(map) => map.values().any(|item| self.reads_given(item)),
+                _ => false,
+            }
+    }
+
+    /// Whether `value` reads anything that is not stored.
+    fn reads_held(&self, value: &Value) -> bool {
+        let held = |root: &str| self.is(root, &self.held) || (self.item && root == "item");
+        reads_name(value, &held) || self.reads_given(value)
+    }
+
+    /// Notes what a step gives the workflow it runs.
+    fn call(&mut self, step: &Step) {
+        let fields = step.inputs.iter();
+        let fields: BTreeSet<String> = fields
+            .filter(|(_, value)| self.reads_held(value))
+            .map(|(name, _)| name.clone())
+            .collect();
+        if !fields.is_empty() {
+            self.calls.push((step.node.clone(), fields));
+        }
     }
 
     fn refuse(&mut self, step: Option<&str>, field: &str, what: &str) {
@@ -490,15 +627,23 @@ impl Walk<'_, '_> {
         let spec = &wait.wait;
         let texts = [&spec.duration, &spec.until, &spec.event, &spec.timeout];
         let mut texts = texts.into_iter().flatten();
-        if texts.any(|text| roots(text).any(|root| self.is(root, &self.held))) {
-            self.refuse_changed(wait.name.as_deref(), "wait", "a wait");
+        let texts: Vec<Value> = texts.by_ref().map(|text| json!(text)).collect();
+        let texts = Value::Array(texts);
+        if self.reads_held(&texts) {
+            let given = self.reads_given(&texts);
+            self.refuse_changed(wait.name.as_deref(), "wait", "a wait", given);
         }
     }
 
     /// Something that must act on what the run read the first time, which a later try reads anew.
-    fn refuse_changed(&mut self, step: Option<&str>, field: &str, what: &str) {
+    fn refuse_changed(&mut self, step: Option<&str>, field: &str, what: &str, given: bool) {
+        let source = if given {
+            GIVEN
+        } else {
+            "a step that has \"neverStore\""
+        };
         let line = format!(
-            "{what} reads a step that has \"neverStore\". That step runs again when the run goes on, or is gone, and by then it may say something else. Read what you need from a step that stores its output."
+            "{what} reads {source}. That step runs again when the run goes on, or is gone, and by then it may say something else. Read what you need from a step that stores its output."
         );
         let problem = refused(self.id, field, &line).in_step(step, self.wf);
         self.problems.push(problem);
@@ -515,7 +660,13 @@ impl Walk<'_, '_> {
         let at = |field: &str| format!("the \"{field}\" of step \"{}\"", step.name);
         self.decides(name, "if", &at("if"), step.condition.as_ref());
         self.decides(name, "each", &at("each"), step.each.as_ref());
+        let of_items = step.each.as_ref();
+        let of_items = of_items.is_some_and(|each| self.reads_held(&json!(each)));
+        let outer = std::mem::replace(&mut self.item, of_items);
         let calls = self.project.workflows.contains_key(step.node.as_str());
+        if calls {
+            self.call(step);
+        }
         if calls && step_reads(step, &|root| self.is(root, &self.lasting)) {
             let what = format!("step \"{}\", which runs a workflow,", step.name);
             self.refuse(name, "inputs", &what);
@@ -535,13 +686,15 @@ impl Walk<'_, '_> {
         self.prev = Some(step.name.clone());
         if let Some(undo) = &step.undo {
             let texts = serde_json::to_value(undo).unwrap_or_default();
-            if reads_name(&texts, &|root| self.is(root, &self.held)) {
-                self.refuse_changed(name, "undo", &at("undo"));
+            if self.reads_held(&texts) {
+                let given = self.reads_given(&texts);
+                self.refuse_changed(name, "undo", &at("undo"), given);
             }
         }
         for list in [&step.on_error, &step.undo].into_iter().flatten() {
             self.entries(list, in_block);
         }
+        self.item = outer;
         self.prev = Some(step.name.clone());
     }
 
@@ -871,6 +1024,83 @@ mod tests {
         );
         let tag = json!({ "tags": { "x": "${h.x}" }, "steps": [step("h", "test/read@1", json!({ "neverStore": true }))] });
         assert_eq!(lines(&[("workflows/a@1", tag)]).len(), 1);
+    }
+
+    #[test]
+    fn an_undo_in_a_called_workflow_reads_nothing_its_caller_did_not_store() {
+        let held = || step("h", "test/read@1", json!({ "neverStore": true }));
+        let found = |given: Value, reads: &str| {
+            let undo = step("u", "test/save@1", json!({ "inputs": { "x": reads } }));
+            let calls = step("c", "workflows/b@1", given);
+            // Two calls deep, and under another name there.
+            let on = step(
+                "d",
+                "workflows/c@1",
+                json!({ "inputs": { "own": "${request.body.id}" } }),
+            );
+            let acts = step("s", "test/save@1", json!({ "undo": [undo] }));
+            lines(&[
+                ("workflows/a@1", json!({ "steps": [held(), calls] })),
+                ("workflows/b@1", json!({ "steps": [on] })),
+                ("workflows/c@1", json!({ "steps": [acts] })),
+            ])
+        };
+        let given = |text: &str| json!({ "inputs": { "id": text, "to": "x" } });
+        for reads in [
+            "${request.body.own}",
+            "${request.body['own']}",
+            "all: ${request.body}",
+        ] {
+            let lines = found(given("${h.id}"), reads);
+            assert_eq!(lines.len(), 1, "{reads}: {lines:?}");
+            assert!(
+                lines[0].contains("workflows/a@1") && lines[0].contains("workflows/c@1"),
+                "{lines:?}"
+            );
+        }
+        assert_eq!(
+            found(given("${request.body.id}"), "${request.body.own}").len(),
+            0
+        );
+        assert_eq!(found(given("${h.id}"), "${request.body.other}").len(), 0);
+        let mut each = given("${item}");
+        each["each"] = json!("${h.ids}");
+        assert_eq!(found(each, "${request.body.own}").len(), 1);
+        let undo = step("u", "test/save@1", json!({ "inputs": { "x": "${item}" } }));
+        let of = |each: &str| {
+            let acts = step(
+                "s",
+                "test/save@1",
+                json!({ "each": each, "undo": [undo.clone()] }),
+            );
+            lines(&[("workflows/a@1", json!({ "steps": [held(), acts] }))]).len()
+        };
+        assert_eq!((of("${h.ids}"), of("${request.body.ids}")), (1, 0));
+    }
+
+    #[test]
+    fn nobody_may_take_a_lost_value_as_data() {
+        let named = |code: &str| {
+            let caught = json!({ "catch": { "as": "no", "codes": [code] } });
+            lines(&[(
+                "workflows/a@1",
+                json!({ "steps": [step("h", "test/read@1", json!({ "neverStore": true })), step("s", "test/save@1", caught)] }),
+            )])
+        };
+        assert_eq!(named("away"), Vec::<String>::new());
+        let found = named(CODE_OUTPUT_NOT_KEPT);
+        assert!(
+            found.len() == 1 && found[0].contains("no \"catch\" takes"),
+            "{found:?}"
+        );
+        let again = json!({ "trigger": { "http": { "method": "POST", "path": "/a", "auth": { "mode": "public" },
+            "idempotency": { "retryOn": [CODE_OUTPUT_NOT_KEPT] } } },
+            "steps": [step("h", "test/read@1", json!({ "neverStore": true }))], "result": 1 });
+        let found = lines(&[("workflows/a@1", again)]);
+        assert!(
+            found.len() == 1 && found[0].contains("retryOn"),
+            "{found:?}"
+        );
     }
 
     #[test]

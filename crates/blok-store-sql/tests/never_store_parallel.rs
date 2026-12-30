@@ -172,8 +172,17 @@ impl Draw {
     }
 }
 
+/// A step; every third one takes its own failure as data, a third of those for each item.
+fn step(name: &str, node: &str) -> Value {
+    let mut step = json!({ "name": name, "node": format!("w/{node}@1") });
+    let at: usize = name[1..].parse().unwrap();
+    if at.is_multiple_of(3) && node != "read" {
+        step["catch"] = json!({ "as": format!("{name}-no") });
+    }
+    step
+}
+
 fn rendered(entries: &[Entry], never: bool) -> Vec<Value> {
-    let step = |name: &str, node: &str| json!({ "name": name, "node": format!("w/{node}@1") });
     let one = |entry: &Entry| match entry {
         Entry::Read(name) => {
             let mut read = step(name, "read");
@@ -191,6 +200,9 @@ fn rendered(entries: &[Entry], never: bool) -> Vec<Value> {
             let mut send = step(name, "send");
             send["each"] = json!(format!("${{{read}.ids}}"));
             send["concurrency"] = json!(at_once);
+            if name.len() % 2 == 1 && !send["catch"].is_null() {
+                send["catch"]["items"] = json!(true);
+            }
             send["inputs"] = json!({ "what": "${item}" });
             send
         }
@@ -329,7 +341,8 @@ impl Bench {
     async fn judge(&self, entries: &[Entry], at: usize, dies: bool, found: &mut Found) {
         let mut plain = None;
         for never in [false, true] {
-            let id = format!("workflows/w{at}-{never}@1");
+            let kind = if at.is_multiple_of(2) { "w" } else { "p" };
+            let id = format!("workflows/{kind}{at}-{never}@1");
             let end = self.ran(&id, dies).await;
             let all = self.world.done.lock().unwrap().clone();
             let reads = self.world.reads.lock().unwrap().clone();
@@ -384,8 +397,17 @@ async fn compare(store: Arc<SqlStore>, seed: u64, count: usize) -> Found {
         let workflow = serde_json::from_value(raw).unwrap();
         (format!("workflows/w{at}-{never}@1"), workflow)
     };
-    let all = drawn.iter().enumerate();
-    let all = all.flat_map(|(at, entries)| [of(at, entries, false), of(at, entries, true)]);
+    // Every other one runs as a step of a workflow that takes its failure as data.
+    let calls = |id: &str| {
+        let call = json!({ "name": "call", "node": id, "catch": { "as": "no" } });
+        let raw = json!({ "name": "calls", "steps": [call], "result": { "ok": true } });
+        (id.replace("/w", "/p"), serde_json::from_value(raw).unwrap())
+    };
+    let all = drawn.iter().enumerate().flat_map(|(at, entries)| {
+        let own = [of(at, entries, false), of(at, entries, true)];
+        let calls = [calls(&own[0].0), calls(&own[1].0)];
+        own.into_iter().chain(calls)
+    });
     let bench = Bench::new(&store, all.collect());
     let mut found = Found::default();
     for (at, entries) in drawn.iter().enumerate() {

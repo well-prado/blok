@@ -4,7 +4,7 @@
 //! step stores each decision: a condition's answer, and how many items a list had. One taken before
 //! is followed. One not taken yet is taken by what was read the first time, or fails.
 
-use blok_domain::never_store::{is_never_stored, never_stored, reads_name};
+use blok_domain::never_store::{is_never_stored, reads_name};
 use blok_domain::{BlokError, Lookup, Scope, Step, eval_condition, render_string};
 use serde_json::{Value, json};
 
@@ -26,12 +26,36 @@ fn keeps(options: &CallOptions) -> bool {
         && options.plan.as_ref().is_some_and(|plan| plan.holds_back())
 }
 
-/// Whether `root` reads what a crash took: an output, or the request of a called workflow.
-pub(super) fn is_lost(scope: &Scope, root: &str) -> bool {
-    scope.get_root(root).is_some_and(|value| {
-        is_never_stored(value)
-            || root == "request" && value.get("body").is_some_and(is_never_stored)
-    })
+/// What stands for the value `root` reads, when that is gone: an output, or the request of a called
+/// workflow.
+pub(super) fn gone<'s>(scope: &'s Scope, root: &str) -> Option<&'s Value> {
+    let value = scope.get_root(root)?;
+    if is_never_stored(value) {
+        return Some(value);
+    }
+    let body = value.get("body").filter(|_| root == "request")?;
+    is_never_stored(body).then_some(body)
+}
+
+/// The first value `reads` finds gone, by asking about each root it reads.
+pub(super) fn first_gone(
+    scope: &Scope,
+    reads: impl FnOnce(&dyn Fn(&str) -> bool) -> bool,
+) -> Option<Value> {
+    let found = std::cell::OnceCell::new();
+    let is_gone = |root: &str| {
+        let gone = gone(scope, root);
+        if let Some(gone) = gone {
+            found.get_or_init(|| gone.clone());
+        }
+        gone.is_some()
+    };
+    reads(&is_gone);
+    found.into_inner()
+}
+
+fn text_gone(text: &str, scope: &Scope) -> Option<Value> {
+    first_gone(scope, |is| reads_name(&json!(text), is))
 }
 
 /// The key of a block or a `fail`, which have no name: its place in the lists of the workflow.
@@ -58,8 +82,8 @@ impl Engine {
         if let Some(Value::Bool(decided)) = self.decided(&key, options).await? {
             return Ok(decided);
         }
-        if reads_name(&json!(text), &|root| is_lost(scope, root)) {
-            return Err(self.undecided(text, options));
+        if let Some(gone) = text_gone(text, scope) {
+            return Err(self.undecided(text, &gone, options));
         }
         let holds = eval_condition(text, scope, wf_id)?;
         self.keep_decision(key, json!(holds), options).await?;
@@ -81,11 +105,11 @@ impl Engine {
         }
         let key = format!("{}{EACH}", undo_key(options, &step.name));
         let known = self.decided(&key, options).await?;
-        if reads_name(&json!(text), &|root| is_lost(scope, root)) {
+        if let Some(gone) = text_gone(text, scope) {
             let known = known.as_ref().and_then(Value::as_u64);
             let known = known.and_then(|count| usize::try_from(count).ok());
-            let count = known.ok_or_else(|| self.undecided(text, options))?;
-            return Ok(vec![never_stored(&Value::Null); count]);
+            let count = known.ok_or_else(|| self.undecided(text, &gone, options))?;
+            return Ok(vec![gone; count]);
         }
         let items = list(text, scope, wf_id)?;
         if known.is_none() {
@@ -131,15 +155,31 @@ fn list(text: &str, scope: &Scope, wf_id: &str) -> Result<Vec<Value>, BlokError>
 }
 
 impl Engine {
+    /// The error of a `fail`. With its text gone it is not that error: whoever takes it as data would read
+    /// a text nobody wrote.
+    pub(super) fn refused(
+        &self,
+        fail: &blok_domain::FailEntry,
+        scope: &Scope,
+        wf_id: &str,
+        options: &CallOptions,
+    ) -> Result<BlokError, BlokError> {
+        let gone = fail.message.as_ref().and_then(|text| {
+            let gone = text_gone(text, scope)?;
+            keeps(options).then(|| self.undecided(text, &gone, options))
+        });
+        gone.map_or_else(|| super::refusal(fail, scope, wf_id), Ok)
+    }
+
     /// The run did not decide before, and what it would decide by is gone. One that was stopped, or
     /// only undoes, ends for that reason and not for this.
-    fn undecided(&self, text: &str, options: &CallOptions) -> BlokError {
+    fn undecided(&self, text: &str, gone: &Value, options: &CallOptions) -> BlokError {
         if let Err(stopped) = super::stopped(options, self.clock.now_ms()) {
             return stopped;
         }
         match &options.unwinding {
             Some(error) => super::unwound_error(error),
-            None => output_not_kept(&format!("\"{text}\"")),
+            None => output_not_kept(&format!("\"{text}\""), gone),
         }
     }
 }

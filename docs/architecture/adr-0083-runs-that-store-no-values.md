@@ -63,11 +63,14 @@ were done. When half done is not acceptable, put `neverStore` on the steps that 
 - a tag that reads anything but `auth` and `env`, and `refused` on its trigger, which hands the body to another workflow;
 - an `if`, `each`, `until`, or a call of a workflow, that reads what a step with `neverStore` **and effects** returned: it does not run again, so a run
   cut short before it decided could not decide any more. One that only reads may be read there: see the next section;
-- a `wait` or an `undo` that reads any step with `neverStore`: both must act on what the run read the first time;
+- a `wait` or an `undo` that reads any step with `neverStore`: both must act on what the run read the first time. So does one in a called workflow that reads, from its
+  `${request.body}`, a field its caller filled from such a step, however many calls deep;
+- a `catch` or an `idempotency.retryOn` that names `output_not_kept`;
 - a tag, or the result of an `idempotent` tool, that reads a step with `neverStore`.
 
-`run/start@1` refuses such a workflow with `invalid_input`: a worker would start it from a stored row. A child whose answer was not stored
-fails the step that waits for it with `child_failed`. Both are errors the node always declared: a new one would stop every app whose route maps its errors.
+`run/start@1` refuses such a workflow with `invalid_input`: a worker would start it from a stored row. A child whose answer was not stored,
+or that ended with `output_not_kept`, fails the step that waits for it with `output_not_kept`. That is an error of the host, as `timeout` is, and not one the node declares: a new one in its contract would stop every app whose
+route maps its errors.
 
 **Warned by `check`**, rule `stored-copy` (`"verifyAllow"` accepts it): a step without `neverStore` that reads a step with it, so what it returns may
 be a copy; a workflow without it that gives a workflow with it what its own request holds, since the caller stores that request; and a step that hands what it reads to a table BLOK keeps (`queue/enqueue@1`, `stream/append@1`, `run/start@1`, `run/signal@1`).
@@ -96,12 +99,22 @@ would end `completed` with no mail sent. A list read again is shorter. One rule 
 So a run ends as it would have ended without `neverStore`, or says that it cannot. It refuses more than it must: a read whose clock moved is another read. Have the
 marked step return only what the run needs, and nothing that changes by itself; put what the run decides by (a state, a list of ids) in a step of its own, without `neverStore` when it is not private.
 
+**Nobody takes `output_not_kept` as data.** A run that went on after it would end `completed` with something left out, which is what this section forbids. So it is not taken by the `catch` of a step, with
+a list of codes or without; by one with `items`, for one item; by the step that calls the workflow, or the `run/start@1` that waits for it. The `onError` of a step runs and may tell of it, and a
+`fail` in it does not give it another code. Beside other branches, it is the error their parent reports. A step whose inputs cannot even be built from what is gone (`${found.rows.0.id}`) fails with it too, and so does a `fail` whose
+message reads it. A job of a queue goes to the dead letters, as with any error that is not retried. A node of the app that declares a code of the same name keeps its own.
+
+**An `undo` that lacks the value.** `check` refuses what it can tell. What it cannot is a step first made after the value was lost, whose `undo` reads a step that only passed the loss on: that `undo` fails, the others run, and the run is `stuck` with
+`not undone: "<step>"` in its error, which then does not say to run it again.
+
 A run that failed cannot be resumed by hand: `run_not_resumable` says to run it again as a new one. The error `output_not_kept` says that the value changed, could not be read
-again, or came from a step that does not run twice, and what to do; never the value.
+again (with the code and the node of that failure, not its text), or came from a step that does not run twice. It says that `blokctl rerun` repeats what was done outside; never the value. `blokctl rerun` prints the steps that act again before
+it creates the run.
 
 `never_store_orders.rs` runs every order of up to five steps out of a read, an effect that changes what is read (alone, and in a `transaction`), a step that fails once, a
-condition, an `each` and a step that sends what was read: 1,416 orders, each with a passing error and with the process killed, against the same workflow without the option. 2,592 of the
-2,832 runs did the same, 240 refused, and none ended `completed` with anything missing, other or twice. `never_store_stops.rs` stops a run after an error, after its process died, and at a
+condition, an `each` and a step that sends what was read: 1,416 orders, each with a passing error and with the process killed, against the same workflow without the option. The shorter ones run also with a
+`catch` on every step, on the step of a workflow that calls them, with codes and without, and with an `onError` that renames the failure. 3,942 of the
+4,242 runs did the same, 300 refused, and none ended `completed` with anything missing, other or twice. `never_store_stops.rs` stops a run after an error, after its process died, and at a
 wait, in every order of up to five steps with an `undo`: cancelled with its undos and without, or out of time, the undos working, failing, or dying half way. All 12,384 ended as without the
 option. `never_store_parallel.rs` draws workflows with branches side by side and holds each run against what the workflow says for one value of each read: of 12,000 runs with
 the option, none was wrong.

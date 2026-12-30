@@ -76,9 +76,8 @@ pub use kv::{
     KV_MAX_PUBLISH_BYTES, KV_MAX_VALUE_BYTES, KvCapabilityLayer, KvDeliver, KvOp, KvStore,
 };
 pub use layers::{
-    CODE_OUTPUT_NOT_KEPT, ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next,
-    RetryTimeoutLayer, SpanLayer, SqlCapabilityLayer, StepCall, StepFailure, StepLayer,
-    StepOutcome, ValidationLayer,
+    ConnectionInjectionLayer, IdempotencyLayer, JournalLayer, Next, RetryTimeoutLayer, SpanLayer,
+    SqlCapabilityLayer, StepCall, StepFailure, StepLayer, StepOutcome, ValidationLayer,
 };
 pub use live::{LIVE_CHANNEL, LIVE_WATCH, Live, LiveCursor, LiveNews, LiveState, Numbered, live};
 pub use made_up::MadeUp;

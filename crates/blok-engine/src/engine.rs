@@ -15,7 +15,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use blok_domain::error::{CODE_TRY_STOPPED, RETRY_AFTER_MS};
-use blok_domain::never_store::{is_never_stored, never_stored, reads_name, step_reads};
+use blok_domain::never_store::{
+    is_never_stored, never_stored, read_no_more, reads_name, step_reads,
+};
 use blok_domain::{
     BlokError, Branch, CODE_LEASE_LOST, CODE_RUN_CANCELLED, CODE_WORKFLOW_SUSPENDED,
     ConnectionBudget, Entry, ErrorCategory, Finding, JsonSchema, Lookup, NodeContract, NodeShape,
@@ -42,8 +44,8 @@ use crate::forget::{Gone, Replay};
 use crate::kept_values::{KeepValues, Keeping};
 use crate::layers::{
     ConnectionInjectionLayer, ConnectionOutcomeLayer, IdempotencyLayer, JournalLayer, Next,
-    RetryTimeoutLayer, SpanLayer, SqlCapabilityLayer, StepCall, StepLayer, ValidationLayer,
-    is_waiting,
+    RUN_IT_AGAIN, RetryTimeoutLayer, SpanLayer, SqlCapabilityLayer, StepCall, StepLayer,
+    ValidationLayer, is_waiting,
 };
 use crate::live::{LiveState, Subject};
 use crate::nodes::SystemDeps;
@@ -2725,7 +2727,7 @@ impl Engine {
                             None => true,
                         };
                         if refuses {
-                            return Err(refusal(fail, scope, wf_id)?);
+                            return Err(self.refused(fail, scope, wf_id, options)?);
                         }
                         continue;
                     }
@@ -2966,14 +2968,21 @@ impl Engine {
         let caught = step
             .catch
             .as_ref()
-            .filter(|c| !c.items && c.takes(&err.code) && options.unwinding.is_none());
+            .filter(|c| !c.items && c.takes(&err.code) && options.unwinding.is_none())
+            .filter(|_| !err.lost_a_value());
         if let Some(failed) = &options.failed_step {
             failed.set(undo_key(options, &step.name));
         }
         let Some(catch) = caught else {
-            self.run_on_error(wf_id, step, error, scope, undos, options)
-                .await?;
-            return Err(err);
+            let told = self.run_on_error(wf_id, step, error, scope, undos, options);
+            return match told.await {
+                // It may tell of a value the run lost, and not turn that into an error others take.
+                Err(own) if err.lost_a_value() && !self.goes_on_later(options, &own).await? => {
+                    Err(err)
+                }
+                Err(own) => Err(own),
+                Ok(()) => Err(err),
+            };
         };
         if let (Some(journal), Some(fence)) = (&self.journal, &options.fence) {
             journal
@@ -2986,6 +2995,16 @@ impl Engine {
             failed.clear();
         }
         Ok(())
+    }
+
+    /// Whether the run stops at `err` without ending by it, or is tried again.
+    async fn goes_on_later(
+        &self,
+        options: &CallOptions,
+        err: &BlokError,
+    ) -> Result<bool, BlokError> {
+        let stops = err.stops_run() || err.cancels_run() || err.times_run_out();
+        Ok(stops || self.will_retry(options, err).await?)
     }
 
     /// Goes on after a step whose `catch` took `error`, read as `name` from here.
@@ -3080,7 +3099,8 @@ impl Engine {
             Ok(ended) => ended,
             // What it read the first time is gone: whatever still needs it says so.
             Err(err) if self.gives_up_reading(step, &err, options).await? => {
-                (never_stored(&Value::Null), Vec::new())
+                let why = format!("could not be read again: \"{}\" at {}", err.code, err.node);
+                (read_no_more(&why), Vec::new())
             }
             Err(err) => {
                 return self
@@ -3291,7 +3311,8 @@ impl Engine {
         };
         let suspended = err.code == CODE_WORKFLOW_SUSPENDED;
         let ends = err.stops_run() || err.cancels_run() || err.times_run_out();
-        if of_items.is_none() || ends || err.is_reread() || options.unwinding.is_some() {
+        let lost = err.is_reread() || err.lost_a_value();
+        if of_items.is_none() || ends || lost || options.unwinding.is_some() {
             return Err((err, !suspended));
         }
         let err = out_of_step_retries(step, options, err);
@@ -3354,13 +3375,13 @@ impl Engine {
         parent_options: &CallOptions,
         sink: &SubUndos,
     ) -> Result<Value, BlokError> {
-        let rendered = render_inputs(step, scope, wf_id)?;
+        let (rendered, sealed, lost) = filled(step, scope, wf_id, parent_options)?;
         let is_subworkflow = self.is_workflow(&step.node, parent_options);
         let payload = if !is_subworkflow {
             rendered
-        } else if lost_input(step, scope, parent_options) {
+        } else if let Some(gone) = lost {
             // Its steps that ended need none of it, and any other fails for want of it.
-            called_request(never_stored(&Value::Null), scope)
+            called_request(gone, scope)
         } else {
             called_request(rendered, scope)
         };
@@ -3389,7 +3410,7 @@ impl Engine {
             idempotency_key: parent_options.idempotency_key.as_ref().map(of_item),
             runtime_kind: parent_options.runtime_kind.clone(),
             connect: step.connect.clone(),
-            sealed: crate::sealed::render(step, scope, wf_id)?,
+            sealed,
             auth: parent_options.auth.clone(),
             plan: parent_options.plan.clone(),
             fence: parent_options.fence.clone(),
@@ -3454,6 +3475,7 @@ impl Engine {
     ) -> Result<Option<String>, BlokError> {
         let err_val = error_as_scope_value(cause);
         let mut first_failed = None;
+        let mut by_hand = Vec::new();
         for record in undos.into_iter().rev() {
             let (wf_id, options) = match &record.call {
                 Some((id, call)) => (id.as_str(), call),
@@ -3488,13 +3510,28 @@ impl Engine {
                         "{wf_id}: a step could not be undone after \"{}\".",
                         cause.code
                     ));
-                    first_failed.get_or_insert_with(|| format!("undo of \"{key}\" failed: {err}"));
+                    if err.lost_a_value() {
+                        by_hand.push(format!("\"{key}\""));
+                    } else {
+                        let failed = || format!("undo of \"{key}\" failed: {err}");
+                        first_failed.get_or_insert_with(failed);
+                    }
                     (RunEventKind::UndoFailed, Some(err.code))
                 }
             };
             self.run_event(options, key, kind, detail).await?;
         }
-        Ok(first_failed)
+        if by_hand.is_empty() {
+            return Ok(first_failed);
+        }
+        let steps = by_hand.join(", ");
+        let left = format!(
+            "not undone: {steps}. Their \"undo\" needs what a step with \"neverStore\" returned, and that is gone. Undo them by hand, then abandon the run; a new run would do them once more"
+        );
+        Ok(Some(match first_failed {
+            Some(failed) => format!("{left}; {failed}"),
+            None => left,
+        }))
     }
 
     /// A `transaction` block as one database transaction (ADR 0027): its steps' SQL and journal
@@ -3715,6 +3752,11 @@ fn reported(kept: Option<BlokError>, next: BlokError) -> BlokError {
     if kept.code == CODE_TRY_STOPPED {
         return next;
     }
+    let stops = |err: &BlokError| err.stops_run() || err.cancels_run() || err.times_run_out();
+    if next.lost_a_value() && !(kept.lost_a_value() || stops(&kept) && !is_waiting(&kept)) {
+        // Whoever takes the other error as data would go on without what this one left out.
+        return next;
+    }
     let suspended = |err: &BlokError| err.code == CODE_WORKFLOW_SUSPENDED;
     match (suspended(&kept), suspended(&next)) {
         (true, false) => next,
@@ -3823,6 +3865,34 @@ fn render_inputs(step: &Step, scope: &Scope, wf_id: &str) -> Result<Value, BlokE
     Ok(Value::Object(rendered))
 }
 
+/// The inputs of a step, its sealed fields, and what stands for a value it reads that is gone.
+type Filled = (
+    Value,
+    BTreeMap<String, crate::sealed::SealedFields>,
+    Option<Value>,
+);
+
+/// What the step gives its node: its inputs, and the sealed fields of its connections. Of a step that
+/// reads what is lost, nothing it cannot fill in: that is no error of the workflow's text, and a step
+/// that ended has its row while any other says what it lacks.
+fn filled(
+    step: &Step,
+    scope: &Scope,
+    wf_id: &str,
+    options: &CallOptions,
+) -> Result<Filled, BlokError> {
+    let lost = lost_input(step, scope, options);
+    let inputs = match render_inputs(step, scope, wf_id) {
+        Err(_) if lost.is_some() => json!({}),
+        inputs => inputs?,
+    };
+    let sealed = match crate::sealed::render(step, scope, wf_id) {
+        Err(_) if lost.is_some() => BTreeMap::new(),
+        sealed => sealed?,
+    };
+    Ok((inputs, sealed, lost))
+}
+
 /// The error a `fail` entry ends its run with, or none when its `if` does not hold.
 fn refusal(
     fail: &blok_domain::FailEntry,
@@ -3898,8 +3968,9 @@ fn holds_back(step: &Step, options: &CallOptions) -> bool {
 }
 
 /// Whether the step reads, in a resumed run, what was not stored and is gone.
-fn lost_input(step: &Step, scope: &Scope, options: &CallOptions) -> bool {
-    resumed_unkept(options) && step_reads(step, &|root| decisions::is_lost(scope, root))
+fn lost_input(step: &Step, scope: &Scope, options: &CallOptions) -> Option<Value> {
+    let lost = || decisions::first_gone(scope, |is| step_reads(step, is));
+    resumed_unkept(options).then(lost).flatten()
 }
 
 /// What `neverStore` means for one call of the step (ADR 0083).
@@ -3928,7 +3999,7 @@ fn as_declared(
 
 /// Whether what `workflow` answers reads an output that was not stored.
 fn answer_lost(workflow: &Workflow, scope: &Scope) -> bool {
-    let lost = |root: &str| decisions::is_lost(scope, root);
+    let lost = |root: &str| decisions::gone(scope, root).is_some();
     let result = match &workflow.result {
         Some(result) => reads_name(result, &lost),
         None => lost("prev"),
@@ -4035,7 +4106,7 @@ fn untraced_segment(options: &CallOptions, now_ms: u64) -> Option<TraceContext> 
 fn stuck_error(cause: &BlokError, undo: &str) -> BlokError {
     BlokError::new(
         cause.code.clone(),
-        format!("{} ({undo})", cause.told()),
+        format!("{} ({undo})", cause.told().replace(RUN_IT_AGAIN, "")),
         cause.node.clone(),
         cause.category,
     )

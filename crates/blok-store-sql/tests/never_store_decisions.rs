@@ -13,6 +13,7 @@ use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory, JsonSchema, NodeContract};
 use blok_engine::{
     CallOptions, Clock, Engine, EngineBuilder, FixedClock, NodeContext, NodeHandler, RunJournal,
+    RunStatus,
 };
 use blok_store_sql::{ScratchDatabase, SqlStore};
 use serde_json::{Value, json};
@@ -124,8 +125,31 @@ fn engine(
         .workflow(id, workflow(json!(all)))
         .workflow("workflows/both@1", workflow(both))
         .workflow("workflows/decides@1", workflow(decides))
-        .workflow("workflows/inner@1", workflow(inner));
+        .workflow("workflows/inner@1", workflow(inner))
+        .workflow("workflows/loses@1", workflow(loses(&json!({}))))
+        .workflow("workflows/renames@1", workflow(loses(&renamed())));
     builder.clock(clock).journal(journal).build().unwrap().0
+}
+
+/// Takes `b` from what it read, is refused its mail once, and by the next try has lost the list the
+/// last mail needs, which has `more`.
+fn loses(more: &Value) -> Value {
+    let mut last =
+        json!({ "name": "last", "node": "shop/mail@1", "inputs": { "id": "${own.last}" } });
+    last.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    json!([
+        { "name": "own", "node": "shop/found@1", "neverStore": true },
+        { "name": "take", "node": "shop/take@1" },
+        { "name": "mail", "node": "shop/mail@1" },
+        last
+    ])
+}
+
+/// Its failure becomes another before anybody hears of it.
+fn renamed() -> Value {
+    json!({ "onError": [{ "fail": "renamed" }] })
 }
 
 /// Runs `steps` after the read until the run ends, a new process taking each try after a passing
@@ -166,7 +190,7 @@ async fn tried_in(
     }
     let mut run = store.get_run(run_id).await.unwrap().unwrap();
     let mut tries = 0;
-    while !run.status.has_ended() {
+    while !run.status.has_ended() && run.status != RunStatus::Stuck {
         clock.advance_ms(3_600_000);
         let next = engine(store, shop, &clock, &id, &steps);
         let again = tokio::select! {
@@ -356,8 +380,12 @@ async fn reads_again(store: SqlStore) {
         assert_eq!(mailed, want, "{kind}: {ended}");
         if end != "completed" {
             // It says what happened and what to do, and nothing of the value.
-            assert!(ended.contains("could not be read again"), "{ended}");
-            assert!(ended.contains("Run it again as a new run"), "{ended}");
+            let why = "could not be read again: \"away\" at";
+            assert!(ended.contains(why), "{ended}");
+            assert!(
+                ended.contains("repeats what its steps did outside"),
+                "{ended}"
+            );
             assert!(
                 !ended.contains("'pending'") || ended.contains("${flaky.state}"),
                 "{ended}"
@@ -375,10 +403,135 @@ async fn reads_again(store: SqlStore) {
     }
 }
 
+/// Nobody takes the loss of a value as data and goes on: the last mail is not sent, and `after` is not
+/// reached.
+async fn nobody_goes_on(store: SqlStore) {
+    let store = Arc::new(store);
+    let after = json!({ "name": "after", "node": "shop/mail@1", "inputs": { "id": "z" } });
+    let with = |more: Value| {
+        let mut steps = loses(&more);
+        steps.as_array_mut().unwrap().push(after.clone());
+        steps
+    };
+    let calls =
+        |node: &str, catch: Value| json!([{ "name": "call", "node": node, "catch": catch }, after]);
+    let items = json!({ "each": "${own.ids}", "inputs": { "id": "${item}" }, "catch": { "as": "no", "items": true } });
+    let beside = json!([{ "parallel": [
+        { "name": "call", "node": "workflows/loses@1", "catch": { "as": "no" } },
+        { "name": "z", "node": "shop/take@1" }] }, after]);
+    let any = json!({ "as": "no" });
+    let cases = [
+        ("caught", with(json!({ "catch": any }))),
+        ("caught-items", with(items)),
+        (
+            "caught-told",
+            with(json!({ "catch": any, "onError": [{ "fail": "renamed" }] })),
+        ),
+        ("told", with(renamed())),
+        ("called", calls("workflows/loses@1", any.clone())),
+        ("renamed", calls("workflows/renames@1", any)),
+        ("beside", beside),
+    ];
+    for (kind, steps) in cases {
+        for dies in [false, true] {
+            let kind = format!("on-{kind}");
+            let (mailed, end) = tried(&store, (&kind, dies), steps.clone()).await;
+            assert_eq!(mailed, "b", "{kind}, dies: {dies}: {end}");
+            assert!(end.starts_with("[output_not_kept]"), "{kind}: {end}");
+            assert!(end.contains("it changed since"), "{kind}: {end}");
+        }
+    }
+}
+
+/// A step made after the value was lost, whose `undo` needs what came of it. The run is `stuck`, and
+/// says which step is not undone, and not to run it all again.
+async fn says_what_is_not_undone(store: SqlStore) {
+    let store = Arc::new(store);
+    let copy = json!({ "name": "copy", "node": "shop/all@1", "inputs": { "id": "${found.last}" } });
+    let undone = |name: &str, reads: &str| json!([{ "name": name, "node": "shop/mail@1", "inputs": { "id": reads } }]);
+    let mut steps = json!([
+        { "name": "first", "node": "shop/take@1", "undo": undone("back", "u") },
+        { "name": "mail", "node": "shop/mail@1" },
+        copy,
+        { "name": "made", "node": "shop/take@1", "undo": undone("unmade", "${copy.ids.0}") },
+        { "fail": "no" }
+    ]);
+    for dies in [false, true] {
+        let (mailed, end) = tried(&store, ("undo", dies), steps.clone()).await;
+        assert_eq!(mailed, "bu", "the other one is undone: {end}");
+        assert!(end.starts_with("[no]"), "{end}");
+        assert!(end.contains("not undone: \"made\"."), "{end}");
+        assert!(
+            end.contains("by hand") && !end.contains("blokctl rerun"),
+            "{end}"
+        );
+    }
+    // The error itself says to run it again, where there is nothing left to undo by hand.
+    steps[4] =
+        json!({ "name": "last", "node": "shop/mail@1", "inputs": { "id": "${found.last}" } });
+    let (_, end) = tried(&store, ("undo-lost", false), steps).await;
+    assert!(
+        end.starts_with("[output_not_kept]") && end.contains("not undone: \"made\"."),
+        "{end}"
+    );
+    assert!(!end.contains("runs it all again"), "{end}");
+}
+
+/// A child run that lost a value, and a parent that takes its failure as data.
+async fn no_parent_run_takes_it(store: SqlStore) {
+    let store = Arc::new(store);
+    let shop = Shop::default();
+    *shop.pending.lock().unwrap() = vec!["a", "b", "c"];
+    let clock = Arc::new(FixedClock::new(1_000_000));
+    let steps = json!([
+        { "name": "go", "node": "run/start@1", "catch": { "as": "no" }, "inputs": { "workflow": "workflows/loses@1" } },
+        { "name": "after", "node": "shop/mail@1", "inputs": { "id": "z" } }
+    ]);
+    let id = "workflows/starts@1";
+    let options = CallOptions {
+        run_id: Some("starts".to_owned()),
+        ..CallOptions::default()
+    };
+    let engine = engine(&store, &shop, &clock, id, &steps);
+    let _ = engine.call_with_options(id, json!({}), options).await;
+    for _ in 0..8 {
+        clock.advance_ms(3_600_000);
+        for run in engine.claim_runs(8).await.unwrap() {
+            let _ = engine.run_claimed(run).await;
+        }
+    }
+    let end = store.get_run("starts").await.unwrap().unwrap();
+    let error = end.error.unwrap_or_default();
+    assert_eq!(end.status, RunStatus::Failed, "{error}");
+    assert!(error.starts_with("[output_not_kept]"), "{error}");
+    assert!(error.contains("starts:go"), "{error}");
+    assert_eq!(*shop.mailed.lock().unwrap(), "b");
+}
+
 #[tokio::test]
 async fn a_run_goes_on_the_way_it_had_gone_on_sqlite() {
     holds(SqlStore::in_memory_sqlite().await.unwrap()).await;
     reads_again(SqlStore::in_memory_sqlite().await.unwrap()).await;
+}
+
+#[tokio::test]
+async fn nobody_takes_a_lost_value_as_data_on_sqlite() {
+    nobody_goes_on(SqlStore::in_memory_sqlite().await.unwrap()).await;
+    says_what_is_not_undone(SqlStore::in_memory_sqlite().await.unwrap()).await;
+    no_parent_run_takes_it(SqlStore::in_memory_sqlite().await.unwrap()).await;
+}
+
+#[tokio::test]
+async fn nobody_takes_a_lost_value_as_data_on_postgres() {
+    let Ok(admin) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        return;
+    };
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let name = format!("taken_{now}");
+    let scratch = ScratchDatabase::create(&admin, &name).await.unwrap();
+    nobody_goes_on(SqlStore::connect(scratch.url()).await.unwrap()).await;
+    says_what_is_not_undone(SqlStore::connect(scratch.url()).await.unwrap()).await;
+    no_parent_run_takes_it(SqlStore::connect(scratch.url()).await.unwrap()).await;
 }
 
 #[tokio::test]

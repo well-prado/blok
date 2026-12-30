@@ -87,6 +87,14 @@ async fn rerun_makes_a_new_run_from_an_ended_one() {
         (&said["runId"], &json!(false))
     );
 
+    // For a person it says which steps act again before there is a new run, and so even when one is refused.
+    let missing = run_blokctl(&dir, &["rerun", "r1", "--db", &db]);
+    assert!(
+        missing.contains("These steps act again: added"),
+        "{missing}"
+    );
+    assert!(missing.contains("input_not_kept"), "{missing}");
+
     let store = SqlStore::connect(&db).await.unwrap();
     let run = store
         .get_run(said["runId"].as_str().unwrap())
@@ -102,4 +110,15 @@ async fn rerun_makes_a_new_run_from_an_ended_one() {
     );
     store.close().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the program itself prints beside its answer.
+fn run_blokctl(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_blokctl"))
+        .arg("--cwd")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stderr).into_owned()
 }

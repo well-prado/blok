@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use blok_domain::error::CODE_OUTPUT_NOT_KEPT;
 use blok_domain::never_store::is_never_stored;
 use blok_domain::{BlokError, ErrorCategory, NodeContract};
 use serde_json::{Value, json};
@@ -199,13 +200,14 @@ impl StartNode {
     fn outcome(&self, parent: &str, step: &str, child: RunRecord) -> Result<Value, BlokError> {
         match child.status {
             RunStatus::Completed if child.output.as_ref().is_some_and(is_never_stored) => {
-                let message = format!(
-                    "Child run \"{}\" completed, and its answer reads a step with \"neverStore\", so it was not stored.",
-                    child.run_id
-                );
-                let code = CODE_CHILD_FAILED;
-                let error = BlokError::new(code, message, ID, ErrorCategory::Conflict);
-                Err(error.with_retryable(false))
+                let why = "completed, and its answer reads a step with \"neverStore\", so it was not stored";
+                Err(child_lost(&child.run_id, why))
+            }
+            RunStatus::Failed | RunStatus::Compensated | RunStatus::Stuck
+                if child.error.as_deref().is_some_and(lost_a_value) =>
+            {
+                let why = child.error.unwrap_or_default();
+                Err(child_lost(&child.run_id, &format!("ended with {why}")))
             }
             RunStatus::Completed => Ok(json!({
                 "runId": child.run_id,
@@ -242,6 +244,18 @@ impl StartNode {
             }
         }
     }
+}
+
+/// Whether a run's stored error is that it lost a value it needed.
+fn lost_a_value(error: &str) -> bool {
+    error.starts_with(&format!("[{CODE_OUTPUT_NOT_KEPT}] (engine)"))
+}
+
+/// A child that lost a value, as its parent's step fails: no `catch` takes it there either.
+fn child_lost(run_id: &str, why: &str) -> BlokError {
+    let message = format!("Child run \"{run_id}\" {why}");
+    let category = ErrorCategory::Conflict;
+    BlokError::new(CODE_OUTPUT_NOT_KEPT, message, "engine", category).with_retryable(false)
 }
 
 /// The signal a child run's end sends its parent.

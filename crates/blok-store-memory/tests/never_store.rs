@@ -346,11 +346,13 @@ async fn an_app_that_starts_child_runs_loads_as_before() {
     );
 }
 
-/// A child whose answer reads a step with `neverStore` has none to hand to the run that waits.
+/// A child whose answer reads a step with `neverStore` has none to hand to the run that waits, which
+/// goes on without it by no `catch`.
 #[tokio::test]
 async fn a_child_with_no_stored_answer_fails_the_step_that_waits_for_it() {
     let kid = json!({ "steps": [held(act("a", "x"))] });
-    let starts = json!({ "steps": [{ "name": "go", "node": "run/start@1", "inputs": { "workflow": "workflows/kid@1" } }] });
+    let starts = json!({ "steps": [{ "name": "go", "node": "run/start@1", "catch": { "as": "no" },
+        "inputs": { "workflow": "workflows/kid@1" } }, act("after", "x")] });
     let (engine, store) = engine(&[("workflows/go@1", starts), ("workflows/kid@1", kid)]);
     let options = CallOptions {
         run_id: Some("parent".to_owned()),
@@ -368,7 +370,7 @@ async fn a_child_with_no_stored_answer_fails_the_step_that_waits_for_it() {
     let parent = store.get_run("parent").await.unwrap().unwrap();
     let error = parent.error.unwrap();
     assert!(
-        error.starts_with("[child_failed]") && error.contains("was not stored"),
+        error.starts_with("[output_not_kept]") && error.contains("was not stored"),
         "{error}"
     );
 }

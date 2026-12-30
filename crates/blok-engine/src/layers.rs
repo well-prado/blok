@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use blok_domain::never_store::{is_never_stored, json_bytes, never_stored};
+use blok_domain::error::CODE_OUTPUT_NOT_KEPT;
+use blok_domain::never_store::{is_never_stored, json_bytes, never_stored, read_no_more, why_gone};
 use blok_domain::{
     BlokError, NodeContract, Span, UnitKind, normalize_json_in_place, validate_and_apply_defaults,
 };
@@ -26,19 +27,18 @@ use crate::ports::{
 use crate::run_trace::{keep_ended, keep_input};
 use crate::telling::NodeLine;
 
-/// A step of a resumed run reads an output that `neverStore` kept out of the journal, and did not
-/// run before.
-pub const CODE_OUTPUT_NOT_KEPT: &str = "output_not_kept";
-
 const HTTP: &str = "http/request@1";
 
-/// What a step with `neverStore` gives a run that goes on when what it had read is gone.
-fn lost_read() -> StepOutcome {
+/// What a step with `neverStore` gives a run that goes on when what it had read is gone: `why`.
+fn lost_read(why: &str) -> StepOutcome {
     StepOutcome {
-        output: never_stored(&Value::Null),
+        output: read_no_more(why),
         attempts: 0,
     }
 }
+
+/// Said of a value that was not read again, for a run that only undoes.
+const NOT_READ: &str = "was not read again";
 
 /// Whether running the node again changes nothing: what a resumed run does with a step that has
 /// `neverStore`, as nothing of it is stored (ADR 0083).
@@ -48,11 +48,15 @@ pub(crate) fn runs_again(contract: &NodeContract, input: &Value) -> bool {
     contract.kind == UnitKind::Node && (!contract.leaves_a_change() || contract.id == HTTP && gets)
 }
 
+/// What to do after such an error. Not said of a run that has an `undo` left to do by hand.
+pub(crate) const RUN_IT_AGAIN: &str = " `blokctl rerun` runs it all again as a new run, and that repeats what its steps did outside: `--dry-run` lists them. To make this rare, have the step with \"neverStore\" return only what stays the same while the run works (docs/guides/storing-nothing.md).";
+
 /// The error of `what`, a step or a condition of a run that goes on, which needs what the run no
-/// longer has. It says what to do, and nothing of the value.
-pub(crate) fn output_not_kept(what: &str) -> BlokError {
+/// longer has: `gone` stands for it. It says why, and nothing of the value.
+pub(crate) fn output_not_kept(what: &str, gone: &Value) -> BlokError {
+    let why = why_gone(gone).unwrap_or("came from a step that does not run twice");
     let message = format!(
-        "{what} needs what a step with \"neverStore\" returned earlier in this run. That is stored nowhere, and since then it changed, could not be read again, or came from a step that does not run twice. The run stopped here instead of going on with something else. Run it again as a new run. To make this rare, have that step return only what stays the same while the run works (docs/guides/storing-nothing.md)."
+        "{what} needs what a step with \"neverStore\" returned earlier in this run. That is stored nowhere, and it {why}. The run stopped here instead of going on without it.{RUN_IT_AGAIN}"
     );
     let category = blok_domain::ErrorCategory::Conflict;
     BlokError::new(CODE_OUTPUT_NOT_KEPT, message, "engine", category).with_retryable(false)
@@ -61,19 +65,17 @@ pub(crate) fn output_not_kept(what: &str) -> BlokError {
 /// How a step ends that would run on an input a crash took away; `None` when it has its input. One
 /// that only reads is passed by, as nothing may need it: whatever does ends here in its turn.
 pub(crate) fn without_input(req: &StepCall) -> Option<Result<StepOutcome, StepFailure>> {
-    if !req.options.lost_input {
-        return None;
-    }
+    let gone = req.options.lost_input.as_ref()?;
     // A method that is not there may be what was lost.
     let method = req.contract.id != HTTP || req.input.get("method").is_some();
     if method && runs_again(&req.contract, &req.input) {
         return Some(Ok(StepOutcome {
-            output: never_stored(&Value::Null),
+            output: gone.clone(),
             attempts: 0,
         }));
     }
     let step = req.options.key.as_deref().unwrap_or_default();
-    let error = output_not_kept(&format!("Step \"{step}\""));
+    let error = output_not_kept(&format!("Step \"{step}\""), gone);
     Some(Err(StepFailure { error, attempts: 0 }))
 }
 
@@ -353,7 +355,7 @@ impl StepLayer for ValidationLayer {
         if contract.kind == UnitKind::Node {
             // On an input that was not stored the node never runs (`without_input`), and what the
             // journal knows of the step needs none.
-            if !req.options.lost_input {
+            if req.options.lost_input.is_none() {
                 let input = std::mem::take(&mut req.input);
                 req.input = validate_and_apply_defaults(&contract.input, input).map_err(|msg| {
                     StepFailure {
@@ -743,7 +745,7 @@ impl JournalLayer {
                 Ok(if same.map_err(fail)? {
                     outcome
                 } else {
-                    lost_read()
+                    lost_read("changed since")
                 })
             }
             Err(failed) if failed.error.stops_run() || failed.error.cancels_run() => Err(failed),
@@ -852,7 +854,7 @@ impl StepLayer for JournalLayer {
         let rereads = effect_free && req.options.never_store && !req.options.only_try;
         let past = self.goes_past(&fence, &step_key, &req.options, rereads);
         if past.await.map_err(fail)? {
-            return Ok(lost_read());
+            return Ok(lost_read(NOT_READ));
         }
         if !effect_free && let Some(stopped) = &req.options.unwinding {
             return Err(fail(crate::engine::unwound_error(stopped)));

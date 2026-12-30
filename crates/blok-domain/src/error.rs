@@ -115,6 +115,8 @@ pub const CODE_WORKFLOW_SUSPENDED: &str = "workflow_suspended";
 pub const CODE_LEASE_LOST: &str = "lease_lost";
 /// Somebody trying a workflow out asked it to stop there, or it may not go on (BLOK-444).
 pub const CODE_TRY_STOPPED: &str = "try_stopped";
+/// A run that goes on needs what a step with `neverStore` had returned to it, and that is gone.
+pub const CODE_OUTPUT_NOT_KEPT: &str = "output_not_kept";
 /// What an error of the run itself names as its node.
 const RUN_NODE: &str = "engine";
 /// A run that a person or another run stopped (BLOK-416): the error its next step fails with.
@@ -446,6 +448,13 @@ impl BlokError {
     /// Whether the run itself ran out of time, not a node or a `fail` that names its error so.
     pub fn times_run_out(&self) -> bool {
         self.code == CODE_RUN_TIMEOUT && self.node == RUN_NODE
+    }
+
+    /// Whether the run itself lost a value it needs (ADR 0083), not a node or a `fail` that names its
+    /// error the same. Nothing takes this one as data: the run would go on without what it left out.
+    #[must_use]
+    pub fn lost_a_value(&self) -> bool {
+        self.code == CODE_OUTPUT_NOT_KEPT && self.node == RUN_NODE
     }
 
     /// Whether the run itself was stopped, not a node or a `fail` that names its error the same.

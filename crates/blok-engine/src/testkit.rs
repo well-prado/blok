@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
+use blok_domain::error::CODE_OUTPUT_NOT_KEPT;
 use blok_domain::never_store::is_never_stored;
 use blok_domain::{BlokError, CODE_WORKFLOW_SUSPENDED, DB_READ, DB_TOUCH, Principal, UnitKind};
 use serde::Serialize;
@@ -25,9 +26,7 @@ use serde_json::{Value, json};
 
 use crate::context::CallOptions;
 use crate::engine::{CODE_INPUT_NOT_KEPT, Engine};
-use crate::layers::{
-    CODE_OUTPUT_NOT_KEPT, Next, StepCall, StepFailure, StepLayer, StepOutcome, runs_again,
-};
+use crate::layers::{Next, StepCall, StepFailure, StepLayer, StepOutcome, runs_again};
 use crate::plan::RunPlan;
 use crate::ports::{
     Clock, FixedClock, RUN_LEASE_MS, RunCancel, RunEventKind, RunJournal, RunLease, RunRecord,
