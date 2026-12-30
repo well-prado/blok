@@ -118,13 +118,20 @@ After a crash the run goes on:
 
 | The step | What happens |
 |---|---|
-| Only reads (`db.read`, `kv.read`, `http.read`, `network.read`, a `GET` of `http/request@1`), or computes | It runs again. It may read something newer. |
+| Only reads (`db.read`, `kv.read`, `http.read`, `network.read`, a `GET` of `http/request@1`), or computes | It runs again. What it returns counts only when it is the same as before. |
 | Has effects, and had ended | It does not run again, and what it returned is gone. |
 | Reads something that is gone, and had not run | The run fails with `output_not_kept`, and the steps before it are undone. |
 
-**The run goes the way it had gone.** Its own steps may have changed what is read again: an order that was `pending` is now `sent`. So BLOK stores how each `if`, `until` and `each` was
-decided (yes or no, and a digest of each item, never the item), and a new try follows it. When an item it still has to work on is no longer in the list, the run fails with
-`output_not_kept`; it never skips it in silence. Give an `each` a list of ids, which do not change while the run works.
+**A read that changed counts as gone.** The run's own steps may have changed what is read again: an order that was `pending` is now `sent`. BLOK keeps a digest of what each marked step
+read, and compares. The same: the run goes on. Another: what it had done and decided stands, and whatever still needs that value fails the run with `output_not_kept`, and what came before is
+undone. It never goes the other way in silence.
+
+So the run goes on more often when:
+
+- the marked step returns only what the run needs, and nothing that changes by itself, such as a time;
+- what the run decides by, such as a state or a list of ids, comes from a step of its own. Leave `neverStore` out of that one when it is not private: it is then read once.
+
+Set `BLOK_JOURNAL_KEY` or `BLOK_SECRETS_KEY` in production (`BLOK_JWT_SECRET` will do): it is part of the key of those digests, so the database alone does not let anyone test a guess. They are erased when the run ends.
 
 `blokctl check` refuses:
 

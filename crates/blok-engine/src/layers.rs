@@ -58,7 +58,7 @@ pub(crate) fn without_input(req: &StepCall) -> Option<Result<StepOutcome, StepFa
     let error = BlokError::new(
         CODE_OUTPUT_NOT_KEPT,
         format!(
-            "The run was resumed, and step \"{step}\" reads what a step with \"neverStore\" returned before the crash, which was not stored."
+            "The run was resumed, and step \"{step}\" reads what a step with \"neverStore\" returned the first time, which was not stored."
         ),
         "engine",
         blok_domain::ErrorCategory::Conflict,
@@ -697,19 +697,56 @@ impl JournalLayer {
             .await
     }
 
-    /// Records that a step with effects starts. In a run that holds a step with `neverStore`, the
+    /// Runs a step that only reads and whose output is not stored. One that ran before in this run,
+    /// and does not return the same now, has lost what it returned: what ended by it stands, and
+    /// what would still use it fails (`reads.rs`).
+    async fn read(
+        &self,
+        fence: &Fence,
+        step_key: &str,
+        req: StepCall,
+        next: Next<'_>,
+    ) -> Result<StepOutcome, StepFailure> {
+        let fail = |error| StepFailure { error, attempts: 0 };
+        let same = match next.run(req).await {
+            Ok(outcome) => {
+                let read = &outcome.output;
+                let same = self.journal.reads_the_same(fence, step_key, read).await;
+                same.map_err(fail)?.then_some(outcome)
+            }
+            Err(failed) if failed.error.stops_run() || failed.error.cancels_run() => {
+                return Err(failed);
+            }
+            Err(failed) => {
+                if !self.journal.has_read(fence, step_key).await.map_err(fail)? {
+                    return Err(failed);
+                }
+                None
+            }
+        };
+        Ok(same.unwrap_or_else(|| StepOutcome {
+            output: never_stored(&Value::Null),
+            attempts: 0,
+        }))
+    }
+
+    /// Records that a step with effects starts, and says how often it had. In a run that holds a step with `neverStore`, the
     /// way it went is stored first (`decisions.rs`): what it read is not, and this may change it.
     async fn started(
         &self,
         fence: &Fence,
         step_key: &str,
         options: &CallOptions,
-    ) -> Result<(), BlokError> {
+        contract: &NodeContract,
+    ) -> Result<u32, BlokError> {
+        let earlier = self.earlier_starts(fence, step_key, contract.settling_errors());
+        let earlier = earlier.await?;
         if options.plan.as_ref().is_some_and(|plan| plan.holds_back()) {
             self.journal.save_steps(fence, &[]).await?;
         }
         self.event(fence, step_key, RunEventKind::Started, None)
-            .await
+            .await?;
+        Ok(earlier)
     }
 
     /// Keeps the output of a step that ended. Of one with `neverStore` (`never`), a replay runs what
@@ -780,27 +817,25 @@ impl StepLayer for JournalLayer {
             });
         }
         crate::engine::stopped(&req.options, self.clock.now_ms()).map_err(fail)?;
-        if let Some(ended) = without_input(&req) {
-            return ended;
-        }
         let contract = req.handler.contract();
         let effect_free = contract.kind == UnitKind::Node && !contract.changes_state()
             || req.options.never_store && runs_again(contract, &req.input);
         if !effect_free && let Some(stopped) = &req.options.unwinding {
             return Err(fail(crate::engine::unwound_error(stopped)));
         }
+        if let Some(ended) = without_input(&req) {
+            return ended;
+        }
+        if effect_free && req.options.never_store && !req.options.only_try {
+            return self.read(&fence, &step_key, req, next).await;
+        }
         if contract.id == crate::nodes::start::ID {
             // What the child answers is this run's to forget, whenever it comes.
             self.journal.note_secret(&fence.run_id);
         }
         if !effect_free {
-            req.options.step_starts = self
-                .earlier_starts(&fence, &step_key, contract.settling_errors())
-                .await
-                .map_err(fail)?;
-            self.started(&fence, &step_key, &req.options)
-                .await
-                .map_err(fail)?;
+            let started = self.started(&fence, &step_key, &req.options, contract);
+            req.options.step_starts = started.await.map_err(fail)?;
         }
         let never = req.options.never_store;
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));

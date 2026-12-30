@@ -1,18 +1,12 @@
-//! The way a run went, kept so that it goes the same way when it is tried again (ADR 0083).
+//! The way a run went, kept so that it goes the same way when it goes on (ADR 0083).
 //!
-//! What a step with `neverStore` read is not stored, so a run that goes on reads it again, and by
-//! then it may be other: often because the run itself changed it. A condition decided anew would
-//! leave out, in silence, what the run was in the middle of, and a list read anew would give an
-//! item's place to another. So a run that holds such a step stores each decision: a condition's
-//! answer, and of a list how many items it had and a digest of each, never the items.
-
-use std::collections::{BTreeMap, VecDeque};
-use std::fmt::Write as _;
+//! What a step with `neverStore` read may be gone by then (`reads.rs`). So a run that holds such a
+//! step stores each decision: a condition's answer, and how many items a list had. One taken before
+//! is followed. One not taken yet is taken by what was read the first time, or fails.
 
 use blok_domain::never_store::{is_never_stored, never_stored, reads_name};
 use blok_domain::{BlokError, ErrorCategory, Lookup, Scope, Step, eval_condition, render_string};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use super::{Engine, undo_key};
 use crate::context::CallOptions;
@@ -65,16 +59,15 @@ impl Engine {
             return Ok(decided);
         }
         if reads_name(&json!(text), &|root| is_lost(scope, root)) {
-            return Err(undecided(text));
+            return Err(undecided(text, options));
         }
         let holds = eval_condition(text, scope, wf_id)?;
         self.keep_decision(key, json!(holds), options).await?;
         Ok(holds)
     }
 
-    /// The items of an `each`: the ones the run began with, each in the place it had. One that is
-    /// not in the list any more is there as lost: a step that ended for it is known by its row, and
-    /// one that did not fails for want of it.
+    /// The items of an `each`. When the list is gone, as many lost ones as it had: a step that ended
+    /// for one is known by its row, and one that did not fails for want of it.
     pub(super) async fn items(
         &self,
         step: &Step,
@@ -87,18 +80,17 @@ impl Engine {
             return list(text, scope, wf_id);
         }
         let key = format!("{}{EACH}", undo_key(options, &step.name));
-        if let Some(Value::Array(known)) = self.decided(&key, options).await? {
-            // A list that is not there any more has none of them.
-            let now = list(text, scope, wf_id).unwrap_or_default();
-            return Ok(as_known(&known, now, options));
-        }
+        let known = self.decided(&key, options).await?;
         if reads_name(&json!(text), &|root| is_lost(scope, root)) {
-            return Err(undecided(text));
+            let known = known.as_ref().and_then(Value::as_u64);
+            let known = known.and_then(|count| usize::try_from(count).ok());
+            let count = known.ok_or_else(|| undecided(text, options))?;
+            return Ok(vec![never_stored(&Value::Null); count]);
         }
         let items = list(text, scope, wf_id)?;
-        let digests = items.iter().map(|item| digest(item, options)).collect();
-        self.keep_decision(key, Value::Array(digests), options)
-            .await?;
+        if known.is_none() {
+            self.keep_decision(key, json!(items.len()), options).await?;
+        }
         Ok(items)
     }
 
@@ -138,44 +130,16 @@ fn list(text: &str, scope: &Scope, wf_id: &str) -> Result<Vec<Value>, BlokError>
     }
 }
 
-/// `now` in the order of the digests `known`; two items alike keep the order they have.
-fn as_known(known: &[Value], now: Vec<Value>, options: &CallOptions) -> Vec<Value> {
-    let mut found: BTreeMap<String, VecDeque<Value>> = BTreeMap::new();
-    for item in now {
-        if let Value::String(digest) = digest(&item, options) {
-            found.entry(digest).or_default().push_back(item);
-        }
-    }
-    let of = |digest: &Value| found.get_mut(digest.as_str()?)?.pop_front();
-    let known = known.iter().map(of);
-    known
-        .map(|item| item.unwrap_or_else(|| never_stored(&Value::Null)))
-        .collect()
-}
-
-/// 16 hex characters that tell one item from another within its run, and say nothing between runs.
-fn digest(item: &Value, options: &CallOptions) -> Value {
-    let mut hasher = Sha256::new();
-    hasher.update(options.run_id.as_deref().unwrap_or_default());
-    hasher.update([0]);
-    hasher.update(item.to_string());
-    let hex = hasher
-        .finalize()
-        .iter()
-        .take(8)
-        .fold(String::with_capacity(16), |mut hex, byte| {
-            let _ = write!(hex, "{byte:02x}");
-            hex
-        });
-    Value::String(hex)
-}
-
 /// The run stopped before it decided, and what it would decide by is gone.
-fn undecided(text: &str) -> BlokError {
+fn undecided(text: &str, options: &CallOptions) -> BlokError {
+    // A run that only undoes goes on failing with what it failed with.
+    if let Some(stopped) = &options.unwinding {
+        return super::unwound_error(stopped);
+    }
     BlokError::new(
         CODE_OUTPUT_NOT_KEPT,
         format!(
-            "The run was resumed, and \"{text}\" reads what a step with \"neverStore\" returned before the crash, which was not stored."
+            "The run was resumed, and \"{text}\" reads what a step with \"neverStore\" returned the first time, which was not stored."
         ),
         "engine",
         ErrorCategory::Conflict,

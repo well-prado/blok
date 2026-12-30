@@ -114,6 +114,7 @@ pub struct EngineBuilder {
     never_store: Arc<[String]>,
     keep_values: KeepValues,
     warn_unsealed: bool,
+    digest_secret: String,
     only_shown: bool,
 }
 
@@ -165,6 +166,7 @@ impl EngineBuilder {
             never_store: Arc::default(),
             keep_values: KeepValues::None,
             warn_unsealed: false,
+            digest_secret: String::new(),
             only_shown: false,
         }
     }
@@ -255,6 +257,13 @@ impl EngineBuilder {
     #[must_use]
     pub fn journal_unsealed(mut self, unsealed: bool) -> Self {
         self.warn_unsealed = unsealed;
+        self
+    }
+
+    /// A secret of the installation, the same on every replica and never in the database: without
+    /// it, whoever has the database can test a guess of what an open run read with `neverStore`.
+    pub fn digest_secret(mut self, secret: impl Into<String>) -> Self {
+        self.digest_secret = secret.into();
         self
     }
 
@@ -520,7 +529,9 @@ impl EngineBuilder {
         let patience = std::time::Duration::from_millis(self.run_lease_ms);
         let redactor = Arc::clone(&self.redactor);
         let journal = self.journal.take()?;
-        Some(Arc::new(DeferredJournal::new(journal, patience, redactor)))
+        let secret = std::mem::take(&mut self.digest_secret);
+        let journal = DeferredJournal::new(journal, patience, redactor).with_secret(secret);
+        Some(Arc::new(journal))
     }
 
     /// Every problem found, with those of the configuration, or none.
@@ -1912,8 +1923,9 @@ impl Engine {
         let run_id = &fence.run_id;
         let input = self.redactor.finished_input(&self.stored_input(wf, given));
         // Earlier generations of the run may have stored what this one never saw.
-        let stored = fence.generation > 1 || journal.has_secret(run_id);
-        if input.is_some() || journal.has_secret(run_id) {
+        let stored =
+            fence.generation > 1 || journal.has_secret(run_id) || journal.has_reads(run_id);
+        if input.is_some() || journal.has_secret(run_id) || journal.has_open_reads(run_id) {
             self.warn_unsealed(&wf.id);
         }
         let forgotten = async {
@@ -1973,7 +1985,7 @@ impl Engine {
     fn warn_unsealed(&self, wf_id: &str) {
         if self.warn_unsealed.swap(false, Ordering::Relaxed) {
             self.log.error(&format!(
-                "journal_unsealed: {wf_id} stores values under names this project hides (password, token, ...), in clear while its runs are open. Set BLOK_JOURNAL_KEY (32 bytes in base64) to seal the run journal."
+                "journal_unsealed: {wf_id} stores values under names this project hides (password, token, ...), or digests of what it reads with \"neverStore\", in clear while its runs are open. Set BLOK_JOURNAL_KEY (32 bytes in base64) to seal the run journal."
             ));
         }
     }

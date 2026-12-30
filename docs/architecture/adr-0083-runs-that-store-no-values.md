@@ -41,8 +41,8 @@ always gets the real answer and the real error.
 
 | | On a step | On a workflow |
 |---|---|---|
-| The process dies | the run resumes. A step that only reads runs again; one with effects never does | the run is not resumed. A worker ends it `failed` with `input_not_kept` once its lease is over (30 s) |
-| A later entry reads the output of a step with effects that ran before the crash | the run fails with `output_not_kept`, and what came before is undone | (not resumed) |
+| The process dies | the run resumes. A step that only reads runs again, and what it returned counts only if it is the same; one with effects never runs again | the run is not resumed. A worker ends it `failed` with `input_not_kept` once its lease is over (30 s) |
+| A later entry needs an output that is gone, or that changed | the run fails with `output_not_kept`, and what came before is undone | (not resumed) |
 | Nothing reads it | the run goes on | (not resumed) |
 | A retryable error | tried again, as ever | fails at once with that error: the caller, or the next tick, asks again. A node's own `retries` inside the step stay |
 | `ctx.stepKey` | the same on every try | the same inside its only try |
@@ -62,7 +62,7 @@ were done. When half done is not acceptable, put `neverStore` on the steps that 
   and the queue, its dead letters and the stream keep the body by nature. Queue a reference;
 - a tag that reads anything but `auth` and `env`, and `refused` on its trigger, which hands the body to another workflow;
 - an `if`, `each`, `until`, or a call of a workflow, that reads what a step with `neverStore` **and effects** returned: it does not run again, so a run
-  cut short before it decided could not decide any more. One that only reads runs again and may be read there: see the next section;
+  cut short before it decided could not decide any more. One that only reads may be read there: see the next section;
 - a `wait` or an `undo` that reads any step with `neverStore`: both must act on what the run read the first time;
 - a tag, or the result of an `idempotent` tool, that reads a step with `neverStore`.
 
@@ -73,26 +73,33 @@ fails the step that waits for it with `child_failed`. Both are errors the node a
 be a copy; a workflow without it that gives a workflow with it what its own request holds, since the caller stores that request; and a step that hands what it reads to a table BLOK keeps (`queue/enqueue@1`, `stream/append@1`, `run/start@1`, `run/signal@1`).
 Rule `not-resumed`: a workflow with `neverStore` and two or more steps with effects, which a crash can leave half done.
 
-### A run that goes on goes the way it had gone
+### A read that changed is a read that was lost
 
 A step that only reads runs again on every new try, not only after a crash, and by then the run itself may have changed what it reads. An
-order read as `pending`, marked `sent`, whose mail then failed for a passing reason: decided anew, `${order.status} == 'pending'` is false, the
-block is passed by, and the run ends `completed` with no mail sent. A list read again is shorter, and an item's place goes to another.
+order read as `pending`, marked `sent`, whose next step failed for a passing reason: read again it is `sent`, `${order.status} == 'pending'` is false, and the run
+would end `completed` with no mail sent. A list read again is shorter. One rule covers all of it:
 
-So a run that may go on and holds a step with `neverStore` stores what it decides, in `blok_run_steps`:
+> Once a step with effects has started, nothing the run does may use a read that is not the one it began with.
 
-| Where | Row | What it holds |
-|---|---|---|
-| `if` of a step, of a `fail`, of each branch of `conditions` | `<key>~if` | true or false |
-| `until`, after each item | `<step>[i]~until` | true or false |
-| `each` | `<step>~each` | for each item, 16 hex characters: a SHA-256 of the run's id and the item |
+- The run keeps a **digest** of what each such step returned (`<step>~read` in `blok_run_steps`). It is stored before any step with effects starts.
+- On a new try the step runs again. **The same digest**: the value is the one it was, so whatever comes next is what would have come. **Another one**, or the
+  step fails: the value is lost, just as the output of a step with effects is.
+- What the run had already done or decided stands. A step that ended is known by its row. An `if`, a branch, a `fail` and an `until` are known by `<key>~if` and
+  `<step>[i]~until` (true or false), and an `each` by how many items it had (`<step>~each`).
+- What would still **use** the lost value fails the run with `output_not_kept`, and what came before is undone: a condition not decided yet, an item not done yet, the inputs of a
+  step with effects, a called workflow. A step that only reads passes the loss on. Nothing goes by it in silence.
 
-They land with the run's next durable write, and always before a step with effects starts. In a `transaction` block they commit with it. A new try
-follows them and reads nothing for them. Each item of an `each` goes back to its place by its digest, whatever the order or the length of the new
-list. An item that is not there any more needs nothing when its step had ended; when it had not, the run fails with `output_not_kept` and undoes what
-came before. It never passes it by nor takes another for it. So give an `each` a list of ids, not of rows with a state in them.
+So a run ends as it would have ended without `neverStore`, or says that it cannot. It refuses more than it must: a read whose clock moved is another read. Have the
+marked step return only what the run needs, and nothing that changes by itself; put what the run decides by (a state, a list of ids) in a step of its own, without `neverStore` when it is not private.
 
-What is not frozen is the content: a step that had not ended is given what is read then. A run without `neverStore` stores its reads, as ever, and none of these rows.
+`never_store_orders.rs` runs every order of up to five steps out of a read, an effect that changes what is read (alone, and in a `transaction`), a step that fails once, a
+condition, an `each` and a step that sends what was read: 1,416 orders, each with a passing error and with the process killed, against the same workflow without the option. 2,592 of the
+2,832 runs did the same, 240 refused, and none ended `completed` with anything missing, other or twice.
+
+**The digest tells nothing to who has the database.** It is an HMAC-SHA256 under a random key of the run joined with a secret of the installation: `BLOK_JOURNAL_KEY`, else
+`BLOK_SECRETS_KEY`, else `BLOK_JWT_SECRET`, which every replica shares and the database never holds. When the run ends, its key and its digests are erased. A run that a queue may
+start again after it failed keeps them, as it keeps its steps (ADR 0030). With none of the three set, someone with the database can test a guess while the run is
+open, and `serve` says so once (`journal_unsealed`). Changing the secret while a run is open makes its reads look changed: it fails, it does not go wrong.
 
 ### `"continuous": true`, on a workflow
 
@@ -136,7 +143,6 @@ For a route read over and over, or a cron that mostly finds nothing.
   run the rest with empty values, and it would decide again what this one had decided. Before going back, take the options out of the workflows, publish that, and let the
   runs that began with them end: `SELECT run_id, workflow_id, status FROM blok_runs WHERE status IN ('running', 'waiting', 'queued', 'unwinding')` must list none of them. Stop with
   `blokctl cancel` the ones that would not end.
-- The digests of an `each`: whoever has the database can test a guess of an item against one.
 - Rows from before: a run opened without the setting keeps what it stored, until retention.
 - A database's own files: SQLite's WAL and Postgres's never get the value, but neither feature erases older ones.
 

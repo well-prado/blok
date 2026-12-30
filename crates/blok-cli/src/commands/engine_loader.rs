@@ -126,6 +126,9 @@ pub(crate) async fn build_project_engine(
         project.observability.keep_values,
         workers.mode == Some("serve"),
     )?);
+    builder = builder.digest_secret(crate::journal_key::digest_secret(&|name| {
+        std::env::var(name).ok()
+    }));
     if let Some(j) = journal {
         let unsealed = workers.mode == Some("serve") && !crate::journal_key::is_set();
         builder = builder.journal(j).journal_unsealed(unsealed);

@@ -1,6 +1,7 @@
 //! BLOK-750 (ADR 0083): a step with `neverStore` that only reads runs again when its run is tried
 //! again, and by then the run itself may have changed what it reads. The run goes on the way it had
-//! gone: no branch is left out in silence, and no item is skipped or taken for another. On `SQLite`
+//! gone, or fails where it would need what it read the first time (`never_store_orders.rs` has every
+//! order of steps; here are the ways to decide). On `SQLite`
 //! and on Postgres (`BLOK_TEST_POSTGRES_URL`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -49,6 +50,8 @@ impl NodeHandler for ShopNode {
                 };
                 return Ok(json!({ "state": state, "last": ids.last(), "ids": ids }));
             }
+            // What the run does changes nothing here.
+            "shop/all@1" => return Ok(json!({ "ids": ["a", "b", "c"] })),
             "shop/take@1" => take(),
             // The provider is away the first time it is asked about `b`, or `c` once it is alone.
             _ => {
@@ -98,6 +101,7 @@ fn engine(
     let clock: Arc<dyn Clock> = Arc::<FixedClock>::clone(clock);
     let builder = EngineBuilder::new()
         .node(node("shop/found@1", "db.read"))
+        .node(node("shop/all@1", "db.read"))
         .node(node("shop/take@1", "stock"))
         .node(node("shop/mail@1", "mail"))
         .workflow(id, workflow(json!(all)))
@@ -166,6 +170,12 @@ async fn holds(store: SqlStore) {
             .extend(more.as_object().unwrap().clone());
         json!([step])
     };
+    let of_all = |more: Value| {
+        let all = json!({ "name": "all", "node": "shop/all@1", "neverStore": true });
+        let mut each = of_item(more)[0].clone();
+        each["each"] = json!("${all.ids}");
+        json!([all, each])
+    };
     let calls = |node: &str, more: Value| {
         let mut step = json!({ "name": "call", "node": node });
         step.as_object_mut()
@@ -202,19 +212,10 @@ async fn holds(store: SqlStore) {
             { "conditions": [{ "if": is("sent"), "steps": [] }, { "else": [take, mail] }] }])),
             "b",
         ),
+        ("each-stable", of_all(json!({})), "abc"),
         (
-            "called",
-            json!([calls(
-                "workflows/decides@1",
-                json!({ "inputs": { "state": "${found.state}", "id": "b" } })
-            )]),
-            "b",
-        ),
-        ("each", of_item(json!({})), "abc"),
-        (
-            "until",
-            of_item(json!({ "until": "${item} == ${found.last}",
-            "inputs": { "id": "${item}", "hard": true } })),
+            "until-stable",
+            of_all(json!({ "until": "${item} == 'c'" })),
             "abc",
         ),
     ];
@@ -225,34 +226,52 @@ async fn holds(store: SqlStore) {
             assert_eq!(got, want, "{kind}, dies: {dies}");
         }
     }
-    // Side by side, in any order. A process may die after `a` went out and before that is stored:
-    // the run then fails, as it cannot tell, and has sent nothing twice.
+    // These still need what is gone. The run says so: it does not pass `b` by, nor mail another in
+    // its place, nor any twice.
+    let given = json!({ "inputs": { "state": "${found.state}", "id": "b" } });
+    let of_each = json!({ "each": "${found.ids}", "inputs": { "id": "${item}" } });
+    let until = json!({ "until": "${item} == ${found.last}" });
+    let refused = [
+        ("called", json!([calls("workflows/decides@1", given)]), ""),
+        ("each", of_item(json!({})), "a"),
+        ("until", of_item(until), "a"),
+        (
+            "each-called",
+            json!([calls("workflows/both@1", of_each)]),
+            "a",
+        ),
+    ];
+    for (kind, steps, want) in refused {
+        for dies in [false, true] {
+            let (mailed, end) = tried(&store, (kind, dies), steps.clone()).await;
+            assert_eq!(mailed, want, "{kind}, dies: {dies}: {end}");
+            assert!(end.starts_with("[output_not_kept]"), "{kind}: {end}");
+        }
+    }
     let at_once = of_item(json!({ "concurrency": 3 }));
     for dies in [false, true] {
         let (mailed, end) = tried(&store, ("each-at-once", dies), at_once.clone()).await;
         let mut sorted: Vec<char> = mailed.chars().collect();
         sorted.sort_unstable();
-        if end == "completed" {
-            assert_eq!(sorted, ['a', 'b', 'c']);
-        } else {
-            assert!(dies && end.starts_with("[output_not_kept]"), "{end}");
-            assert!(sorted.windows(2).all(|two| two[0] != two[1]), "{mailed}");
-        }
+        // When it dies before any went out, the list is still what it was.
+        let whole = end == "completed" && sorted == ['a', 'b', 'c'];
+        let once = sorted.windows(2).all(|two| two[0] != two[1]);
+        let says = end.starts_with("[output_not_kept]") && once;
+        assert!(whole || says, "{mailed}: {end}");
     }
-    // `b` was taken, so it is in the list no more, and nothing says what it was: the run says so
-    // instead of mailing `c` in its place or none.
-    let lost = calls(
-        "workflows/both@1",
-        json!({ "each": "${found.ids}", "inputs": { "id": "${item}" } }),
-    );
-    for dies in [false, true] {
-        let (mailed, end) = tried(&store, ("each-lost", dies), json!([lost])).await;
-        assert_eq!(mailed, "a");
-        assert!(end.starts_with("[output_not_kept]"), "{end}");
+    // Nothing is left to test a guess against once the runs ended.
+    for run in ["if-false", "each-stable-true", "each-true"] {
+        let rows = store.finished_steps(run, u64::MAX).await.unwrap();
+        let of_reads: Vec<_> = rows
+            .iter()
+            .filter(|(key, _)| key == "~key" || key.ends_with("~read"))
+            .collect();
+        assert!(of_reads.len() >= 2, "{run}: {rows:?}");
+        assert!(
+            of_reads.iter().all(|(_, value)| value == "[REDACTED]"),
+            "{rows:?}"
+        );
     }
-    let rows = store.finished_steps("each-false", u64::MAX).await.unwrap();
-    let kept = rows.iter().find(|(key, _)| key == "mail~each").unwrap();
-    assert_eq!(kept.1.as_array().unwrap().len(), 3, "{kept:?}");
 }
 
 #[tokio::test]
@@ -265,7 +284,8 @@ async fn a_run_goes_on_the_way_it_had_gone_on_postgres() {
     let Ok(admin) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
         return;
     };
-    let name = format!("decisions_{}", std::process::id());
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+    let name = format!("decisions_{now}");
     let scratch = ScratchDatabase::create(&admin, &name).await.unwrap();
     holds(SqlStore::connect(scratch.url()).await.unwrap()).await;
 }

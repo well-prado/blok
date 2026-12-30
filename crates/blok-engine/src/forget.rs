@@ -82,7 +82,16 @@ fn hidden(redactor: &Redactor, stored: RunValues) -> RunValues {
     };
     RunValues {
         output: stored.output.and_then(one),
-        steps: all(stored.steps),
+        steps: stored
+            .steps
+            .into_iter()
+            .filter_map(|(key, value)| {
+                // The digests of what was read, and their key: the run compares nothing any more.
+                let erased = crate::reads::ends_with_run(&key) && value != REDACTED;
+                let hidden = erased.then(|| Value::String(REDACTED.to_owned()));
+                Some((key, hidden.or_else(|| one(value))?))
+            })
+            .collect(),
         undos: all(stored.undos),
         signals: all(stored.signals),
         children: all(stored.children),
