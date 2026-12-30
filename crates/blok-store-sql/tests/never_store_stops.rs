@@ -1,6 +1,7 @@
 //! BLOK-750 (ADR 0083): a run that is stopped, or whose time is over, undoes what it did, whatever it
 //! read with `neverStore` before. Every order of up to five steps out of a read, an effect with an
-//! `undo`, a step that fails once, a wait, a condition and a list is stopped where the run rests:
+//! `undo`, a step that fails once, a wait, a condition, a list and a gate (a step with no effect that
+//! refuses what was read) is stopped where the run rests:
 //! after a passing error, after its process died, or at the wait. It is cancelled with its undos and
 //! without them, or runs out of time; the undos work, one fails, or the process dies in one. Each
 //! ends as the same workflow without the option does.
@@ -19,7 +20,7 @@ use blok_store_sql::{ScratchDatabase, SqlStore};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-const LETTERS: [char; 6] = ['R', 'E', 'F', 'W', 'D', 'L'];
+const LETTERS: [char; 7] = ['R', 'E', 'F', 'W', 'D', 'L', 'G'];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum Undo {
@@ -109,6 +110,10 @@ impl NodeHandler for Part {
                 }
                 world.did(step);
             }
+            "w/gate@1" if input["state"] == json!("old") => {
+                return Err(ctx.fail("barred", "It may not go on."));
+            }
+            "w/gate@1" => {}
             _ => world.did(format!("{step} {}", input["what"])),
         }
         Ok(json!({ "ok": true }))
@@ -141,6 +146,16 @@ fn workflow(order: &[char], never: bool, timeout: bool) -> Option<Workflow> {
                 send["inputs"] = json!({ "what": "news" });
                 let new = format!("${{{}.state}} == 'new'", read.as_ref()?);
                 json!({ "conditions": [{ "if": new, "steps": [send] }] })
+            }
+            'G' => {
+                let mut gate = step("gate");
+                gate["inputs"] = json!({ "state": format!("${{{}.state}}", read.as_ref()?) });
+                // Its own output is stored or not, and its refusal taken or not, by its place.
+                gate["neverStore"] = json!(never && at % 2 == 1);
+                if at % 3 == 2 {
+                    gate["catch"] = json!({ "as": format!("no{at}") });
+                }
+                gate
             }
             _ => {
                 let mut send = step("send");
@@ -175,8 +190,9 @@ impl Bench {
         let clock = Arc::new(FixedClock::new(1_000_000));
         let part = |id: &str, effect: &str| {
             let mut contract = NodeContract::new(id, JsonSchema::any(), JsonSchema::any());
-            contract.effects = vec![effect.to_owned()];
-            contract.errors = vec!["stays".to_owned()];
+            let effects = [effect].into_iter().filter(|effect| !effect.is_empty());
+            contract.effects = effects.map(str::to_owned).collect();
+            contract.errors = vec!["stays".to_owned(), "barred".to_owned()];
             Arc::new(Part(contract, Arc::clone(&world)))
         };
         let journal: Arc<dyn RunJournal> = Arc::<SqlStore>::clone(store);
@@ -187,6 +203,7 @@ impl Bench {
             .node(part("w/back@1", "stock"))
             .node(part("w/fail@1", "mail"))
             .node(part("w/send@1", "mail"))
+            .node(part("w/gate@1", ""))
             .journal(journal)
             .clock(ticks);
         let all = workflows.into_iter();
@@ -224,7 +241,9 @@ impl Bench {
             let _ = self.engine.call_with_options(id, json!({}), options).await;
         })
         .await;
-        if stop != Stop::Timeout {
+        // One a gate refused has ended, or undoes what it did, before anybody stops it.
+        let rests = [RunStatus::Running, RunStatus::Waiting];
+        if stop != Stop::Timeout && rests.contains(&self.run(&run_id).await.status) {
             let target = SignalTarget::Run(run_id.clone());
             let undoes = stop == Stop::CancelAndUndo;
             self.lives(async {

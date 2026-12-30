@@ -42,7 +42,7 @@ always gets the real answer and the real error.
 | | On a step | On a workflow |
 |---|---|---|
 | The process dies | the run resumes. A step that only reads runs again, and what it returned counts only if it is the same; one with effects never runs again | the run is not resumed. A worker ends it `failed` with `input_not_kept` once its lease is over (30 s) |
-| A later entry needs an output that is gone, or that changed | the run fails with `output_not_kept`, and what came before is undone | (not resumed) |
+| A step that has not ended needs an output that is gone, or that changed | the run fails with `output_not_kept`, whether the step has effects or not, and what came before is undone | (not resumed) |
 | Nothing reads it | the run goes on | (not resumed) |
 | A retryable error | tried again, as ever | fails at once with that error: the caller, or the next tick, asks again. A node's own `retries` inside the step stay |
 | `ctx.stepKey` | the same on every try | the same inside its only try |
@@ -82,7 +82,9 @@ A step that only reads runs again on every new try, not only after a crash, and 
 order read as `pending`, marked `sent`, whose next step failed for a passing reason: read again it is `sent`, `${order.status} == 'pending'` is false, and the run
 would end `completed` with no mail sent. A list read again is shorter. One rule covers all of it:
 
-> Once a step with effects has started, nothing the run does may use a read that is not the one it began with.
+> A step that has not ended and needs a value that is gone fails with `output_not_kept`, whether it has effects or not, and that error ends the run: nobody takes it as data.
+
+Only two things are outside it: a run that undoes, which goes past what it had read to every step it has to undo, and a step that reads anew and had ended before, whose output is then gone as well.
 
 - The run keeps a **digest** of what each such step returned (`<step>~read` in `blok_run_steps`). It is stored before any step with effects starts.
 - On a new try the step runs again. **The same digest**: the value is the one it was, so whatever comes next is what would have come. **Another one**: the
@@ -93,31 +95,40 @@ would end `completed` with no mail sent. A list read again is shorter. One rule 
   each `undo` runs. It ends as it would without `neverStore`.
 - What the run had already done or decided stands. A step that ended is known by its row. An `if`, a branch, a `fail` and an `until` are known by `<key>~if` and
   `<step>[i]~until` (true or false), and an `each` by how many items it had (`<step>~each`).
-- What would still **use** the lost value fails the run with `output_not_kept`, and what came before is undone: a condition not decided yet, an item not done yet, the inputs of a
-  step with effects, a called workflow. A step that only reads passes the loss on. Nothing goes by it in silence.
+- What would still **use** the lost value fails the run, and what came before is undone: a condition not decided yet, an item not done yet, the inputs of any step that has not ended, those of a
+  called workflow included.
 
-So a run ends as it would have ended without `neverStore`, or says that it cannot. It refuses more than it must: a read whose clock moved is another read. Have the
+So a run ends as it would have ended without `neverStore`, or says that it cannot.
+
+**The cost: it refuses more often than it must.** A read whose clock moved is another read, and a step that only shapes a value for something nobody needs any more ends the run too. Have the
 marked step return only what the run needs, and nothing that changes by itself; put what the run decides by (a state, a list of ids) in a step of its own, without `neverStore` when it is not private.
+
+**When not to use it on a step:** when the run changes what the step reads and needs it afterwards, or when the step returns something else each time. There a passing error or a crash ends the run half way
+instead of finishing it later. Store the value, read it again by a reference in a step after the change, or do the reading and the acting in one step.
 
 **Nobody takes `output_not_kept` as data.** A run that went on after it would end `completed` with something left out, which is what this section forbids. So it is not taken by the `catch` of a step, with
 a list of codes or without; by one with `items`, for one item; by the step that calls the workflow, or the `run/start@1` that waits for it. The `onError` of a step runs and may tell of it, and a
 `fail` in it does not give it another code. Beside other branches, it is the error their parent reports. A step whose inputs cannot even be built from what is gone (`${found.rows.0.id}`) fails with it too, and so does a `fail` whose
 message reads it. A job of a queue goes to the dead letters, as with any error that is not retried. A node of the app that declares a code of the same name keeps its own.
 
-**An `undo` that lacks the value.** `check` refuses what it can tell. What it cannot is a step first made after the value was lost, whose `undo` reads a step that only passed the loss on: that `undo` fails, the others run, and the run is `stuck` with
-`not undone: "<step>"` in its error, which then does not say to run it again.
+**An `undo` that lacks the value.** `check` refuses an `undo` that reads a step with `neverStore`. It does not look at a workflow that a step with `neverStore` calls, where the `undo` of a step may read another
+one of that workflow, not stored either: that `undo` fails, the others run, and the run is `stuck` with `not undone: "<step>"` in its error, which then does not say to run it again.
 
 A run that failed cannot be resumed by hand: `run_not_resumable` says to run it again as a new one. The error `output_not_kept` says that the value changed, could not be read
 again (with the code and the node of that failure, not its text), or came from a step that does not run twice. It says that `blokctl rerun` repeats what was done outside; never the value. `blokctl rerun` prints the steps that act again before
 it creates the run.
 
-`never_store_orders.rs` runs every order of up to five steps out of a read, an effect that changes what is read (alone, and in a `transaction`), a step that fails once, a
-condition, an `each` and a step that sends what was read: 1,416 orders, each with a passing error and with the process killed, against the same workflow without the option. The shorter ones run also with a
-`catch` on every step, on the step of a workflow that calls them, with codes and without, and with an `onError` that renames the failure. 3,942 of the
-4,242 runs did the same, 300 refused, and none ended `completed` with anything missing, other or twice. `never_store_stops.rs` stops a run after an error, after its process died, and at a
-wait, in every order of up to five steps with an `undo`: cancelled with its undos and without, or out of time, the undos working, failing, or dying half way. All 12,384 ended as without the
-option. `never_store_parallel.rs` draws workflows with branches side by side and holds each run against what the workflow says for one value of each read: of 12,000 runs with
-the option, none was wrong.
+Three tests draw or list workflows, each with a passing error and with the process killed. All have gates among their steps: steps with no effect that refuse what they are given.
+
+- `never_store_orders.rs` runs every order of up to five steps out of a read, an effect that changes what is read (alone, and in a `transaction`), a step that fails once, a condition, an `each`, a
+  step that sends what was read and a gate, against the same workflow without the option. The shorter ones run also with a `catch` on every step, on the step of a workflow that calls them, with
+  codes and without, and with an `onError` that renames the failure. Of 6,568 runs, 6,152 did and ended the same, 416 refused, and none did anything else.
+- `never_store_stops.rs` stops a run after an error, after its process died, and at a wait, in every order of up to five steps with an `undo`: cancelled with its undos and without, or out of time, the
+  undos working, failing, or dying half way. All 18,936 ended as without the option.
+- `never_store_parallel.rs` draws workflows with branches side by side, conditions, lists, blocks, called workflows and undos, the gates with a `catch`, an `onError` or neither, and holds each run
+  against what the workflow says for one value of each read. Of 12,000 runs with the option, 1,130 refused and none was wrong.
+
+With gates passed by, as under "Rejected", the first finds 68 wrong runs and the last 130.
 
 **The digest tells nothing to who has the database.** It is an HMAC-SHA256 under a random key of the run joined with a secret of the installation: `BLOK_JOURNAL_KEY`, else
 `BLOK_SECRETS_KEY`, else `BLOK_JWT_SECRET`, which every replica shares and the database never holds. When the run ends, its key and its digests are erased. A run that a queue may
@@ -179,4 +190,6 @@ For a route read over and over, or a cron that mostly finds nothing.
 - **Storing the values and deleting them at the end.** They are in the WAL, in backups, and in the rows of every run a crash cut short.
 - **Marking values rather than steps** (following a value through the run). A handler in any of thirteen languages can return part of it.
 - **Making steps that read a marked step marked too, silently.** `save` returns an id the resumed run needs. `check` says it instead.
+- **Letting a step with no effects pass the loss on**, so that only what acts on it fails. Such a step may be there to refuse (a check of the app's, `validate/schema@1`, `jwt/verify@1`,
+  `webhook/verify@1`), with nothing that reads its output: passed by, what it would have barred was done and the run ended `completed`. The host cannot tell it from a step that shapes a value.
 - **A setting of the whole project.** Someone reading a workflow must see that a crash does not resume it.

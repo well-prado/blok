@@ -1,12 +1,15 @@
 //! BLOK-750 (ADR 0083): workflows drawn at random, with branches side by side, conditions inside
 //! conditions, lists that run several items at once, reads with `neverStore`, effects that change what
-//! is read and a step that fails once or whose process dies.
+//! is read and a step that fails once or whose process dies. Among them are gates, steps with no effect that
+//! refuse what they are given: with a `catch`, an `onError` or neither, for each item of a list, in
+//! a `transaction`, in a workflow that is called, and beside effects that have an `undo`.
 //!
 //! Side by side, a read may come before or after an effect of another branch, so two runs of one
 //! workflow may both be right and differ, with `neverStore` or without. So a run is not held against
 //! another one but against itself: a run that ends `completed` did exactly what the workflow says for
-//! **one** value of each read, out of those the read returned to it. A run that refuses did nothing
-//! that contradicts itself. `BLOK_TEST_DRAWS` sets how many are drawn.
+//! **one** value of each read, out of those the read returned to it. One that ends by a gate's refusal
+//! had one that refuses, did nothing that comes after it, and undid what has an `undo`. A run that ends
+//! with `output_not_kept` did nothing that contradicts itself. `BLOK_TEST_DRAWS` sets how many are drawn.
 //!
 //! The plain runs show that the measure is fair: with a passing error it finds nothing wrong in them. When
 //! the process dies while branches work side by side, a few of them do go two ways. A step with an
@@ -22,6 +25,7 @@ use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory, JsonSchema, NodeContract, Workflow};
 use blok_engine::{
     CallOptions, Clock, Engine, EngineBuilder, FixedClock, NodeContext, NodeHandler, RunJournal,
+    SqlGateway,
 };
 use blok_store_sql::{ScratchDatabase, SqlStore};
 use serde_json::{Value, json};
@@ -71,7 +75,16 @@ impl NodeHandler for Part {
                 reads.entry(step).or_default().push(ids.clone());
                 return Ok(json!({ "ids": ids, "count": ids.len() }));
             }
-            "w/take@1" => {
+            "w/copy@1" => return Ok(input["of"].clone()),
+            "w/gate@1" => {
+                let count = input["count"].as_u64().unwrap_or(u64::MAX);
+                let bars = input["bars"].as_u64().is_some_and(|bars| count >= bars);
+                if bars || input["item"] == json!("b") {
+                    return Err(ctx.fail("barred", "It may not go on."));
+                }
+                return Ok(json!({ "ok": true }));
+            }
+            "w/take@1" | "w/take-db@1" => {
                 let mut ids = world.ids.lock().unwrap();
                 if !ids.is_empty() {
                     ids.remove(0);
@@ -105,6 +118,31 @@ enum Entry {
     /// Read, how many ids it must have, then and else.
     If(String, usize, Vec<Entry>, Vec<Entry>),
     Beside(Vec<Entry>),
+    /// Refuses a read of so many ids or more.
+    Gate(String, String, usize),
+    /// Refuses the item `b` of a read's ids.
+    GateEach(String, String),
+    /// Returns what it is given.
+    Copy(String, String),
+    /// A `transaction` with a gate between two writes: read, and how many ids it refuses.
+    Block(String, String, usize),
+    /// A workflow that is given a read, refuses so many ids of it, and goes on with its own entries.
+    Call(String, String, usize, Vec<Entry>),
+}
+
+/// The number in a step's name, by which it has what it has.
+fn at(name: &str) -> usize {
+    name[1..].parse().unwrap()
+}
+
+/// Every third step takes its own failure as data.
+fn catches(name: &str) -> bool {
+    at(name).is_multiple_of(3)
+}
+
+/// A gate of these turns its refusal into another error, once it told of it.
+fn renames(name: &str) -> bool {
+    at(name) % 3 == 1
 }
 
 /// Numbers that look random and are the same on every machine.
@@ -132,7 +170,7 @@ impl Draw {
     }
 
     fn entry(&mut self, depth: usize, reads: &mut Vec<String>) -> Entry {
-        let kind = self.below(12);
+        let kind = self.below(19);
         let name = self.name();
         let known = (!reads.is_empty()).then(|| reads[self.below(reads.len())].clone());
         match (kind, known) {
@@ -159,7 +197,23 @@ impl Draw {
                 reads.extend(found);
                 Entry::Beside(branches)
             }
-            (8, _) if !self.fails => {
+            (12 | 13, Some(read)) => Entry::Gate(name, read, 1 + self.below(4)),
+            (14, Some(read)) => Entry::GateEach(name, read),
+            (15, Some(read)) => {
+                reads.push(name.clone());
+                Entry::Copy(name, read)
+            }
+            (16, Some(read)) => Entry::Block(name, read, 1 + self.below(4)),
+            (17, Some(read)) if depth > 0 => {
+                let (bars, count) = (1 + self.below(4), 1 + self.below(3));
+                Entry::Call(
+                    name,
+                    read,
+                    bars,
+                    self.entries(count, depth - 1, &mut Vec::new()),
+                )
+            }
+            (8 | 18, _) if !self.fails => {
                 self.fails = true;
                 Entry::Fail(name)
             }
@@ -172,77 +226,278 @@ impl Draw {
     }
 }
 
-/// A step; every third one takes its own failure as data, a third of those for each item.
+/// A step, which takes its own failure as data or not.
 fn step(name: &str, node: &str) -> Value {
     let mut step = json!({ "name": name, "node": format!("w/{node}@1") });
-    let at: usize = name[1..].parse().unwrap();
-    if at.is_multiple_of(3) && node != "read" {
+    if catches(name) && node != "read" && node != "copy" {
         step["catch"] = json!({ "as": format!("{name}-no") });
     }
     step
 }
 
-fn rendered(entries: &[Entry], never: bool) -> Vec<Value> {
-    let one = |entry: &Entry| match entry {
-        Entry::Read(name) => {
-            let mut read = step(name, "read");
-            read["neverStore"] = json!(never);
-            read
-        }
-        Entry::Take(name) => step(name, "take"),
-        Entry::Fail(name) => step(name, "fail"),
-        Entry::Send(name, read) => {
-            let mut send = step(name, "send");
-            send["inputs"] = json!({ "what": format!("${{{read}.ids}}") });
-            send
-        }
-        Entry::Each(name, read, at_once) => {
-            let mut send = step(name, "send");
-            send["each"] = json!(format!("${{{read}.ids}}"));
-            send["concurrency"] = json!(at_once);
-            if name.len() % 2 == 1 && !send["catch"].is_null() {
-                send["catch"]["items"] = json!(true);
-            }
-            send["inputs"] = json!({ "what": "${item}" });
-            send
-        }
-        Entry::If(read, count, then, otherwise) => json!({ "conditions": [
-            { "if": format!("${{{read}.count}} >= {count}"), "steps": rendered(then, never) },
-            { "else": rendered(otherwise, never) }
-        ] }),
-        Entry::Beside(branches) => json!({ "parallel": rendered(branches, never) }),
-    };
-    entries.iter().map(one).collect()
+/// A step that refuses; its own output is stored or not.
+fn gate(name: &str, inputs: &Value, never: bool) -> Value {
+    let mut gate = step(name, "gate");
+    gate["inputs"] = inputs.clone();
+    gate["neverStore"] = json!(never && at(name).is_multiple_of(2));
+    if renames(name) {
+        let told = json!({ "name": format!("{name}-told"), "node": "w/send@1", "inputs": { "what": "told" } });
+        gate["onError"] = json!([told, { "fail": "renamed" }]);
+    }
+    gate
 }
 
-/// What the workflow does when its reads return `values`; `None` when it needs one that never ran.
-fn says(entries: &[Entry], values: &BTreeMap<String, Ids>, did: &mut BTreeSet<Did>) -> Option<()> {
-    for entry in entries {
+/// The workflow a `Call` runs.
+fn called(id: &str, name: &str, never: bool) -> String {
+    format!("{id}-{name}-{never}@1")
+}
+
+/// The entries of a workflow of the drawn one `id`; the workflows they call go to `calls`.
+struct Render<'a> {
+    id: &'a str,
+    never: bool,
+    /// Whether an effect has an `undo`.
+    undoes: bool,
+    calls: Vec<(String, Workflow)>,
+}
+
+fn workflow(steps: &[Value]) -> Workflow {
+    let raw = json!({ "name": "drawn", "steps": steps, "result": { "ok": true } });
+    serde_json::from_value(raw).unwrap()
+}
+
+impl Render<'_> {
+    fn all(&mut self, entries: &[Entry]) -> Vec<Value> {
+        entries.iter().map(|entry| self.one(entry)).collect()
+    }
+
+    #[allow(clippy::too_many_lines)] // one arm for each kind of entry
+    fn one(&mut self, entry: &Entry) -> Value {
+        let never = self.never;
+        let count = |read: &str| format!("${{{read}.count}}");
         match entry {
-            Entry::Read(name) => drop(values.get(name)?),
-            Entry::Take(name) | Entry::Fail(name) => {
-                did.insert((name.clone(), String::new()));
+            Entry::Read(name) => {
+                let mut read = step(name, "read");
+                read["neverStore"] = json!(never);
+                read
             }
+            Entry::Take(name) => {
+                let mut take = step(name, "take");
+                if self.undoes {
+                    take["undo"] = json!([{ "name": format!("{name}-back"), "node": "w/back@1" }]);
+                }
+                take
+            }
+            Entry::Fail(name) => step(name, "fail"),
             Entry::Send(name, read) => {
-                did.insert((name.clone(), json!(values.get(read)?).to_string()));
+                let mut send = step(name, "send");
+                send["inputs"] = json!({ "what": format!("${{{read}.ids}}") });
+                send
+            }
+            Entry::Each(name, read, at_once) => {
+                let mut send = step(name, "send");
+                send["each"] = json!(format!("${{{read}.ids}}"));
+                send["concurrency"] = json!(at_once);
+                if name.len() % 2 == 1 && !send["catch"].is_null() {
+                    send["catch"]["items"] = json!(true);
+                }
+                send["inputs"] = json!({ "what": "${item}" });
+                send
+            }
+            Entry::If(read, least, then, otherwise) => json!({ "conditions": [
+                { "if": format!("{} >= {least}", count(read)), "steps": self.all(then) },
+                { "else": self.all(otherwise) }
+            ] }),
+            Entry::Beside(branches) => json!({ "parallel": self.all(branches) }),
+            Entry::Gate(name, read, bars) => {
+                gate(name, &json!({ "count": count(read), "bars": bars }), never)
+            }
+            Entry::GateEach(name, read) => {
+                let mut gate = gate(name, &json!({ "item": "${item}" }), never);
+                gate["each"] = json!(format!("${{{read}.ids}}"));
+                if !gate["catch"].is_null() {
+                    gate["catch"]["items"] = json!(at(name).is_multiple_of(2));
+                }
+                gate
+            }
+            Entry::Copy(name, read) => {
+                let mut copy = step(name, "copy");
+                copy["inputs"] = json!({ "of": format!("${{{read}}}") });
+                copy["neverStore"] = json!(never && at(name).is_multiple_of(2));
+                copy
+            }
+            Entry::Block(name, read, bars) => {
+                let write =
+                    |part: &str| json!({ "name": format!("{name}{part}"), "node": "w/take-db@1" });
+                let mut inside = gate(name, &json!({ "count": count(read), "bars": bars }), never);
+                // A block takes no `catch`, and what an `onError` told could not be rolled back.
+                let own = inside.as_object_mut().unwrap();
+                own.retain(|field, _| field != "catch" && field != "onError");
+                json!({ "transaction": format!("{name}-block"), "steps": [write("-1"), inside, write("-2")] })
+            }
+            Entry::Call(name, read, bars, own) => {
+                let id = called(self.id, name, never);
+                let mut steps = vec![json!({ "name": format!("{name}-gate"), "node": "w/gate@1",
+                    "inputs": { "count": "${request.body.count}", "bars": bars } })];
+                steps.extend(self.all(own));
+                self.calls.push((id.clone(), workflow(&steps)));
+                json!({ "name": name, "node": id, "inputs": { "count": count(read) } })
+            }
+        }
+    }
+}
+
+/// What the workflow does when its reads return `values`.
+struct Says {
+    values: BTreeMap<String, Ids>,
+    did: BTreeSet<Did>,
+    /// The effects it would undo.
+    undoes: bool,
+    taken: BTreeSet<String>,
+}
+
+/// Why a workflow does not go on.
+enum Ends {
+    /// A gate refused.
+    Barred,
+    /// It needs a read that never ran.
+    Unread,
+}
+
+impl Says {
+    fn read(&self, name: &str) -> Result<Ids, Ends> {
+        self.values.get(name).cloned().ok_or(Ends::Unread)
+    }
+
+    fn did(&mut self, step: String, what: &Value) {
+        let what = what
+            .as_null()
+            .map_or_else(|| what.to_string(), |()| String::new());
+        self.did.insert((step, what));
+    }
+
+    /// What a gate that refuses leads to.
+    fn bars(&mut self, name: &str) -> Result<(), Ends> {
+        if catches(name) {
+            return Ok(());
+        }
+        if renames(name) {
+            self.did(format!("{name}-told"), &json!("told"));
+            return Err(Ends::Barred);
+        }
+        Err(Ends::Barred)
+    }
+
+    fn all(&mut self, entries: &[Entry]) -> Result<(), Ends> {
+        entries.iter().try_for_each(|entry| self.one(entry))
+    }
+
+    fn one(&mut self, entry: &Entry) -> Result<(), Ends> {
+        match entry {
+            Entry::Read(name) => drop(self.read(name)?),
+            Entry::Take(name) => {
+                self.did(name.clone(), &Value::Null);
+                self.taken.insert(name.clone());
+            }
+            Entry::Fail(name) => self.did(name.clone(), &Value::Null),
+            Entry::Send(name, read) => {
+                let ids = self.read(read)?;
+                self.did(name.clone(), &json!(ids));
             }
             Entry::Each(name, read, _) => {
-                for (at, id) in values.get(read)?.iter().enumerate() {
-                    did.insert((format!("{name}[{at}]"), json!(id).to_string()));
+                for (at, id) in self.read(read)?.iter().enumerate() {
+                    self.did(format!("{name}[{at}]"), &json!(id));
                 }
             }
             Entry::If(read, count, then, otherwise) => {
-                let holds = values.get(read)?.len() >= *count;
-                says(if holds { then } else { otherwise }, values, did)?;
+                let holds = self.read(read)?.len() >= *count;
+                self.all(if holds { then } else { otherwise })?;
             }
-            Entry::Beside(branches) => says(branches, values, did)?,
+            Entry::Beside(branches) => {
+                // Each goes on to its own end, whatever became of the others. One that failed for a
+                // passing reason is not tried again once a gate refused: it may not have read all.
+                let mut end = Ok(());
+                for branch in branches {
+                    let own = self.one(branch);
+                    if !matches!(end, Err(Ends::Barred)) && own.is_err() {
+                        end = own;
+                    }
+                }
+                end?;
+            }
+            Entry::Gate(name, read, bars) => {
+                if self.read(read)?.len() >= *bars {
+                    self.bars(name)?;
+                }
+            }
+            Entry::GateEach(name, read) => {
+                if self.read(read)?.contains(&"b") {
+                    self.bars(name)?;
+                }
+            }
+            Entry::Copy(name, read) => {
+                let ids = self.read(read)?;
+                self.values.insert(name.clone(), ids);
+            }
+            Entry::Block(name, read, bars) => {
+                let ids = self.read(read)?;
+                // The world is told of a write also when it rolls back.
+                self.did(format!("{name}-1"), &Value::Null);
+                if ids.len() >= *bars {
+                    return Err(Ends::Barred);
+                }
+                self.did(format!("{name}-2"), &Value::Null);
+            }
+            Entry::Call(_, read, bars, own) => {
+                if self.read(read)?.len() >= *bars {
+                    return Err(Ends::Barred);
+                }
+                self.all(own)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a run that did `done` and ended with `end` did as it says: all of it, or, stopped by a
+    /// gate, nothing but it, and undone.
+    fn explains(
+        mut self,
+        entries: &[Entry],
+        done: &BTreeSet<Did>,
+        (end, parent): (&str, bool),
+    ) -> bool {
+        let said = self.all(entries);
+        let acts = |(step, _): &&Did| !step.ends_with("-back");
+        match said {
+            Err(Ends::Unread) => false,
+            Ok(()) => end == "completed" && self.did == *done,
+            Err(Ends::Barred) => {
+                // Blocks side by side roll back, and which gate was heard first is anybody's guess.
+                let ends = if parent {
+                    end == "completed"
+                } else {
+                    ["[barred]", "[renamed]"].contains(&end)
+                };
+                let undone =
+                    |step: &String| done.iter().any(|(did, _)| *did == format!("{step}-back"));
+                let taken = self
+                    .taken
+                    .iter()
+                    .filter(|step| done.iter().any(|(did, _)| did == *step));
+                let undid = !self.undoes || taken.into_iter().all(undone);
+                ends && undid && done.iter().filter(acts).all(|did| self.did.contains(did))
+            }
         }
     }
-    Some(())
 }
 
 /// Whether one value of each read explains all that was done.
-fn explained(entries: &[Entry], reads: &BTreeMap<String, Vec<Ids>>, done: &BTreeSet<Did>) -> bool {
+fn explained(
+    entries: &[Entry],
+    reads: &BTreeMap<String, Vec<Ids>>,
+    done: &BTreeSet<Did>,
+    end: (&str, bool),
+) -> bool {
     let mut choices = vec![BTreeMap::new()];
     for (name, values) in reads {
         let values: BTreeSet<&Ids> = values.iter().collect();
@@ -257,15 +512,22 @@ fn explained(entries: &[Entry], reads: &BTreeMap<String, Vec<Ids>>, done: &BTree
             })
             .collect();
     }
-    choices.iter().any(|values| {
-        let mut did = BTreeSet::new();
-        says(entries, values, &mut did).is_some() && did == *done
+    choices.into_iter().any(|values| {
+        let says = Says {
+            values,
+            did: BTreeSet::new(),
+            undoes: !end.1,
+            taken: BTreeSet::new(),
+        };
+        says.explains(entries, done, end)
     })
 }
 
 #[derive(Debug, Default)]
 struct Found {
     completed: usize,
+    /// Ended by a gate, as it should.
+    barred: usize,
     refused: usize,
     /// Completed as it should, and not as the same workflow without the option did this time.
     other_order: usize,
@@ -285,17 +547,25 @@ impl Bench {
         let clock = Arc::new(FixedClock::new(1_000_000));
         let part = |id: &str, effect: &str| {
             let mut contract = NodeContract::new(id, JsonSchema::any(), JsonSchema::any());
-            contract.effects = vec![effect.to_owned()];
+            let effects = [effect].into_iter().filter(|effect| !effect.is_empty());
+            contract.effects = effects.map(str::to_owned).collect();
+            contract.errors = vec!["barred".to_owned()];
             Arc::new(Part(contract, Arc::clone(&world)))
         };
         let journal: Arc<dyn RunJournal> = Arc::<SqlStore>::clone(store);
+        let sql: Arc<dyn SqlGateway> = Arc::<SqlStore>::clone(store);
         let ticks: Arc<dyn Clock> = Arc::<FixedClock>::clone(&clock);
         let builder = EngineBuilder::new()
             .node(part("w/read@1", "db.read"))
             .node(part("w/take@1", "stock"))
             .node(part("w/fail@1", "mail"))
             .node(part("w/send@1", "mail"))
+            .node(part("w/back@1", "stock"))
+            .node(part("w/take-db@1", "db"))
+            .node(part("w/copy@1", ""))
+            .node(part("w/gate@1", ""))
             .journal(journal)
+            .sql(sql)
             .clock(ticks);
         let all = workflows.into_iter();
         let builder = all.fold(builder, |builder, (id, wf)| builder.workflow(id, wf));
@@ -349,10 +619,17 @@ impl Bench {
             let done: BTreeSet<Did> = all.iter().cloned().collect();
             let steps: BTreeSet<&String> = done.iter().map(|(step, _)| step).collect();
             // A step cut off with its process may act again, as any does; never with something else.
-            let once = steps.len() == done.len() && (dies || all.len() == done.len());
-            let right = match end.as_str() {
-                "completed" => explained(entries, &reads, &done),
-                refused => never && refused.starts_with("[output_not_kept]"),
+            // Nor does the first write of a block count twice: one that rolled back starts over.
+            let acts = |all: &mut dyn Iterator<Item = &Did>| {
+                all.filter(|(step, _)| !step.ends_with("-1")).count()
+            };
+            let once = steps.len() == done.len()
+                && (dies || acts(&mut all.iter()) == acts(&mut done.iter()));
+            let code = end.split(' ').next().unwrap_or_default();
+            let parent = !at.is_multiple_of(2);
+            let right = match code {
+                "[output_not_kept]" => never,
+                code => explained(entries, &reads, &done, (code, parent)),
             };
             if !once || !right {
                 let how = format!("w{at} never: {never}, dies: {dies}: {end}");
@@ -362,6 +639,8 @@ impl Bench {
             } else if never && end == "completed" {
                 found.completed += 1;
                 found.other_order += usize::from(plain.as_ref() != Some(&done));
+            } else if never && code != "[output_not_kept]" {
+                found.barred += 1;
             } else if never {
                 found.refused += 1;
             }
@@ -384,7 +663,7 @@ async fn compare(store: Arc<SqlStore>, seed: u64, count: usize) -> Found {
         let entries = draw.entries(length, 2, &mut Vec::new());
         let text = format!("{entries:?}");
         if draw.fails
-            && ["Send", "Each", "If"]
+            && ["Send", "Each", "If", "Gate", "Block", "Call"]
                 .iter()
                 .any(|used| text.contains(used))
         {
@@ -392,10 +671,15 @@ async fn compare(store: Arc<SqlStore>, seed: u64, count: usize) -> Found {
         }
     }
     let of = |at: usize, entries: &[Entry], never: bool| {
-        let steps = rendered(entries, never);
-        let raw = json!({ "name": "drawn", "steps": steps, "result": { "ok": true } });
-        let workflow = serde_json::from_value(raw).unwrap();
-        (format!("workflows/w{at}-{never}@1"), workflow)
+        let mut render = Render {
+            id: &format!("workflows/w{at}"),
+            never,
+            undoes: at.is_multiple_of(2),
+            calls: Vec::new(),
+        };
+        let steps = render.all(entries);
+        let own = (format!("workflows/w{at}-{never}@1"), workflow(&steps));
+        (own, render.calls)
     };
     // Every other one runs as a step of a workflow that takes its failure as data.
     let calls = |id: &str| {
@@ -404,9 +688,12 @@ async fn compare(store: Arc<SqlStore>, seed: u64, count: usize) -> Found {
         (id.replace("/w", "/p"), serde_json::from_value(raw).unwrap())
     };
     let all = drawn.iter().enumerate().flat_map(|(at, entries)| {
-        let own = [of(at, entries, false), of(at, entries, true)];
-        let calls = [calls(&own[0].0), calls(&own[1].0)];
-        own.into_iter().chain(calls)
+        let both = [of(at, entries, false), of(at, entries, true)];
+        both.into_iter().flat_map(move |(own, inside)| {
+            // No `catch` takes the failure of a workflow with an `undo`.
+            let parent = (!at.is_multiple_of(2)).then(|| calls(&own.0));
+            [own].into_iter().chain(parent).chain(inside)
+        })
     });
     let bench = Bench::new(&store, all.collect());
     let mut found = Found::default();
@@ -421,7 +708,7 @@ async fn compare(store: Arc<SqlStore>, seed: u64, count: usize) -> Found {
 fn judge(all: &[Found]) {
     let count = |of: fn(&Found) -> usize| all.iter().map(of).sum::<usize>();
     let (completed, refused) = (count(|f| f.completed), count(|f| f.refused));
-    let other = count(|f| f.other_order);
+    let (other, barred) = (count(|f| f.other_order), count(|f| f.barred));
     let wrong: Vec<&String> = all.iter().flat_map(|found| &found.wrong).collect();
     let of = |kind: &str| wrong.iter().filter(|one| one.contains(kind)).count();
     let (plain, never) = (of("never: false"), of("never: true"));
@@ -429,11 +716,11 @@ fn judge(all: &[Found]) {
     let few = wrong.iter().filter(ours).take(4);
     let few: Vec<&str> = few.map(|one| one.as_str()).collect();
     eprintln!(
-        "{completed} completed ({other} in another order of branches than the plain run), {refused} refused, {never} wrong, {plain} wrong without the option"
+        "{completed} completed ({other} in another order of branches than the plain run), {barred} ended by a gate, {refused} refused, {never} wrong, {plain} wrong without the option"
     );
     assert_eq!(never, 0, "{}", few.join("\n"));
     assert_eq!(of("dies: false"), 0, "{}", few.join("\n"));
-    assert!(completed > refused && refused > 0);
+    assert!(completed > refused && refused > 0 && barred > 0);
 }
 
 fn draws() -> usize {

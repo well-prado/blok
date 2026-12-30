@@ -120,11 +120,13 @@ After a crash the run goes on:
 |---|---|
 | Only reads (`db.read`, `kv.read`, `http.read`, `network.read`, a `GET` of `http/request@1`), or computes | It runs again. What it returns counts only when it is the same as before. |
 | Has effects, and had ended | It does not run again, and what it returned is gone. |
-| Reads something that is gone, and had not run | The run fails with `output_not_kept`, and the steps before it are undone. |
+| Needs something that is gone, and had not ended | The run fails with `output_not_kept`, whether the step has effects or not, and the steps before it are undone. |
 
 **A read that changed counts as gone.** The run's own steps may have changed what is read again: an order that was `pending` is now `sent`. BLOK keeps a digest of what each marked step
-read, and compares. The same: the run goes on. Another: what it had done and decided stands, and whatever still needs that value fails the run with `output_not_kept`, and what came before is
-undone. It never goes the other way in silence, and no `catch` takes `output_not_kept`, on the step, on an item of a list, on the step that calls a workflow or on `run/start@1`: the run would go on
+read, and compares. The same: the run goes on. Another: what it had done and decided stands, and the value is gone.
+
+**One rule says the rest: a step that has not ended and needs a value that is gone fails with `output_not_kept`, and that ends the run.** A check with no effects (`validate/schema@1`, `jwt/verify@1`, one of your own)
+is no exception: passed by, it would let through what it is there to stop. The run never goes the other way in silence, and no `catch` takes `output_not_kept`, on the step, on an item of a list, on the step that calls a workflow or on `run/start@1`: the run would go on
 without what it left out. `blokctl check` refuses a `catch` that names it.
 
 Cancelling the run, or its `timeout`, still undoes what it did. A read that fails is tried again before it counts as gone. A run that failed is not resumed by hand; `blokctl rerun` starts a new one.
@@ -132,13 +134,15 @@ Cancelling the run, or its `timeout`, still undoes what it did. A read that fail
 **A new run does it all again**, what the failed one had already done outside included. `blokctl rerun <run id> --dry-run` lists those steps and creates nothing; without it, the list
 is printed before the run is created. Look at it first when a step sends or charges.
 
-When an `undo` itself needs a value that is gone, the run ends `stuck`, and its error says `not undone:` with the name of each such step. Undo those by hand, then abandon the run
+When an `undo` itself needs a value that is gone (one in a workflow that a marked step calls), the run ends `stuck`, and its error says `not undone:` with the name of each such step. Undo those by hand, then abandon the run
 (`POST /__blok/api/runs/:id/abandon`, or Studio). Do not run it again: that would do them once more.
 
-So the run goes on more often when:
+The cost is that a run refuses to go on more often than it strictly has to. It goes on more often when:
 
 - the marked step returns only what the run needs, and nothing that changes by itself, such as a time;
 - what the run decides by, such as a state or a list of ids, comes from a step of its own. Leave `neverStore` out of that one when it is not private: it is then read once.
+
+Do not mark a step when the run changes what it reads and still needs it afterwards, or when it returns something else each time: a passing error would then end the run half way instead of finishing it later.
 
 Set `BLOK_JOURNAL_KEY` or `BLOK_SECRETS_KEY` in production (`BLOK_JWT_SECRET` will do): it is part of the key of those digests, so the database alone does not let anyone test a guess. They are erased when the run ends, though
 the files of the database and its backups may keep them for a while: without one of those secrets, whoever has those files can test guesses.

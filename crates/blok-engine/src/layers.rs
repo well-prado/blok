@@ -29,10 +29,10 @@ use crate::telling::NodeLine;
 
 const HTTP: &str = "http/request@1";
 
-/// What a step with `neverStore` gives a run that goes on when what it had read is gone: `why`.
-fn lost_read(why: &str) -> StepOutcome {
+/// How a step ends that the run knows the output of, its node not called.
+const fn known(output: Value) -> StepOutcome {
     StepOutcome {
-        output: read_no_more(why),
+        output,
         attempts: 0,
     }
 }
@@ -62,21 +62,14 @@ pub(crate) fn output_not_kept(what: &str, gone: &Value) -> BlokError {
     BlokError::new(CODE_OUTPUT_NOT_KEPT, message, "engine", category).with_retryable(false)
 }
 
-/// How a step ends that would run on an input a crash took away; `None` when it has its input. One
-/// that only reads is passed by, as nothing may need it: whatever does ends here in its turn.
-pub(crate) fn without_input(req: &StepCall) -> Option<Result<StepOutcome, StepFailure>> {
-    let gone = req.options.lost_input.as_ref()?;
-    // A method that is not there may be what was lost.
-    let method = req.contract.id != HTTP || req.input.get("method").is_some();
-    if method && runs_again(&req.contract, &req.input) {
-        return Some(Ok(StepOutcome {
-            output: gone.clone(),
-            attempts: 0,
-        }));
-    }
-    let step = req.options.key.as_deref().unwrap_or_default();
-    let error = output_not_kept(&format!("Step \"{step}\""), gone);
-    Some(Err(StepFailure { error, attempts: 0 }))
+/// The rule of a value that is gone (ADR 0083): a step that has not ended and needs one fails, with
+/// effects or without. A step with none may be there to refuse what it is given.
+pub(crate) fn has_input(options: &CallOptions) -> Result<(), StepFailure> {
+    options.lost_input.as_ref().map_or(Ok(()), |gone| {
+        let step = options.key.as_deref().unwrap_or_default();
+        let error = output_not_kept(&format!("Step \"{step}\""), gone);
+        Err(StepFailure { error, attempts: 0 })
+    })
 }
 
 /// The lines of a node whose values are not stored: level, call and size, no text nor fields.
@@ -353,7 +346,7 @@ impl StepLayer for ValidationLayer {
         let handler = Arc::clone(&req.handler);
         let contract = handler.contract();
         if contract.kind == UnitKind::Node {
-            // On an input that was not stored the node never runs (`without_input`), and what the
+            // On an input that was not stored the node never runs (`has_input`), and what the
             // journal knows of the step needs none.
             if req.options.lost_input.is_none() {
                 let input = std::mem::take(&mut req.input);
@@ -709,22 +702,27 @@ impl JournalLayer {
             .await
     }
 
-    /// Whether a run that was stopped, or only undoes, goes past a step that would read again what it
-    /// had read (`rereads`), on to what it did and has to undo. Any other step it has not ended is
-    /// where a stopped run ends.
-    async fn goes_past(
+    /// What stands for the output of a step that reads anew (`rereads`), had read before in this run
+    /// and is not asked again: what it read by is gone, or the run only undoes and goes past it to what
+    /// it did.
+    async fn read_before(
         &self,
         fence: &Fence,
         step_key: &str,
         options: &CallOptions,
         rereads: bool,
-    ) -> Result<bool, BlokError> {
-        let stops = crate::engine::stopped(options, self.clock.now_ms());
-        let only_undoes = stops.is_err() || options.unwinding.is_some();
-        if rereads && only_undoes && self.journal.has_read(fence, step_key).await? {
-            return Ok(true);
+    ) -> Result<Option<Value>, BlokError> {
+        if !rereads {
+            return Ok(None);
         }
-        stops.map(|()| false)
+        let undoes = options.unwinding.is_some()
+            || crate::engine::stopped(options, self.clock.now_ms()).is_err();
+        let gone = options.lost_input.clone();
+        let gone = gone.or_else(|| undoes.then(|| read_no_more(NOT_READ)));
+        if gone.is_some() && self.journal.has_read(fence, step_key).await? {
+            return Ok(gone);
+        }
+        Ok(None)
     }
 
     /// Runs a step that only reads and whose output is not stored. One that ran before in this run,
@@ -745,7 +743,7 @@ impl JournalLayer {
                 Ok(if same.map_err(fail)? {
                     outcome
                 } else {
-                    lost_read("changed since")
+                    known(read_no_more("changed since"))
                 })
             }
             Err(failed) if failed.error.stops_run() || failed.error.cancels_run() => Err(failed),
@@ -843,25 +841,24 @@ impl StepLayer for JournalLayer {
             .await
             .map_err(fail)?
         {
-            return Ok(StepOutcome {
-                output: cached,
-                attempts: 0,
-            });
+            return Ok(known(cached));
         }
         let contract = req.handler.contract();
         let effect_free = contract.kind == UnitKind::Node && !contract.changes_state()
             || req.options.never_store && runs_again(contract, &req.input);
         let rereads = effect_free && req.options.never_store && !req.options.only_try;
-        let past = self.goes_past(&fence, &step_key, &req.options, rereads);
-        if past.await.map_err(fail)? {
-            return Ok(lost_read(NOT_READ));
+        let before = self.read_before(&fence, &step_key, &req.options, rereads);
+        if let Some(gone) = before.await.map_err(fail)? {
+            return Ok(known(gone));
         }
-        if !effect_free && let Some(stopped) = &req.options.unwinding {
+        crate::engine::stopped(&req.options, self.clock.now_ms()).map_err(fail)?;
+        let needs = has_input(&req.options);
+        if let Some(stopped) = &req.options.unwinding
+            && (!effect_free || needs.is_err())
+        {
             return Err(fail(crate::engine::unwound_error(stopped)));
         }
-        if let Some(ended) = without_input(&req) {
-            return ended;
-        }
+        needs?;
         if rereads {
             return self.read(&fence, &step_key, req, next).await;
         }

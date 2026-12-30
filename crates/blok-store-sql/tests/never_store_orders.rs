@@ -1,14 +1,15 @@
 //! BLOK-750 (ADR 0083): every order of up to five steps out of a read, an effect that changes what is
-//! read (alone or in a `transaction` block), a step that fails once, a decision, a list and a step
-//! that sends what was read. Each runs as it is and with `neverStore` on its reads, the failure a
+//! read (alone or in a `transaction` block), a step that fails once, a decision, a list, a step that
+//! sends what was read and a gate: a step with no effect that refuses what was read, so that what
+//! follows it does not happen. Each runs as it is and with `neverStore` on its reads, the failure a
 //! passing error or the death of the process, and is tried again until it ends.
 //!
 //! The shorter orders also run with a `catch` on every step that may take a failure as data, with a
 //! list of codes and without, on a list's items, and on the step of another workflow that calls this one;
 //! and with an `onError` that fails with a code of its own.
 //!
-//! With `neverStore` a run may refuse to go on (`output_not_kept`) where the other goes on. It never
-//! ends `completed` having done anything else than the other did, nor does it send twice.
+//! With `neverStore` a run may refuse to go on (`output_not_kept`) where the other goes on. Else it
+//! does what the other did and ends as it did, and never sends twice.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,7 +46,7 @@ const TAKEN: [Taken; 6] = [
     Taken::Renamed,
 ];
 
-const LETTERS: [char; 7] = ['R', 'E', 'T', 'F', 'D', 'L', 'S'];
+const LETTERS: [char; 8] = ['R', 'E', 'T', 'F', 'D', 'L', 'S', 'G'];
 
 #[derive(Default)]
 struct World {
@@ -109,6 +110,10 @@ impl NodeHandler for Part {
                 }
                 world.did(step);
             }
+            "w/gate@1" if input["state"] == json!("new") => {
+                return Err(ctx.fail("barred", "It may not go on."));
+            }
+            "w/gate@1" => {}
             _ => world.did(format!("{step} {}", input["what"])),
         }
         Ok(json!({ "ok": true }))
@@ -120,7 +125,7 @@ fn takes(mut step: Value, taken: Taken) -> Value {
     let name = format!("{}-no", step["name"].as_str().unwrap());
     match taken {
         Taken::Steps => step["catch"] = json!({ "as": name }),
-        Taken::StepsByCode => step["catch"] = json!({ "as": name, "codes": ["away"] }),
+        Taken::StepsByCode => step["catch"] = json!({ "as": name, "codes": ["away", "barred"] }),
         Taken::Renamed => step["onError"] = json!([{ "fail": "renamed" }]),
         _ => {}
     }
@@ -131,7 +136,7 @@ fn takes(mut step: Value, taken: Taken) -> Value {
 fn parent(id: &str, taken: Taken) -> Workflow {
     let mut call = json!({ "name": "call", "node": id, "catch": { "as": "no" } });
     match taken {
-        Taken::ParentByCode => call["catch"]["codes"] = json!(["away"]),
+        Taken::ParentByCode => call["catch"]["codes"] = json!(["away", "barred"]),
         Taken::Renamed => call["catch"]["codes"] = json!(["renamed"]),
         _ => {}
     }
@@ -174,6 +179,13 @@ fn workflow(order: &[char], never: bool, taken: Taken) -> Option<Workflow> {
                         }
                         send
                     }
+                    'G' => {
+                        let mut gate = takes(step("gate"), taken);
+                        gate["inputs"] = json!({ "state": format!("${{{read}.state}}") });
+                        // Its own output is stored or not: every other place has one of each.
+                        gate["neverStore"] = json!(never && at % 2 == 1);
+                        gate
+                    }
                     _ => {
                         // What a query returned is read by its place, which nothing but a list has.
                         send["inputs"] = json!({ "what": format!("${{{read}.ids}}"), "n": format!("${{{read}.rows.0.n}}") });
@@ -182,6 +194,11 @@ fn workflow(order: &[char], never: bool, taken: Taken) -> Option<Workflow> {
                 }
             }
         });
+        if *letter == 'G' && taken == Taken::Steps {
+            // Somebody hears that it refused.
+            steps.push(json!({ "name": format!("{name}-heard"), "node": "w/send@1",
+                "if": format!("${{{name}-no}} != null"), "inputs": { "what": "barred" } }));
+        }
     }
     let raw = json!({ "name": "order", "steps": steps, "result": { "ok": true } });
     Some(serde_json::from_value(raw).unwrap())
@@ -201,8 +218,9 @@ impl Bench {
         let clock = Arc::new(FixedClock::new(1_000_000));
         let part = |id: &str, effect: &str| {
             let mut contract = NodeContract::new(id, JsonSchema::any(), JsonSchema::any());
-            contract.effects = vec![effect.to_owned()];
-            contract.errors = vec!["away".to_owned()];
+            let effects = [effect].into_iter().filter(|effect| !effect.is_empty());
+            contract.effects = effects.map(str::to_owned).collect();
+            contract.errors = vec!["away".to_owned(), "barred".to_owned()];
             Arc::new(Part(contract, Arc::clone(&world)))
         };
         let journal: Arc<dyn RunJournal> = Arc::<SqlStore>::clone(store);
@@ -214,6 +232,7 @@ impl Bench {
             .node(part("w/take-db@1", "db"))
             .node(part("w/fail@1", "mail"))
             .node(part("w/send@1", "mail"))
+            .node(part("w/gate@1", ""))
             .journal(journal)
             .sql(sql)
             .clock(ticks);
@@ -264,7 +283,7 @@ fn orders() -> Vec<Vec<char>> {
             .filter(|order| order.iter().filter(|l| **l == 'F').count() <= 1)
             .collect();
         let uses = |order: &&Vec<char>| {
-            order.contains(&'F') && order.iter().any(|letter| "DLS".contains(*letter))
+            order.contains(&'F') && order.iter().any(|letter| "DLSG".contains(*letter))
         };
         found.extend(all.iter().filter(uses).cloned());
     }
@@ -309,16 +328,22 @@ async fn compare(store: Arc<SqlStore>, orders: Vec<Vec<char>>) -> (usize, usize,
     for [plain, never] in ids {
         for dies in [false, true] {
             let (want, end) = bench.ran(&plain, dies).await;
-            assert_eq!(end, "completed", "{plain}");
+            // The error of a `fail` names its workflow, which is another in each.
+            let code = |end: &str| end.split(' ').next().unwrap_or_default().to_owned();
+            let ends = code(&end);
+            assert!(
+                ["completed", "[barred]", "[renamed]"].contains(&ends.as_str()),
+                "{plain}: {end}"
+            );
             let (did, end) = bench.ran(&never, dies).await;
             // Its keys say which workflow it is a step of, the same in both.
-            if end == "completed" && did == want {
+            if code(&end) == ends && did == want {
                 same += 1;
             } else if end.starts_with("[output_not_kept]") && want.starts_with(&did) {
                 refused += 1;
             } else {
                 wrong.push(format!(
-                    "{never}, dies: {dies}: {end}, did {did:?}, not {want:?}"
+                    "{never}, dies: {dies}: {end}, did {did:?}, not {ends}, {want:?}"
                 ));
             }
         }

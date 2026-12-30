@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory, JsonSchema, NodeContract};
 use blok_engine::{
-    CallOptions, Clock, Engine, EngineBuilder, FixedClock, NodeContext, NodeHandler, RunJournal,
-    RunStatus,
+    CallOptions, Clock, Engine, EngineBuilder, FixedClock, MemorySecretStore, NodeContext,
+    NodeHandler, RunJournal, RunStatus,
 };
 use blok_store_sql::{ScratchDatabase, SqlStore};
 use serde_json::{Value, json};
@@ -32,6 +32,8 @@ struct Shop {
     /// How often `shop/flaky@1` was asked, and up to which time it fails, the first one aside.
     asked: Arc<AtomicU32>,
     flaky_until: u32,
+    /// The first read stores what it returned, as without the option.
+    stores: bool,
 }
 
 struct ShopNode(NodeContract, Shop);
@@ -97,7 +99,7 @@ fn engine(
         contract.effects = vec![effect.to_owned()];
         Arc::new(ShopNode(contract, shop.clone()))
     };
-    let found = json!({ "name": "found", "node": "shop/found@1", "neverStore": true });
+    let found = json!({ "name": "found", "node": "shop/found@1", "neverStore": !shop.stores });
     let mut all = vec![found];
     all.extend(steps.as_array().unwrap().clone());
     let both = json!([
@@ -110,13 +112,22 @@ fn engine(
         { "name": "own", "node": "shop/all@1", "neverStore": true },
         { "name": "mail", "node": "shop/mail@1", "each": "${own.ids}", "inputs": { "id": "${item}" } }
     ]);
+    let undoes = json!([
+        { "name": "own", "node": "shop/found@1" },
+        { "name": "made", "node": "shop/take@1", "undo": undone("unmade", "${own.last}") },
+        { "name": "mail", "node": "shop/mail@1" }
+    ]);
     let workflow = |steps: Value| {
         let raw = json!({ "name": "w", "steps": steps, "result": { "ok": true } });
         serde_json::from_value(raw).unwrap()
     };
     let journal: Arc<dyn RunJournal> = Arc::<SqlStore>::clone(store);
     let clock: Arc<dyn Clock> = Arc::<FixedClock>::clone(clock);
+    let mut secrets = MemorySecretStore::new();
+    let secret = [("secret".to_owned(), "of the tests".to_owned())];
+    secrets.insert("signs".to_owned(), secret.into_iter().collect());
     let builder = EngineBuilder::new()
+        .secrets(Arc::new(secrets))
         .node(node("shop/found@1", "db.read"))
         .node(node("shop/all@1", "db.read"))
         .node(node("shop/flaky@1", "db.read"))
@@ -126,6 +137,7 @@ fn engine(
         .workflow("workflows/both@1", workflow(both))
         .workflow("workflows/decides@1", workflow(decides))
         .workflow("workflows/inner@1", workflow(inner))
+        .workflow("workflows/undoes@1", workflow(undoes))
         .workflow("workflows/loses@1", workflow(loses(&json!({}))))
         .workflow("workflows/renames@1", workflow(loses(&renamed())));
     builder.clock(clock).journal(journal).build().unwrap().0
@@ -443,38 +455,155 @@ async fn nobody_goes_on(store: SqlStore) {
     }
 }
 
-/// A step made after the value was lost, whose `undo` needs what came of it. The run is `stuck`, and
-/// says which step is not undone, and not to run it all again.
-async fn says_what_is_not_undone(store: SqlStore) {
+/// A step of BLOK's own that refuses `found.state` as it was the first time, `pending`, and is reached
+/// once that is gone: its step takes only what is valid.
+fn real_gates() -> [Value; 3] {
+    let valid = json!({ "type": "object", "properties": { "valid": { "const": true } } });
+    let gate = |node: &str, inputs: Value| json!({ "name": "gate", "node": node, "inputs": inputs, "output": valid });
+    let mut token = gate("jwt/verify@1", json!({ "token": "${found.state}" }));
+    let hook = json!({ "payload": "{}", "scheme": "hmac", "signature": "${found.state}" });
+    let mut hook = gate("webhook/verify@1", hook);
+    token["connect"] = json!({ "key": "signs" });
+    hook["connect"] = json!({ "key": "signs" });
+    let schema = json!({ "value": "${found.state}", "schema": { "enum": ["sent"] } });
+    [token, hook, gate("validate/schema@1", schema)]
+}
+
+/// A step with no effect may be there to refuse. What it would have barred does not happen because
+/// the value it was to look at is gone, whoever hears of it, and whether its own output is stored.
+async fn no_gate_is_passed_by(store: SqlStore) {
     let store = Arc::new(store);
-    let copy = json!({ "name": "copy", "node": "shop/all@1", "inputs": { "id": "${found.last}" } });
-    let undone = |name: &str, reads: &str| json!([{ "name": name, "node": "shop/mail@1", "inputs": { "id": reads } }]);
-    let mut steps = json!([
+    let (take, mail) = (
+        json!({ "name": "take", "node": "shop/take@1" }),
+        json!({ "name": "mail", "node": "shop/mail@1" }),
+    );
+    let last = json!({ "name": "last", "node": "shop/mail@1", "inputs": { "id": "z" } });
+    let more = [
+        ("alone", json!({})),
+        ("held", json!({ "neverStore": true })),
+        ("each", json!({ "each": "${found.ids}" })),
+        ("told", json!({ "onError": [{ "fail": "renamed" }] })),
+        ("caught", json!({ "catch": { "as": "no" } })),
+        (
+            "coded",
+            json!({ "catch": { "as": "no", "codes": ["invalid_output"] } }),
+        ),
+        (
+            "items",
+            json!({ "each": "${found.ids}", "catch": { "as": "no", "items": true } }),
+        ),
+    ];
+    for (gate, (how, more)) in real_gates()
+        .iter()
+        .flat_map(|gate| more.iter().map(move |m| (gate, m)))
+    {
+        let mut gate = gate.clone();
+        let more = more.as_object().unwrap().clone();
+        gate.as_object_mut().unwrap().extend(more);
+        let node = gate["node"]
+            .as_str()
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap()
+            .to_owned();
+        let steps = json!([take, mail, gate, last]);
+        let goes_on = ["caught", "coded", "items"].contains(how);
+        for (stores, dies) in [(true, false), (true, true), (false, false), (false, true)] {
+            let shop = Shop {
+                dies,
+                stores,
+                ..Shop::default()
+            };
+            let kind = format!("{node}-{how}-{stores}");
+            let (mailed, end) = tried_in(&store, &shop, &kind, steps.clone()).await;
+            let want = match (stores, goes_on, *how) {
+                (true, true, _) => ("bz", "completed"),
+                (true, _, "told") => ("b", "[renamed]"),
+                (true, ..) => ("b", "[invalid_output]"),
+                (false, ..) => ("b", "[output_not_kept]"),
+            };
+            assert!(
+                mailed == want.0 && end.starts_with(want.1),
+                "{kind}, dies: {dies}: {mailed}, {end}"
+            );
+        }
+    }
+}
+
+/// One that had let the value pass before it was lost has ended: the run goes on.
+async fn a_gate_that_had_ended_stands(store: SqlStore) {
+    let store = Arc::new(store);
+    let mail = |name: &str, id: &str| json!({ "name": name, "node": "shop/mail@1", "inputs": { "id": id } });
+    let take = json!({ "name": "take", "node": "shop/take@1" });
+    let (mail, last) = (mail("mail", "b"), mail("last", "z"));
+    for held in [false, true] {
+        let gate = json!({ "name": "gate", "node": "validate/schema@1", "neverStore": held,
+            "inputs": { "value": "${found.state}", "schema": { "enum": ["pending"] } } });
+        for dies in [false, true] {
+            let steps = json!([gate, take, mail, last]);
+            let kind = format!("passed-{held}");
+            let ended = tried(&store, (&kind, dies), steps).await;
+            assert_eq!(
+                ended,
+                ("bz".to_owned(), "completed".to_owned()),
+                "{kind}, dies: {dies}"
+            );
+        }
+    }
+}
+
+fn undone(name: &str, reads: &str) -> Value {
+    json!([{ "name": name, "node": "shop/mail@1", "inputs": { "id": reads } }])
+}
+
+/// A step that would only pass on what is gone ends the run there: `made`, whose `undo` would need it,
+/// is never made, and nothing is left to undo by hand.
+async fn a_loss_is_passed_to_nobody(store: SqlStore) {
+    let store = Arc::new(store);
+    let steps = json!([
         { "name": "first", "node": "shop/take@1", "undo": undone("back", "u") },
         { "name": "mail", "node": "shop/mail@1" },
-        copy,
+        { "name": "copy", "node": "shop/all@1", "inputs": { "id": "${found.last}" } },
         { "name": "made", "node": "shop/take@1", "undo": undone("unmade", "${copy.ids.0}") },
         { "fail": "no" }
     ]);
     for dies in [false, true] {
-        let (mailed, end) = tried(&store, ("undo", dies), steps.clone()).await;
-        assert_eq!(mailed, "bu", "the other one is undone: {end}");
-        assert!(end.starts_with("[no]"), "{end}");
-        assert!(end.contains("not undone: \"made\"."), "{end}");
+        let (mailed, end) = tried(&store, ("passes", dies), steps.clone()).await;
+        assert_eq!(mailed, "bu", "the first one is undone: {end}");
+        assert!(end.starts_with("[output_not_kept]"), "{end}");
         assert!(
-            end.contains("by hand") && !end.contains("blokctl rerun"),
+            end.contains("Step \"copy\"") && !end.contains("not undone"),
             "{end}"
         );
+        assert!(end.contains("blokctl rerun"), "{end}");
     }
-    // The error itself says to run it again, where there is nothing left to undo by hand.
-    steps[4] =
+}
+
+/// A step with `neverStore` that runs a workflow whose `undo` reads a step of its own, which is gone
+/// too. The run is `stuck`, and says which step is not undone, and not to run it all again.
+async fn says_what_is_not_undone(store: SqlStore) {
+    let store = Arc::new(store);
+    let call = json!({ "name": "call", "node": "workflows/undoes@1", "neverStore": true });
+    let first = json!({ "name": "first", "node": "shop/take@1", "undo": undone("back", "u") });
+    let last =
         json!({ "name": "last", "node": "shop/mail@1", "inputs": { "id": "${found.last}" } });
-    let (_, end) = tried(&store, ("undo-lost", false), steps).await;
-    assert!(
-        end.starts_with("[output_not_kept]") && end.contains("not undone: \"made\"."),
-        "{end}"
-    );
-    assert!(!end.contains("runs it all again"), "{end}");
+    for (kind, more, code) in [
+        ("undo", json!({ "fail": "no" }), "[no]"),
+        ("undo-lost", last, "[output_not_kept]"),
+    ] {
+        for dies in [false, true] {
+            let steps = json!([call, first, more]);
+            let (mailed, end) = tried(&store, (kind, dies), steps).await;
+            assert_eq!(mailed, "bu", "the other one is undone: {end}");
+            assert!(end.starts_with(code), "{end}");
+            assert!(end.contains("not undone: \"call:made\"."), "{end}");
+            assert!(
+                end.contains("by hand") && !end.contains("blokctl rerun"),
+                "{end}"
+            );
+        }
+    }
 }
 
 /// A child run that lost a value, and a parent that takes its failure as data.
@@ -517,6 +646,9 @@ async fn a_run_goes_on_the_way_it_had_gone_on_sqlite() {
 #[tokio::test]
 async fn nobody_takes_a_lost_value_as_data_on_sqlite() {
     nobody_goes_on(SqlStore::in_memory_sqlite().await.unwrap()).await;
+    no_gate_is_passed_by(SqlStore::in_memory_sqlite().await.unwrap()).await;
+    a_gate_that_had_ended_stands(SqlStore::in_memory_sqlite().await.unwrap()).await;
+    a_loss_is_passed_to_nobody(SqlStore::in_memory_sqlite().await.unwrap()).await;
     says_what_is_not_undone(SqlStore::in_memory_sqlite().await.unwrap()).await;
     no_parent_run_takes_it(SqlStore::in_memory_sqlite().await.unwrap()).await;
 }
@@ -530,6 +662,9 @@ async fn nobody_takes_a_lost_value_as_data_on_postgres() {
     let name = format!("taken_{now}");
     let scratch = ScratchDatabase::create(&admin, &name).await.unwrap();
     nobody_goes_on(SqlStore::connect(scratch.url()).await.unwrap()).await;
+    no_gate_is_passed_by(SqlStore::connect(scratch.url()).await.unwrap()).await;
+    a_gate_that_had_ended_stands(SqlStore::connect(scratch.url()).await.unwrap()).await;
+    a_loss_is_passed_to_nobody(SqlStore::connect(scratch.url()).await.unwrap()).await;
     says_what_is_not_undone(SqlStore::connect(scratch.url()).await.unwrap()).await;
     no_parent_run_takes_it(SqlStore::connect(scratch.url()).await.unwrap()).await;
 }
