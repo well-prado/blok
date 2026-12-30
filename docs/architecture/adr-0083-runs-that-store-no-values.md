@@ -65,7 +65,8 @@ were done. When half done is not acceptable, put `neverStore` on the steps that 
   could not tell which way it had gone. One that only reads runs again, so it may be read anywhere;
 - a tag, or the result of an `idempotent` tool, that reads a step with `neverStore`.
 
-`run/start@1` refuses such a workflow (`never_store_not_started`): a worker would start it from a stored row.
+`run/start@1` refuses such a workflow with `invalid_input`: a worker would start it from a stored row. A child whose answer was not stored
+fails the step that waits for it with `child_failed`. Both are errors the node always declared: a new one would stop every app whose route maps its errors.
 
 **Warned by `check`**, rule `stored-copy` (`"verifyAllow"` accepts it): a step without `neverStore` that reads a step with it, so what it returns may
 be a copy; and a step that hands what it reads to a table BLOK keeps (`queue/enqueue@1`, `stream/append@1`, `run/start@1`, `run/signal@1`).

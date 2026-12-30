@@ -259,7 +259,7 @@ async fn a_child_run_of_such_a_workflow_does_not_start() {
     let err = engine.call("workflows/go@1", input).await.unwrap_err();
     assert_eq!(
         (err.code.as_str(), err.category),
-        ("never_store_not_started", ErrorCategory::Conflict)
+        ("invalid_input", ErrorCategory::Validation)
     );
     assert!(store.get_run("workflows/secret@1").await.unwrap().is_none());
     let store: Arc<dyn RunJournal> = Arc::new(MemoryStore::new());
@@ -304,4 +304,50 @@ async fn continuous_says_what_would_be_journaled() {
     let queue = json!({ "queue": { "name": "q" } });
     let queued = refused(json!({ "trigger": queue, "steps": [ask] }));
     assert!(queued.contains("a queue keeps its jobs"), "{queued}");
+}
+
+/// A route written before `neverStore` maps the errors `run/start@1` had then: one more in its
+/// contract would keep the app from starting.
+#[tokio::test]
+async fn an_app_that_starts_child_runs_loads_as_before() {
+    let route = json!({
+        "trigger": { "http": { "method": "POST", "path": "/go", "auth": { "mode": "public" },
+            "errors": { "invalid_input": 400, "child_failed": 502 } } },
+        "steps": [{ "name": "go", "node": "run/start@1", "inputs": { "workflow": "workflows/kid@1" } }]
+    });
+    let kid = json!({ "steps": [act("a", "x")] });
+    let _ = engine(&[("workflows/go@1", route), ("workflows/kid@1", kid)]);
+    let contracts = blok_engine::system_contracts();
+    let start = contracts.iter().find(|c| c.id == "run/start@1").unwrap();
+    assert_eq!(
+        start.errors,
+        ["invalid_input", "run_key_busy", "child_failed"]
+    );
+}
+
+/// A child whose answer reads a step with `neverStore` has none to hand to the run that waits.
+#[tokio::test]
+async fn a_child_with_no_stored_answer_fails_the_step_that_waits_for_it() {
+    let kid = json!({ "steps": [held(act("a", "x"))] });
+    let starts = json!({ "steps": [{ "name": "go", "node": "run/start@1", "inputs": { "workflow": "workflows/kid@1" } }] });
+    let (engine, store) = engine(&[("workflows/go@1", starts), ("workflows/kid@1", kid)]);
+    let options = CallOptions {
+        run_id: Some("parent".to_owned()),
+        ..CallOptions::default()
+    };
+    let ran = engine.call_with_options("workflows/go@1", json!({}), options);
+    assert_eq!(ran.await.unwrap_err().code, "workflow_suspended");
+    for _ in 0..4 {
+        for run in engine.claim_runs(8).await.unwrap() {
+            let _ = engine.run_claimed(run).await;
+        }
+    }
+    let child = store.get_run("parent:go").await.unwrap().unwrap();
+    assert_eq!(child.status, RunStatus::Completed);
+    let parent = store.get_run("parent").await.unwrap().unwrap();
+    let error = parent.error.unwrap();
+    assert!(
+        error.starts_with("[child_failed]") && error.contains("was not stored"),
+        "{error}"
+    );
 }

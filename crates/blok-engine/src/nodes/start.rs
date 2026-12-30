@@ -14,7 +14,6 @@ use serde_json::{Value, json};
 use super::SystemDeps;
 use super::workflow_describe::Cards;
 use crate::context::NodeContext;
-use crate::layers::CODE_OUTPUT_NOT_KEPT;
 use crate::ports::{
     CODE_RUN_KEY_BUSY, Clock, NodeHandler, RunJournal, RunLease, RunRecord, RunStatus,
 };
@@ -24,8 +23,6 @@ use crate::stdlib::contract as parse;
 pub const ID: &str = "run/start@1";
 /// A child run that failed or was undone, which the waiting parent step fails with.
 pub const CODE_CHILD_FAILED: &str = "child_failed";
-/// The workflow stores nothing of a run, and a child run starts from what is stored (ADR 0083).
-pub const CODE_NEVER_STORE: &str = "never_store_not_started";
 /// How long a waiting parent sleeps before it reads its child again without a signal.
 const SAFETY_WAKE_MS: u64 = 60_000;
 
@@ -53,15 +50,11 @@ pub fn contract() -> NodeContract {
                         "enum": ["running", "waiting", "queued", "completed", "skipped"] },
                     "output": {}
                 } },
-            "errors": ["invalid_input", CODE_RUN_KEY_BUSY, CODE_CHILD_FAILED,
-                CODE_NEVER_STORE, CODE_OUTPUT_NOT_KEPT],
-            "errorInputs": { "run_key_busy": ["onBusy=fail"], "child_failed": ["wait=true"],
-                "output_not_kept": ["wait=true"] },
+            "errors": ["invalid_input", CODE_RUN_KEY_BUSY, CODE_CHILD_FAILED],
+            "errorInputs": { "run_key_busy": ["onBusy=fail"], "child_failed": ["wait=true"] },
             "errorMeanings": {
                 "run_key_busy": "onBusy fail: an open run holds the key.",
-                "child_failed": "The child run failed or was undone.",
-                "never_store_not_started": "The workflow has neverStore, and a worker would start it from a stored request.",
-                "output_not_kept": "The child answers what a step with neverStore returned, which is stored nowhere."
+                "child_failed": "The child run failed or was undone."
             }
         }),
     );
@@ -126,8 +119,9 @@ impl NodeHandler for StartNode {
                 "{} has \"neverStore\", and a child run starts from its stored request. Run it as a step, or put \"neverStore\" on its steps.",
                 ask.workflow
             );
-            let error = BlokError::new(CODE_NEVER_STORE, message, ID, ErrorCategory::Conflict);
-            return Err(error.with_retryable(false));
+            // An error the contract always had: a new one would stop every app whose route maps the
+            // errors of this node, whether or not it uses `neverStore` (ADR 0083).
+            return Err(BlokError::invalid_input(message, ID));
         }
         let child_id = format!("{parent}:{step}");
         let child = match self.journal.get_run(&child_id).await? {
@@ -209,7 +203,7 @@ impl StartNode {
                     "Child run \"{}\" completed, and its answer reads a step with \"neverStore\", so it was not stored.",
                     child.run_id
                 );
-                let code = CODE_OUTPUT_NOT_KEPT;
+                let code = CODE_CHILD_FAILED;
                 let error = BlokError::new(code, message, ID, ErrorCategory::Conflict);
                 Err(error.with_retryable(false))
             }
