@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::context::CallOptions;
 use crate::deferred::DeferredJournal;
-use crate::layers::{Next, StepCall, StepFailure, StepLayer, StepOutcome, has_input};
+use crate::layers::{Next, StepCall, StepFailure, StepLayer, StepOutcome, step_has_input};
 use crate::made_up::{MadeUp, changes};
 use crate::nodes::write;
 use crate::ports::{
@@ -294,7 +294,7 @@ impl TxStepLayer {
         req: StepCall,
         next: Next<'_>,
     ) -> Result<StepOutcome, StepFailure> {
-        has_input(&req.options)?;
+        step_has_input(&req.options)?;
         let never = req.options.never_store;
         let contract = req.handler.contract();
         let changes = contract.kind == UnitKind::Node && contract.changes_state();
@@ -435,7 +435,7 @@ impl TxStepLayer {
         if let Some(done) = done_before(journal, &fence, &key, &req).await? {
             return Ok(done);
         }
-        has_input(&req.options)?;
+        step_has_input(&req.options)?;
         let never = req.options.never_store;
         let event = |kind, detail| RunEvent {
             run_id: fence.run_id.clone(),

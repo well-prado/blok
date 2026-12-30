@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use blok_domain::error::{CODE_TRY_STOPPED, RETRY_AFTER_MS};
 use blok_domain::never_store::{
-    is_never_stored, never_stored, read_no_more, reads_name, step_reads,
+    caught_again, first_gone, is_never_stored, never_stored, read_no_more,
 };
 use blok_domain::{
     BlokError, Branch, CODE_LEASE_LOST, CODE_RUN_CANCELLED, CODE_WORKFLOW_SUSPENDED,
@@ -45,7 +45,7 @@ use crate::kept_values::{KeepValues, Keeping};
 use crate::layers::{
     ConnectionInjectionLayer, ConnectionOutcomeLayer, IdempotencyLayer, JournalLayer, Next,
     RUN_IT_AGAIN, RetryTimeoutLayer, SpanLayer, SqlCapabilityLayer, StepCall, StepLayer,
-    ValidationLayer, is_waiting,
+    ValidationLayer, has_input, is_waiting,
 };
 use crate::live::{LiveState, Subject};
 use crate::nodes::SystemDeps;
@@ -58,7 +58,7 @@ use crate::ports::{
     BlockJournal, CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING, CODE_WAIT_TIMEOUT, Clock, Fence,
     HttpClient, IdempotencyStore, Logger, MemorySecretStore, NextAttempt, NodeHandler, NoopLogger,
     NoopSpanSink, RUN_LEASE_MS, RUN_MAX_ATTEMPTS, RunAbandon, RunEvent, RunEventKind, RunJournal,
-    RunLease, RunRecord, RunStatus, SecretStore, SignalTarget, SpanSink, SqlGateway,
+    RunLease, RunRecord, RunStatus, SecretStore, Signal, SignalTarget, SpanSink, SqlGateway,
     SqlTransaction, SystemClock, TraceRun, TraceStore, next_attempt, run_backoff_ms,
     run_never_ended,
 };
@@ -2779,6 +2779,7 @@ impl Engine {
             let ms = resolve_wait_target(wait, scope, wf_id, now)?.0;
             return self.sleep_in_run(options, ms.unwrap_or_default()).await;
         };
+        let took = self.has_wait(wait_key, wait, scope, options).await?;
         let target = self
             .wait_target(wf_id, wait_key, wait, scope, fence, now)
             .await?;
@@ -2795,8 +2796,7 @@ impl Engine {
             let passes = over || target.is_none();
             return if passes { Ok(()) } else { suspend(None) };
         };
-        let event = &render_text(event, scope, wf_id)?;
-        let mut done = |payload: Value, at: u64, timed_out: bool| {
+        let done = |scope: &mut Scope, payload: Value, at: u64, timed_out: bool| {
             if let Some(name) = &wait.name {
                 let output = json!({ "payload": payload, "at": at, "timedOut": timed_out });
                 scope.set(name, output);
@@ -2807,11 +2807,16 @@ impl Engine {
         let late_key = format!("{wait_key}:timed-out");
         let goes_on = wait.wait.on_timeout == OnTimeout::Continue;
         if goes_on && let Some(late) = journal.get_step(&fence.run_id, &late_key).await? {
-            return done(Value::Null, late["at"].as_u64().unwrap_or_default(), true);
+            let at = late["at"].as_u64().unwrap_or_default();
+            return done(scope, Value::Null, at, true);
         }
+        if let Some(signal) = took {
+            return done(scope, signal.payload, signal.at_ms, false);
+        }
+        let event = &render_text(event, scope, wf_id)?;
         if let Some(signal) = journal.take_signal(fence, event, wait_key).await? {
             learn_secrets(&signal.payload);
-            return done(signal.payload, signal.at_ms, false);
+            return done(scope, signal.payload, signal.at_ms, false);
         }
         if !over || options.unwinding.is_some() {
             return suspend(Some(event));
@@ -2821,7 +2826,54 @@ impl Engine {
         }
         let at = json!({ "at": now });
         journal.save_step(fence, &late_key, &at).await?;
-        done(Value::Null, now, true)
+        done(scope, Value::Null, now, true)
+    }
+
+    /// Whether a `wait` that is not over has the values its fields read (`has_input`). One that is over
+    /// needs none: a time that is written, a timeout that passed, or the signal it took, returned here.
+    async fn has_wait(
+        &self,
+        wait_key: &str,
+        wait: &WaitEntry,
+        scope: &Scope,
+        options: &CallOptions,
+    ) -> Result<Option<Signal>, BlokError> {
+        let spec = &wait.wait;
+        let time = json!([spec.duration, spec.until, spec.timeout]);
+        let lost = |texts: &Value| {
+            let resumed = resumed_unkept(options);
+            resumed.then(|| first_gone(texts, scope, true)).flatten()
+        };
+        let (time, name) = (lost(&time), lost(&json!(spec.event)));
+        let (Some(journal), Some(fence)) = (&self.journal, &options.fence) else {
+            return Ok(None);
+        };
+        if time.is_none() && name.is_none() {
+            return Ok(None);
+        }
+        let run_id = &fence.run_id;
+        let begun = journal.get_step(run_id, wait_key).await?.is_some();
+        if name.is_some() {
+            let late = format!("{wait_key}:timed-out");
+            if journal.get_step(run_id, &late).await?.is_some() {
+                return Ok(None);
+            }
+            let taken = journal.taken_signals(run_id).await?;
+            let mine = taken.into_iter().find(|(by, _)| by == wait_key);
+            if let Some((_, signal)) = mine {
+                learn_secrets(&signal.payload);
+                return Ok(Some(signal));
+            }
+        }
+        let lost = name.or(time.filter(|_| !begun));
+        if lost.is_some() {
+            stopped(options, self.clock.now_ms())?;
+            if let Some(error) = options.unwinding.as_deref() {
+                return Err(unwound_error(error));
+            }
+        }
+        has_input("Wait", wait_key, lost.as_ref())?;
+        Ok(None)
     }
 
     /// When the wait is over, written in the journal the first time (`None`: only its event ends it).
@@ -3019,6 +3071,8 @@ impl Engine {
         undos: &mut Vec<UndoRecord>,
         options: &CallOptions,
     ) -> Result<(), BlokError> {
+        // An `onError` that is not over yet needs its text as any other entry does.
+        let error = caught_again(error);
         self.run_on_error(wf_id, step, error.clone(), scope, undos, options)
             .await?;
         if step.deadline.is_some() {
@@ -3841,7 +3895,10 @@ fn undo_key(options: &CallOptions, step_name: &str) -> String {
 fn set_output(step: &Step, scope: &mut Scope, output: Value, refused: Vec<Value>) {
     scope.set(&step.name, output);
     match &step.catch {
-        Some(catch) if catch.items => scope.set(&catch.name, Value::Array(refused)),
+        Some(catch) if catch.items => {
+            let refused = refused.into_iter().map(caught_again).collect();
+            scope.set(&catch.name, Value::Array(refused));
+        }
         Some(catch) => scope.skip(&catch.name),
         None => {}
     }
@@ -3969,7 +4026,12 @@ fn holds_back(step: &Step, options: &CallOptions) -> bool {
 
 /// Whether the step reads, in a resumed run, what was not stored and is gone.
 fn lost_input(step: &Step, scope: &Scope, options: &CallOptions) -> Option<Value> {
-    let lost = || decisions::first_gone(scope, |is| step_reads(step, is));
+    let lost = || {
+        let inputs = step.inputs.iter();
+        let mut inputs = inputs.map(|(_, value)| first_gone(value, scope, true));
+        let sealed = || first_gone(&serde_json::to_value(&step.sealed).ok()?, scope, true);
+        inputs.find_map(|gone| gone).or_else(sealed)
+    };
     resumed_unkept(options).then(lost).flatten()
 }
 
@@ -3999,14 +4061,12 @@ fn as_declared(
 
 /// Whether what `workflow` answers reads an output that was not stored.
 fn answer_lost(workflow: &Workflow, scope: &Scope) -> bool {
-    let lost = |root: &str| decisions::gone(scope, root).is_some();
-    let result = match &workflow.result {
-        Some(result) => reads_name(result, &lost),
-        None => lost("prev"),
-    };
+    let lost = |value: &Value| first_gone(value, scope, true).is_some();
+    let result = workflow.result.clone();
     let response = workflow.response.as_ref();
     let response = response.and_then(|response| serde_json::to_value(response).ok());
-    result || response.is_some_and(|response| reads_name(&response, &lost))
+    lost(&result.unwrap_or_else(|| json!("${prev}")))
+        || response.is_some_and(|response| lost(&response))
 }
 
 /// A run nothing can resume has no later (ADR 0083); the checker refuses what waits, and this is

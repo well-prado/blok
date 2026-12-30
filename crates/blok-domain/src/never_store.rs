@@ -11,7 +11,8 @@ use serde_json::{Value, json};
 
 use crate::checker::NodeShape;
 use crate::contract::{DB_READ, DB_TOUCH, KV_READ, STREAM_SOURCE};
-use crate::error::CODE_OUTPUT_NOT_KEPT;
+use crate::error::{CODE_OUTPUT_NOT_KEPT, NEVER_STORED_TEXT};
+use crate::expr::{Scope, TemplatePart, parse_template};
 use crate::ir::{Branch, Entry, Step, WaitEntry, Workflow};
 use crate::problem::{Code, Problem};
 use crate::verify::{Finding, reads_only};
@@ -63,6 +64,65 @@ pub fn is_never_stored(value: &Value) -> bool {
     }
 }
 
+/// The marker `value` is, or holds at any depth.
+fn marker_in(value: &Value) -> Option<&Value> {
+    match value {
+        value if is_never_stored(value) => Some(value),
+        Value::Object(map) => map.values().find_map(marker_in),
+        Value::Array(items) => items.iter().find_map(marker_in),
+        _ => None,
+    }
+}
+
+/// What stands for the first value the texts of `value` read that is gone. A `whole` one that only
+/// holds something gone, as an error without its text, is gone for who reads all of it, and not for a
+/// condition, which asks whether it is there.
+#[must_use]
+pub fn first_gone(value: &Value, scope: &Scope, whole: bool) -> Option<Value> {
+    let gone = |path: &[String]| {
+        let (root, rest) = path.split_first()?;
+        let mut at = scope.get_root(root)?;
+        for field in rest {
+            at = match at {
+                gone if is_never_stored(gone) => return Some(gone.clone()),
+                Value::Object(map) => map.get(field)?,
+                Value::Array(items) => items.get(field.parse::<usize>().ok()?)?,
+                _ => return None,
+            };
+        }
+        let found = if whole {
+            marker_in(at)
+        } else {
+            Some(at).filter(|at| is_never_stored(at))
+        };
+        found.cloned()
+    };
+    match value {
+        Value::String(text) => parse_template(text)
+            .ok()?
+            .iter()
+            .find_map(|part| match part {
+                TemplatePart::Path(path) => gone(path),
+                TemplatePart::Literal(_) => None,
+            }),
+        Value::Array(items) => items.iter().find_map(|item| first_gone(item, scope, whole)),
+        Value::Object(map) => map.values().find_map(|item| first_gone(item, scope, whole)),
+        _ => None,
+    }
+}
+
+/// An error a `catch` took, as the entries after it read it: its text and details are gone when the
+/// journal gave it back without them. Its code and node stay.
+#[must_use]
+pub fn caught_again(mut error: Value) -> Value {
+    if error["message"] == NEVER_STORED_TEXT {
+        for field in ["message", "details"] {
+            error[field] = read_no_more("was part of its error");
+        }
+    }
+    error
+}
+
 /// The length of `value` as JSON, counted without building the text.
 #[must_use]
 pub fn json_bytes(value: &Value) -> u64 {
@@ -111,6 +171,15 @@ pub fn step_reads(step: &Step, is: &dyn Fn(&str) -> bool) -> bool {
     step.inputs.iter().any(|(_, value)| reads_name(value, is))
         || (!step.sealed.is_empty()
             && reads_name(&serde_json::to_value(&step.sealed).unwrap_or_default(), is))
+}
+
+/// Whether `text` reads one of `errors` by more than its code and node.
+fn says_error(errors: &BTreeSet<String>, text: &str) -> bool {
+    errors.iter().any(|name| {
+        ["}", ".message", ".details"]
+            .iter()
+            .any(|part| text.contains(&format!("${{{name}{part}")))
+    })
 }
 
 /// The lists of entries directly inside `entry`.
@@ -288,20 +357,8 @@ pub(crate) fn check(
         taken(id, wf, problems);
         if resumed.contains(id.as_str()) {
             let mut calls = Vec::new();
-            let mut walk = Walk {
-                id,
-                wf,
-                project: &project,
-                held: BTreeSet::new(),
-                lasting: BTreeSet::new(),
-                prev: None,
-                given: BTreeSet::new(),
-                item: false,
-                calls: &mut calls,
-                problems,
-            };
-            walk.entries(&wf.steps, false);
-            walk.tags();
+            let given = BTreeSet::new();
+            problems.extend(walked((id, wf), &project, (given, false), &mut calls));
             given_on(id, &project, calls, problems);
         }
     }
@@ -477,43 +534,68 @@ fn needs_resuming(entries: &[Entry], found: &mut Vec<(String, Option<String>)>) 
     }
 }
 
-/// The fields of its request a called workflow is given out of what is not stored.
-type Given = (String, BTreeSet<String>);
+/// A called workflow, the fields of its request it is given out of what is not stored, and whether the
+/// step that calls it has `neverStore`: then no step of it stores anything, however deep.
+type Given = (String, BTreeSet<String>, bool);
 
 /// Follows what `id` gives the workflows it calls: an `undo` or a `wait` in one of them that reads it
 /// from its request is as much without it as one of `id` itself.
 fn given_on(id: &str, project: &Project<'_>, mut calls: Vec<Given>, problems: &mut Vec<Problem>) {
     let mut seen = BTreeSet::new();
-    while let Some((called, given)) = calls.pop() {
+    while let Some((called, given, marked)) = calls.pop() {
         let Some((called, wf)) = project.workflows.get_key_value(called.as_str()) else {
             continue;
         };
-        if !seen.insert((*called, given.clone())) {
+        if !seen.insert((*called, given.clone(), marked)) {
             continue;
         }
-        let mut own = Vec::new();
-        let mut walk = Walk {
-            id: called,
-            wf,
-            project,
-            held: BTreeSet::new(),
-            lasting: BTreeSet::new(),
-            prev: None,
-            given,
-            item: false,
-            calls: &mut calls,
-            problems: &mut own,
-        };
-        walk.entries(&wf.steps, false);
         // What it does with its own steps is told of it already.
-        let of_request = own
-            .into_iter()
-            .filter(|problem| problem.to_string().contains(GIVEN));
-        problems.extend(of_request.map(|problem| {
-            let line = problem.to_string();
-            refused(id, "steps", &format!("it runs {line}"))
-        }));
+        let nothing = (BTreeSet::new(), false);
+        let own = walked((called, wf), project, nothing, &mut Vec::new());
+        let own: BTreeSet<String> = own.iter().map(ToString::to_string).collect();
+        let found = walked((called, wf), project, (given, marked), &mut calls);
+        let lines = found.iter().map(ToString::to_string);
+        let by = if marked {
+            " for a step with \"neverStore\","
+        } else {
+            ""
+        };
+        problems.extend(
+            lines
+                .filter(|line| !own.contains(line))
+                .map(|line| refused(id, "steps", &format!("it runs{by} {line}"))),
+        );
     }
+}
+
+/// What the workflow `id` may not do, given the fields of its request in `given` out of what is not
+/// stored, and, when `marked`, by a step with `neverStore`. The workflows it calls go to `calls`.
+fn walked(
+    (id, wf): (&str, &Workflow),
+    project: &Project<'_>,
+    (given, marked): (BTreeSet<String>, bool),
+    calls: &mut Vec<Given>,
+) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let mut walk = Walk {
+        id,
+        wf,
+        project,
+        held: BTreeSet::new(),
+        lasting: BTreeSet::new(),
+        prev: None,
+        errors: BTreeSet::new(),
+        given,
+        marked,
+        item: false,
+        calls,
+        problems: &mut problems,
+    };
+    walk.entries(&wf.steps, false);
+    if !marked {
+        walk.tags();
+    }
+    problems
 }
 
 /// Says that a problem is with what the caller gave.
@@ -529,9 +611,13 @@ struct Walk<'a, 'p> {
     /// The ones of `held` a resumed run does not run again.
     lasting: BTreeSet<String>,
     prev: Option<String>,
+    /// The names of the errors a `catch` took from `held`: their text is not stored either.
+    errors: BTreeSet<String>,
     /// The fields of `request.body` its caller gave it out of what is not stored; empty for one that is
     /// looked at by itself.
     given: BTreeSet<String>,
+    /// A step with `neverStore` calls it, so each of its steps is as one that has it.
+    marked: bool,
     /// Inside a step whose `each` goes over such a value: `${item}` is one too.
     item: bool,
     /// The workflows it calls with such values.
@@ -582,8 +668,9 @@ impl Walk<'_, '_> {
             .filter(|(_, value)| self.reads_held(value))
             .map(|(name, _)| name.clone())
             .collect();
-        if !fields.is_empty() {
-            self.calls.push((step.node.clone(), fields));
+        let marked = self.marked || step.never_store;
+        if marked || !fields.is_empty() {
+            self.calls.push((step.node.clone(), fields, marked));
         }
     }
 
@@ -672,8 +759,10 @@ impl Walk<'_, '_> {
             self.refuse(name, "inputs", &what);
         }
         let lasts = in_block || self.project.lasts(step);
-        if self.project.holds(step) {
+        if self.marked || self.project.holds(step) {
             self.held.insert(step.name.clone());
+            let caught = step.catch.iter().map(|catch| catch.name.clone());
+            self.errors.extend(caught);
             if lasts {
                 self.lasting.insert(step.name.clone());
             }
@@ -700,7 +789,9 @@ impl Walk<'_, '_> {
 
     fn tags(&mut self) {
         for (name, template) in &self.wf.tags {
-            if !self.wf.never_store && roots(template).any(|root| self.held.contains(root)) {
+            let reads = roots(template).any(|root| self.held.contains(root))
+                || says_error(&self.errors, template);
+            if !self.wf.never_store && reads {
                 let line = format!(
                     "tags.{name} is stored in clear, and it reads a step that has \"neverStore\". Tag the run with something else."
                 );
@@ -798,11 +889,7 @@ impl Copies<'_> {
 
     /// Whether `text` holds the words of such an error; its code and node are stored as ever.
     fn says_error(&self, text: &str) -> bool {
-        self.errors.iter().any(|name| {
-            ["}", ".message", ".details"]
-                .iter()
-                .any(|part| text.contains(&format!("${{{name}{part}")))
-        })
+        says_error(&self.errors, text)
     }
 
     fn tell(&mut self, step: Option<&str>, path: String, message: &str) {
@@ -1022,6 +1109,11 @@ mod tests {
             ),
             0
         );
+        for (text, found) in [("${no.message}", 1), ("${no.code}", 0)] {
+            let taken = json!({ "neverStore": true, "catch": { "as": "no" } });
+            let tag = json!({ "tags": { "x": text }, "steps": [step("h", "test/read@1", taken)] });
+            assert_eq!(lines(&[("workflows/a@1", tag)]).len(), found, "{text}");
+        }
         let tag = json!({ "tags": { "x": "${h.x}" }, "steps": [step("h", "test/read@1", json!({ "neverStore": true }))] });
         assert_eq!(lines(&[("workflows/a@1", tag)]).len(), 1);
     }
@@ -1076,6 +1168,98 @@ mod tests {
             lines(&[("workflows/a@1", json!({ "steps": [held(), acts] }))]).len()
         };
         assert_eq!((of("${h.ids}"), of("${request.body.ids}")), (1, 0));
+    }
+
+    #[test]
+    fn a_workflow_that_a_marked_step_calls_stores_nothing_either() {
+        let read = step("own", "test/read@1", json!({}));
+        let sent = step("sent", "test/send@1", json!({}));
+        let given = |more: Value| step("t", "test/save@1", more);
+        let undo = json!([step(
+            "u",
+            "test/save@1",
+            json!({ "inputs": { "x": "${own.x}" } })
+        )]);
+        let found = |then: &Value, marked: bool, deep: bool| {
+            let calls = |id: &str, marked: bool| step("c", id, json!({ "neverStore": marked }));
+            let last = if deep {
+                "workflows/c@1"
+            } else {
+                "workflows/b@1"
+            };
+            let mut all = vec![
+                (
+                    "workflows/a@1",
+                    json!({ "steps": [calls("workflows/b@1", marked)] }),
+                ),
+                (last, json!({ "steps": [read, sent, then] })),
+            ];
+            if deep {
+                all.push(("workflows/b@1", json!({ "steps": [calls(last, false)] })));
+            }
+            lines(&all)
+        };
+        for then in [
+            json!({ "wait": { "event": "go-${own.x}" } }),
+            json!({ "wait": { "for": "${own.x}" } }),
+            json!({ "wait": { "until": "${own.x}" } }),
+            json!({ "wait": { "event": "go", "timeout": "${own.x}" } }),
+            given(json!({ "undo": undo })),
+            given(json!({ "if": "${sent.ok}" })),
+            given(json!({ "each": "${sent.ids}" })),
+        ] {
+            for deep in [false, true] {
+                assert_eq!(found(&then, false, deep), Vec::<String>::new(), "{then}");
+                let lines = found(&then, true, deep);
+                // One that is called by a workflow in between is told of once.
+                assert_eq!(lines.len(), 1, "{then}, deep: {deep}: {lines:?}");
+                assert!(
+                    lines[0].contains("workflows/a@1: it runs for a step with"),
+                    "{lines:?}"
+                );
+            }
+        }
+        let fine = given(json!({ "if": "${own.x}", "inputs": { "x": "${sent.id}" } }));
+        assert_eq!(found(&fine, true, true), Vec::<String>::new());
+    }
+
+    #[test]
+    fn what_a_text_reads_is_gone_only_where_it_is() {
+        let mut scope = Scope::new();
+        let told = json!({ "code": "no", "message": NEVER_STORED_TEXT, "details": null });
+        scope.set("bad", caught_again(told.clone()));
+        scope.set("all", json!([caught_again(told)]));
+        scope.set("r", read_no_more("changed since"));
+        scope.set(
+            "request",
+            json!({ "ip": "::1", "body": never_stored(&json!(1)) }),
+        );
+        let gone =
+            |text: &str, whole: bool| first_gone(&json!({ "a": [text] }), &scope, whole).is_some();
+        for text in [
+            "${r}",
+            "x ${r.a.0}",
+            "${request.body.x}",
+            "${bad.message}",
+            "${bad.details.x}",
+            "${all.0.message}",
+        ] {
+            assert!(gone(text, true) && gone(text, false), "{text}");
+        }
+        for text in [
+            "${bad.code}",
+            "${request.ip}",
+            "${all.0.code}",
+            "${none.x}",
+            "$${r}",
+            "r",
+        ] {
+            assert!(!gone(text, true) && !gone(text, false), "{text}");
+        }
+        for text in ["${bad}", "${all}", "${request}"] {
+            assert!(gone(text, true), "{text}");
+        }
+        assert!(!gone("${bad} != null", false));
     }
 
     #[test]

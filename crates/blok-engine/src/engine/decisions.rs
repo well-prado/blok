@@ -4,7 +4,7 @@
 //! step stores each decision: a condition's answer, and how many items a list had. One taken before
 //! is followed. One not taken yet is taken by what was read the first time, or fails.
 
-use blok_domain::never_store::{is_never_stored, reads_name};
+use blok_domain::never_store::first_gone;
 use blok_domain::{BlokError, Lookup, Scope, Step, eval_condition, render_string};
 use serde_json::{Value, json};
 
@@ -24,38 +24,6 @@ fn keeps(options: &CallOptions) -> bool {
     !options.only_try
         && options.fence.is_some()
         && options.plan.as_ref().is_some_and(|plan| plan.holds_back())
-}
-
-/// What stands for the value `root` reads, when that is gone: an output, or the request of a called
-/// workflow.
-pub(super) fn gone<'s>(scope: &'s Scope, root: &str) -> Option<&'s Value> {
-    let value = scope.get_root(root)?;
-    if is_never_stored(value) {
-        return Some(value);
-    }
-    let body = value.get("body").filter(|_| root == "request")?;
-    is_never_stored(body).then_some(body)
-}
-
-/// The first value `reads` finds gone, by asking about each root it reads.
-pub(super) fn first_gone(
-    scope: &Scope,
-    reads: impl FnOnce(&dyn Fn(&str) -> bool) -> bool,
-) -> Option<Value> {
-    let found = std::cell::OnceCell::new();
-    let is_gone = |root: &str| {
-        let gone = gone(scope, root);
-        if let Some(gone) = gone {
-            found.get_or_init(|| gone.clone());
-        }
-        gone.is_some()
-    };
-    reads(&is_gone);
-    found.into_inner()
-}
-
-fn text_gone(text: &str, scope: &Scope) -> Option<Value> {
-    first_gone(scope, |is| reads_name(&json!(text), is))
 }
 
 /// The key of a block or a `fail`, which have no name: its place in the lists of the workflow.
@@ -82,7 +50,7 @@ impl Engine {
         if let Some(Value::Bool(decided)) = self.decided(&key, options).await? {
             return Ok(decided);
         }
-        if let Some(gone) = text_gone(text, scope) {
+        if let Some(gone) = first_gone(&json!(text), scope, false) {
             return Err(self.undecided(text, &gone, options));
         }
         let holds = eval_condition(text, scope, wf_id)?;
@@ -105,7 +73,7 @@ impl Engine {
         }
         let key = format!("{}{EACH}", undo_key(options, &step.name));
         let known = self.decided(&key, options).await?;
-        if let Some(gone) = text_gone(text, scope) {
+        if let Some(gone) = first_gone(&json!(text), scope, true) {
             let known = known.as_ref().and_then(Value::as_u64);
             let known = known.and_then(|count| usize::try_from(count).ok());
             let count = known.ok_or_else(|| self.undecided(text, &gone, options))?;
@@ -165,7 +133,7 @@ impl Engine {
         options: &CallOptions,
     ) -> Result<BlokError, BlokError> {
         let gone = fail.message.as_ref().and_then(|text| {
-            let gone = text_gone(text, scope)?;
+            let gone = first_gone(&json!(text), scope, true)?;
             keeps(options).then(|| self.undecided(text, &gone, options))
         });
         gone.map_or_else(|| super::refusal(fail, scope, wf_id), Ok)

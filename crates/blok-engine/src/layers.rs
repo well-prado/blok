@@ -64,12 +64,18 @@ pub(crate) fn output_not_kept(what: &str, gone: &Value) -> BlokError {
 
 /// The rule of a value that is gone (ADR 0083): a step that has not ended and needs one fails, with
 /// effects or without. A step with none may be there to refuse what it is given.
-pub(crate) fn has_input(options: &CallOptions) -> Result<(), StepFailure> {
-    options.lost_input.as_ref().map_or(Ok(()), |gone| {
-        let step = options.key.as_deref().unwrap_or_default();
-        let error = output_not_kept(&format!("Step \"{step}\""), gone);
-        Err(StepFailure { error, attempts: 0 })
+/// A `wait` is such a step too: `what` is one of them, by its `key`.
+pub(crate) fn has_input(what: &str, key: &str, lost: Option<&Value>) -> Result<(), BlokError> {
+    lost.map_or(Ok(()), |gone| {
+        Err(output_not_kept(&format!("{what} \"{key}\""), gone))
     })
+}
+
+/// The same of a step about to run its node.
+pub(crate) fn step_has_input(options: &CallOptions) -> Result<(), StepFailure> {
+    let key = options.key.as_deref().unwrap_or_default();
+    has_input("Step", key, options.lost_input.as_ref())
+        .map_err(|error| StepFailure { error, attempts: 0 })
 }
 
 /// The lines of a node whose values are not stored: level, call and size, no text nor fields.
@@ -852,7 +858,7 @@ impl StepLayer for JournalLayer {
             return Ok(known(gone));
         }
         crate::engine::stopped(&req.options, self.clock.now_ms()).map_err(fail)?;
-        let needs = has_input(&req.options);
+        let needs = step_has_input(&req.options);
         if let Some(stopped) = &req.options.unwinding
             && (!effect_free || needs.is_err())
         {

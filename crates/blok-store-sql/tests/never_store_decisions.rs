@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory, JsonSchema, NodeContract};
 use blok_engine::{
     CallOptions, Clock, Engine, EngineBuilder, FixedClock, MemorySecretStore, NodeContext,
-    NodeHandler, RunJournal, RunStatus,
+    NodeHandler, RunJournal, RunStatus, SignalTarget,
 };
 use blok_store_sql::{ScratchDatabase, SqlStore};
 use serde_json::{Value, json};
@@ -34,6 +34,9 @@ struct Shop {
     flaky_until: u32,
     /// The first read stores what it returned, as without the option.
     stores: bool,
+    /// The steps of `workflows/child@1`, on an engine that takes workflows `check` refuses, as the plan
+    /// of a run that began before it did.
+    child: Option<Value>,
 }
 
 struct ShopNode(NodeContract, Shop);
@@ -55,7 +58,13 @@ impl NodeHandler for ShopNode {
                 } else {
                     "sent"
                 };
-                return Ok(json!({ "state": state, "last": ids.last(), "ids": ids }));
+                let (hours, at) = if state == "pending" {
+                    ("1h", "1970-01-01T01:00:00Z")
+                } else {
+                    ("2h", "1970-01-01T02:00:00Z")
+                };
+                return Ok(json!({ "state": state, "last": ids.last(), "ids": ids,
+                    "hours": hours, "at": at }));
             }
             // What the run does changes nothing here.
             "shop/all@1" => return Ok(json!({ "ids": ["a", "b", "c"] })),
@@ -112,11 +121,6 @@ fn engine(
         { "name": "own", "node": "shop/all@1", "neverStore": true },
         { "name": "mail", "node": "shop/mail@1", "each": "${own.ids}", "inputs": { "id": "${item}" } }
     ]);
-    let undoes = json!([
-        { "name": "own", "node": "shop/found@1" },
-        { "name": "made", "node": "shop/take@1", "undo": undone("unmade", "${own.last}") },
-        { "name": "mail", "node": "shop/mail@1" }
-    ]);
     let workflow = |steps: Value| {
         let raw = json!({ "name": "w", "steps": steps, "result": { "ok": true } });
         serde_json::from_value(raw).unwrap()
@@ -137,9 +141,14 @@ fn engine(
         .workflow("workflows/both@1", workflow(both))
         .workflow("workflows/decides@1", workflow(decides))
         .workflow("workflows/inner@1", workflow(inner))
-        .workflow("workflows/undoes@1", workflow(undoes))
         .workflow("workflows/loses@1", workflow(loses(&json!({}))))
         .workflow("workflows/renames@1", workflow(loses(&renamed())));
+    let builder = match &shop.child {
+        Some(steps) => builder
+            .workflow("workflows/child@1", workflow(steps.clone()))
+            .only_to_show(Vec::new()),
+        None => builder,
+    };
     builder.clock(clock).journal(journal).build().unwrap().0
 }
 
@@ -197,7 +206,10 @@ async fn tried_in(
     let call = first.call_with_options(&id, json!({}), options);
     // Dropped where it waits, as a process that dies there.
     tokio::select! {
-        ended = call => assert_eq!(ended.unwrap_err().code, "run_retrying", "{kind}"),
+        ended = call => {
+            let stops = ended.unwrap_err().code;
+            assert!(["run_retrying", "workflow_suspended"].contains(&stops.as_str()), "{kind}: {stops}");
+        }
         () = shop.died.notified() => {}
     }
     let mut run = store.get_run(run_id).await.unwrap().unwrap();
@@ -205,6 +217,13 @@ async fn tried_in(
     while !run.status.has_ended() && run.status != RunStatus::Stuck {
         clock.advance_ms(3_600_000);
         let next = engine(store, shop, &clock, &id, &steps);
+        if shop.child.is_some() {
+            // What it waited for by what it read first.
+            let target = SignalTarget::Run(run_id.clone());
+            let payload = json!({});
+            let told = next.signal(&target, "go-pending", &payload, Some("one"));
+            told.await.unwrap();
+        }
         let again = tokio::select! {
             ended = next.resume_run(run_id) => Some(ended),
             () = shop.died.notified() => None,
@@ -580,29 +599,190 @@ async fn a_loss_is_passed_to_nobody(store: SqlStore) {
     }
 }
 
-/// A step with `neverStore` that runs a workflow whose `undo` reads a step of its own, which is gone
-/// too. The run is `stuck`, and says which step is not undone, and not to run it all again.
-async fn says_what_is_not_undone(store: SqlStore) {
+/// A step whose failure is taken as data, its text stored nowhere.
+fn told_nothing() -> Value {
+    json!({ "name": "bad", "node": "validate/schema@1", "neverStore": true, "catch": { "as": "no" },
+        "inputs": { "value": 1, "schema": { "nope": 1 } } })
+}
+
+fn mails(name: &str, id: &str) -> Value {
+    json!({ "name": name, "node": "shop/mail@1", "inputs": { "id": id } })
+}
+
+/// The text of an error with `neverStore` is not there when the run goes on: its code is.
+async fn the_text_of_an_error_is_gone_too(store: SqlStore) {
     let store = Arc::new(store);
-    let call = json!({ "name": "call", "node": "workflows/undoes@1", "neverStore": true });
-    let first = json!({ "name": "first", "node": "shop/take@1", "undo": undone("back", "u") });
-    let last =
-        json!({ "name": "last", "node": "shop/mail@1", "inputs": { "id": "${found.last}" } });
-    for (kind, more, code) in [
-        ("undo", json!({ "fail": "no" }), "[no]"),
-        ("undo-lost", last, "[output_not_kept]"),
+    let last = |id: &str| {
+        let mut last = mails("last", id);
+        last["if"] = json!("${no} != null");
+        last
+    };
+    let mut caught = last("${no.message}");
+    caught["catch"] = json!({ "as": "again" });
+    let mut asks = last("z");
+    asks["if"] = json!("${no} != null && ${no.message} != 'x'");
+    let fail = json!({ "fail": "told", "if": "${no} != null", "message": "${no.message}" });
+    let lost = "[output_not_kept]";
+    for (kind, last, want, end) in [
+        ("text", last("${no.message}"), "b", lost),
+        ("caught", caught, "b", lost),
+        ("inside", last("it was ${no.message}"), "b", lost),
+        ("if", asks, "b", lost),
+        ("whole", last("${no}"), "b", lost),
+        ("fail", fail, "b", lost),
+        ("code", last("${no.code}"), "binvalid_schema", "completed"),
     ] {
         for dies in [false, true] {
-            let steps = json!([call, first, more]);
+            let steps = json!([told_nothing(), mails("mail", "b"), last]);
+            let (mailed, ended) = tried(&store, (&format!("text-{kind}"), dies), steps).await;
+            assert!(
+                mailed == want && ended.starts_with(end),
+                "{kind}, dies: {dies}: {mailed}, {ended}"
+            );
+        }
+    }
+    // The `onError` beside a `catch`, cut short before it was over.
+    for (kind, reads, want, end) in [
+        ("told", "${error.message}", "b", lost),
+        ("told-code", "${error.code}", "binvalid_schema", "completed"),
+    ] {
+        for dies in [false, true] {
+            let mut bad = told_nothing();
+            bad["onError"] = json!([mails("mail", "b"), mails("tell", reads)]);
+            let (mailed, ended) = tried(&store, (kind, dies), json!([bad])).await;
+            assert!(
+                mailed == want && ended.starts_with(end),
+                "{kind}, dies: {dies}: {mailed}, {ended}"
+            );
+        }
+    }
+}
+
+/// An `undo` that needs the text of an error, which is gone. The run is `stuck`, and says which step is
+/// not undone, and not to run it all again.
+async fn says_what_is_not_undone(store: SqlStore) {
+    let store = Arc::new(store);
+    let mut unmade = undone("unmade", "${no.message}");
+    unmade[0]["if"] = json!("${no} != null");
+    let made = json!({ "name": "made", "node": "shop/take@1", "undo": unmade });
+    let first = json!({ "name": "first", "node": "shop/take@1", "undo": undone("back", "u") });
+    for (kind, more, code) in [
+        ("undo", json!({ "fail": "no" }), "[no]"),
+        (
+            "undo-lost",
+            mails("last", "${found.state}"),
+            "[output_not_kept]",
+        ),
+    ] {
+        for dies in [false, true] {
+            let steps = json!([told_nothing(), made, first, mails("mail", "b"), more]);
             let (mailed, end) = tried(&store, (kind, dies), steps).await;
             assert_eq!(mailed, "bu", "the other one is undone: {end}");
             assert!(end.starts_with(code), "{end}");
-            assert!(end.contains("not undone: \"call:made\"."), "{end}");
+            assert!(end.contains("not undone: \"made\"."), "{end}");
             assert!(
                 end.contains("by hand") && !end.contains("blokctl rerun"),
                 "{end}"
             );
         }
+    }
+}
+
+/// A `wait` is a step too. `check` refuses one that reads a marked step, and a run whose plan is from
+/// before it did ends there: not `completed` without what follows, not for a wrong reason, and not never.
+#[allow(clippy::too_many_lines)] // a table of waits
+async fn a_wait_needs_what_it_reads(store: SqlStore) {
+    let store = Arc::new(store);
+    let take = json!({ "name": "take", "node": "shop/take@1" });
+    let (mail, sent) = (mails("mail", "b"), mails("sent", "z"));
+    let own = |held: bool| json!({ "name": "own", "node": "shop/found@1", "neverStore": held });
+    let lost = "[output_not_kept]";
+    // How each ends when the value is lost once it was reached: a time is known from then on.
+    let waits = [
+        ("event", json!({ "event": "go-${own.state}" }), lost),
+        ("whole", json!({ "event": "go-${own}" }), lost),
+        ("for", json!({ "for": "${own.hours}" }), "completed"),
+        ("until", json!({ "until": "${own.at}" }), "completed"),
+        (
+            "timeout",
+            json!({ "event": "no", "timeout": "${own.hours}", "onTimeout": "continue" }),
+            "completed",
+        ),
+    ];
+    // Who has `neverStore`: the step that calls the workflow, the read in it, or nobody.
+    let marks = [
+        ("call", true, false),
+        ("read", false, true),
+        ("none", false, false),
+    ];
+    for (what, wait, reached) in &waits {
+        let wait = json!({ "name": "wait", "wait": wait });
+        for (mark, called, read) in marks {
+            if mark == "none" && *what == "whole" {
+                continue;
+            }
+            for (before, caught, dies) in [
+                (true, false, false),
+                (true, false, true),
+                (true, true, false),
+                (true, true, true),
+                (false, false, false),
+                (false, true, false),
+            ] {
+                let steps = if before {
+                    json!([own(read), take, mail, wait, sent])
+                } else {
+                    json!([own(read), take, wait, sent])
+                };
+                let mut call =
+                    json!({ "name": "call", "node": "workflows/child@1", "neverStore": called });
+                if caught {
+                    call["catch"] = json!({ "as": "no" });
+                }
+                let shop = Shop {
+                    dies,
+                    child: Some(steps),
+                    ..Shop::default()
+                };
+                let kind = format!("wait-{what}-{mark}-{before}-{caught}");
+                let (mailed, end) = tried_in(&store, &shop, &kind, json!([call])).await;
+                let want = match (mark, before) {
+                    ("none", _) => "completed",
+                    (_, true) => lost,
+                    (_, false) => reached,
+                };
+                let all = format!(
+                    "{}{}",
+                    if before { "b" } else { "" },
+                    if want == lost { "" } else { "z" }
+                );
+                assert!(
+                    mailed == all && end.starts_with(want),
+                    "{kind}, dies: {dies}: {mailed}, {end}"
+                );
+                assert!(
+                    want != lost || end.contains("Wait \"call:wait\" needs"),
+                    "{kind}: {end}"
+                );
+            }
+        }
+    }
+    // One that is over stands: the signal it took is known by the wait, not by the name.
+    let wait = json!({ "name": "wait", "wait": { "event": "go-${own.state}" } });
+    let call = json!({ "name": "call", "node": "workflows/child@1", "neverStore": true });
+    for dies in [false, true] {
+        let child = Some(json!([own(false), wait, take, mail, sent]));
+        let shop = Shop {
+            dies,
+            child,
+            ..Shop::default()
+        };
+        let ended = tried_in(&store, &shop, "wait-over", json!([call])).await;
+        assert_eq!(
+            ended,
+            ("bz".to_owned(), "completed".to_owned()),
+            "dies: {dies}"
+        );
     }
 }
 
@@ -650,6 +830,8 @@ async fn nobody_takes_a_lost_value_as_data_on_sqlite() {
     a_gate_that_had_ended_stands(SqlStore::in_memory_sqlite().await.unwrap()).await;
     a_loss_is_passed_to_nobody(SqlStore::in_memory_sqlite().await.unwrap()).await;
     says_what_is_not_undone(SqlStore::in_memory_sqlite().await.unwrap()).await;
+    the_text_of_an_error_is_gone_too(SqlStore::in_memory_sqlite().await.unwrap()).await;
+    a_wait_needs_what_it_reads(SqlStore::in_memory_sqlite().await.unwrap()).await;
     no_parent_run_takes_it(SqlStore::in_memory_sqlite().await.unwrap()).await;
 }
 
@@ -666,6 +848,8 @@ async fn nobody_takes_a_lost_value_as_data_on_postgres() {
     a_gate_that_had_ended_stands(SqlStore::connect(scratch.url()).await.unwrap()).await;
     a_loss_is_passed_to_nobody(SqlStore::connect(scratch.url()).await.unwrap()).await;
     says_what_is_not_undone(SqlStore::connect(scratch.url()).await.unwrap()).await;
+    the_text_of_an_error_is_gone_too(SqlStore::connect(scratch.url()).await.unwrap()).await;
+    a_wait_needs_what_it_reads(SqlStore::connect(scratch.url()).await.unwrap()).await;
     no_parent_run_takes_it(SqlStore::connect(scratch.url()).await.unwrap()).await;
 }
 

@@ -2,7 +2,10 @@
 //! conditions, lists that run several items at once, reads with `neverStore`, effects that change what
 //! is read and a step that fails once or whose process dies. Among them are gates, steps with no effect that
 //! refuse what they are given: with a `catch`, an `onError` or neither, for each item of a list, in
-//! a `transaction`, in a workflow that is called, and beside effects that have an `undo`.
+//! a `transaction`, in a workflow that is called, and beside effects that have an `undo`. Others wait, for
+//! an event named by a read or for as long as one says, in the workflow itself and in one it calls, by a
+//! step that may have `neverStore` in the place of what it calls. `check` refuses most of these waits: the
+//! engine is told not to ask it, as it does not for the plan of a run that began before.
 //!
 //! Side by side, a read may come before or after an effect of another branch, so two runs of one
 //! workflow may both be right and differ, with `neverStore` or without. So a run is not held against
@@ -25,7 +28,7 @@ use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory, JsonSchema, NodeContract, Workflow};
 use blok_engine::{
     CallOptions, Clock, Engine, EngineBuilder, FixedClock, NodeContext, NodeHandler, RunJournal,
-    SqlGateway,
+    RunStatus, SignalTarget, SqlGateway,
 };
 use blok_store_sql::{ScratchDatabase, SqlStore};
 use serde_json::{Value, json};
@@ -126,6 +129,8 @@ enum Entry {
     Copy(String, String),
     /// A `transaction` with a gate between two writes: read, and how many ids it refuses.
     Block(String, String, usize),
+    /// Waits for an event a read names, or for as many minutes as it has ids.
+    Wait(String, String),
     /// A workflow that is given a read, refuses so many ids of it, and goes on with its own entries.
     Call(String, String, usize, Vec<Entry>),
 }
@@ -138,6 +143,11 @@ fn at(name: &str) -> usize {
 /// Every third step takes its own failure as data.
 fn catches(name: &str) -> bool {
     at(name).is_multiple_of(3)
+}
+
+/// A wait for an event, and not for a time.
+fn hears(name: &str) -> bool {
+    at(name) % 3 != 1
 }
 
 /// A gate of these turns its refusal into another error, once it told of it.
@@ -170,7 +180,7 @@ impl Draw {
     }
 
     fn entry(&mut self, depth: usize, reads: &mut Vec<String>) -> Entry {
-        let kind = self.below(19);
+        let kind = self.below(21);
         let name = self.name();
         let known = (!reads.is_empty()).then(|| reads[self.below(reads.len())].clone());
         match (kind, known) {
@@ -203,6 +213,7 @@ impl Draw {
                 reads.push(name.clone());
                 Entry::Copy(name, read)
             }
+            (19 | 20, Some(read)) => Entry::Wait(name, read),
             (16, Some(read)) => Entry::Block(name, read, 1 + self.below(4)),
             (17, Some(read)) if depth > 0 => {
                 let (bars, count) = (1 + self.below(4), 1 + self.below(3));
@@ -258,6 +269,8 @@ struct Render<'a> {
     never: bool,
     /// Whether an effect has an `undo`.
     undoes: bool,
+    /// Inside a call whose step has `neverStore`: its own steps say nothing of it.
+    held: bool,
     calls: Vec<(String, Workflow)>,
 }
 
@@ -278,7 +291,7 @@ impl Render<'_> {
         match entry {
             Entry::Read(name) => {
                 let mut read = step(name, "read");
-                read["neverStore"] = json!(never);
+                read["neverStore"] = json!(never && !self.held);
                 read
             }
             Entry::Take(name) => {
@@ -335,13 +348,23 @@ impl Render<'_> {
                 own.retain(|field, _| field != "catch" && field != "onError");
                 json!({ "transaction": format!("{name}-block"), "steps": [write("-1"), inside, write("-2")] })
             }
+            Entry::Wait(name, read) if hears(name) => {
+                json!({ "name": name, "wait": { "event": format!("go-{}", count(read)) } })
+            }
+            Entry::Wait(name, read) => {
+                json!({ "name": name, "wait": { "for": format!("{}m", count(read)) } })
+            }
             Entry::Call(name, read, bars, own) => {
                 let id = called(self.id, name, never);
                 let mut steps = vec![json!({ "name": format!("{name}-gate"), "node": "w/gate@1",
                     "inputs": { "count": "${request.body.count}", "bars": bars } })];
+                let marked = never && at(name).is_multiple_of(2);
+                let outer = self.held;
+                self.held |= marked;
                 steps.extend(self.all(own));
+                self.held = outer;
                 self.calls.push((id.clone(), workflow(&steps)));
-                json!({ "name": name, "node": id, "inputs": { "count": count(read) } })
+                json!({ "name": name, "node": id, "neverStore": marked, "inputs": { "count": count(read) } })
             }
         }
     }
@@ -392,6 +415,7 @@ impl Says {
         entries.iter().try_for_each(|entry| self.one(entry))
     }
 
+    #[allow(clippy::too_many_lines)] // one arm for each kind of entry
     fn one(&mut self, entry: &Entry) -> Result<(), Ends> {
         match entry {
             Entry::Read(name) => drop(self.read(name)?),
@@ -433,6 +457,12 @@ impl Says {
             Entry::GateEach(name, read) => {
                 if self.read(read)?.contains(&"b") {
                     self.bars(name)?;
+                }
+            }
+            Entry::Wait(name, read) => {
+                let ids = self.read(read)?;
+                if hears(name) {
+                    self.did(name.clone(), &json!(ids.len()));
                 }
             }
             Entry::Copy(name, read) => {
@@ -564,6 +594,7 @@ impl Bench {
             .node(part("w/take-db@1", "db"))
             .node(part("w/copy@1", ""))
             .node(part("w/gate@1", ""))
+            .only_to_show(Vec::new())
             .journal(journal)
             .sql(sql)
             .clock(ticks);
@@ -597,15 +628,35 @@ impl Bench {
             }
             () = self.world.died.notified() => {}
         }
-        for _ in 0..6 {
+        let mut told = false;
+        for _ in 0..8 {
             let run = self.store.get_run(&run_id).await.unwrap().unwrap();
             if run.status.has_ended() {
                 return run.error.unwrap_or_else(|| run.status.as_str().to_owned());
             }
+            if run.status == RunStatus::Waiting && !told {
+                told = true;
+                self.tell(&run_id).await;
+            }
             self.clock.advance_ms(3_600_000);
-            let _ = self.engine.resume_run(&run_id).await;
+            // After a wait, it is a later try that fails first.
+            tokio::select! {
+                _ = self.engine.resume_run(&run_id) => {}
+                () = self.world.died.notified() => {}
+            }
         }
-        panic!("{run_id} never ended");
+        "never".to_owned()
+    }
+
+    /// Whatever a wait may ask for is there, and says what it is.
+    async fn tell(&self, run_id: &str) {
+        let target = SignalTarget::Run(run_id.to_owned());
+        for (count, copy) in (0..4).flat_map(|count| (0..5).map(move |copy| (count, copy))) {
+            let (name, once) = (format!("go-{count}"), format!("{count}-{copy}"));
+            let payload = json!(count);
+            let told = self.engine.signal(&target, &name, &payload, Some(&once));
+            told.await.unwrap();
+        }
     }
 
     async fn judge(&self, entries: &[Entry], at: usize, dies: bool, found: &mut Found) {
@@ -614,7 +665,11 @@ impl Bench {
             let kind = if at.is_multiple_of(2) { "w" } else { "p" };
             let id = format!("workflows/{kind}{at}-{never}@1");
             let end = self.ran(&id, dies).await;
-            let all = self.world.done.lock().unwrap().clone();
+            let mut all = self.world.done.lock().unwrap().clone();
+            let run_id = format!("{id}-{dies}");
+            let heard = self.store.taken_signals(&run_id);
+            let heard = heard.await.unwrap().into_iter();
+            all.extend(heard.map(|(wait, signal)| (own(Some(&wait)), signal.payload.to_string())));
             let reads = self.world.reads.lock().unwrap().clone();
             let done: BTreeSet<Did> = all.iter().cloned().collect();
             let steps: BTreeSet<&String> = done.iter().map(|(step, _)| step).collect();
@@ -662,7 +717,7 @@ async fn compare(store: Arc<SqlStore>, seed: u64, count: usize) -> Found {
         let length = 3 + draw.below(4);
         let entries = draw.entries(length, 2, &mut Vec::new());
         let text = format!("{entries:?}");
-        if draw.fails
+        if (draw.fails || text.contains("Wait"))
             && ["Send", "Each", "If", "Gate", "Block", "Call"]
                 .iter()
                 .any(|used| text.contains(used))
@@ -675,6 +730,7 @@ async fn compare(store: Arc<SqlStore>, seed: u64, count: usize) -> Found {
             id: &format!("workflows/w{at}"),
             never,
             undoes: at.is_multiple_of(2),
+            held: false,
             calls: Vec::new(),
         };
         let steps = render.all(entries);

@@ -63,10 +63,11 @@ were done. When half done is not acceptable, put `neverStore` on the steps that 
 - a tag that reads anything but `auth` and `env`, and `refused` on its trigger, which hands the body to another workflow;
 - an `if`, `each`, `until`, or a call of a workflow, that reads what a step with `neverStore` **and effects** returned: it does not run again, so a run
   cut short before it decided could not decide any more. One that only reads may be read there: see the next section;
+- in a workflow that a step with `neverStore` calls, however many calls deep, the same as if each of its steps had it: none of them stores anything either;
 - a `wait` or an `undo` that reads any step with `neverStore`: both must act on what the run read the first time. So does one in a called workflow that reads, from its
   `${request.body}`, a field its caller filled from such a step, however many calls deep;
 - a `catch` or an `idempotency.retryOn` that names `output_not_kept`;
-- a tag, or the result of an `idempotent` tool, that reads a step with `neverStore`.
+- a tag, or the result of an `idempotent` tool, that reads a step with `neverStore`; a tag that reads the text of its error.
 
 `run/start@1` refuses such a workflow with `invalid_input`: a worker would start it from a stored row. A child whose answer was not stored,
 or that ended with `output_not_kept`, fails the step that waits for it with `output_not_kept`. That is an error of the host, as `timeout` is, and not one the node declares: a new one in its contract would stop every app whose
@@ -96,7 +97,9 @@ Only two things are outside it: a run that undoes, which goes past what it had r
 - What the run had already done or decided stands. A step that ended is known by its row. An `if`, a branch, a `fail` and an `until` are known by `<key>~if` and
   `<step>[i]~until` (true or false), and an `each` by how many items it had (`<step>~each`).
 - What would still **use** the lost value fails the run, and what came before is undone: a condition not decided yet, an item not done yet, the inputs of any step that has not ended, those of a
-  called workflow included.
+  called workflow included, and what a `wait` that is not over waits for (its event, its time, its timeout). `check` refuses such a wait; a run whose plan is from before it did ends there.
+- **The text and the details of an error** of such a step are values too. Whoever goes on after a `catch` finds its code and node on a later try, and not its text: a step or a condition that needs
+  `${no.message}` then fails the same way. `${no} != null` and `${no.code}` hold.
 
 So a run ends as it would have ended without `neverStore`, or says that it cannot.
 
@@ -111,8 +114,8 @@ a list of codes or without; by one with `items`, for one item; by the step that 
 `fail` in it does not give it another code. Beside other branches, it is the error their parent reports. A step whose inputs cannot even be built from what is gone (`${found.rows.0.id}`) fails with it too, and so does a `fail` whose
 message reads it. A job of a queue goes to the dead letters, as with any error that is not retried. A node of the app that declares a code of the same name keeps its own.
 
-**An `undo` that lacks the value.** `check` refuses an `undo` that reads a step with `neverStore`. It does not look at a workflow that a step with `neverStore` calls, where the `undo` of a step may read another
-one of that workflow, not stored either: that `undo` fails, the others run, and the run is `stuck` with `not undone: "<step>"` in its error, which then does not say to run it again.
+**An `undo` that lacks the value.** `check` refuses an `undo` that reads a step with `neverStore`, or one of a workflow that such a step calls. It does not refuse one that reads the text of an error a `catch` took, which
+is gone on a later try: that `undo` fails, the others run, and the run is `stuck` with `not undone: "<step>"` in its error, which then does not say to run it again.
 
 A run that failed cannot be resumed by hand: `run_not_resumable` says to run it again as a new one. The error `output_not_kept` says that the value changed, could not be read
 again (with the code and the node of that failure, not its text), or came from a step that does not run twice. It says that `blokctl rerun` repeats what was done outside; never the value. `blokctl rerun` prints the steps that act again before
@@ -125,10 +128,10 @@ Three tests draw or list workflows, each with a passing error and with the proce
   codes and without, and with an `onError` that renames the failure. Of 6,568 runs, 6,152 did and ended the same, 416 refused, and none did anything else.
 - `never_store_stops.rs` stops a run after an error, after its process died, and at a wait, in every order of up to five steps with an `undo`: cancelled with its undos and without, or out of time, the
   undos working, failing, or dying half way. All 18,936 ended as without the option.
-- `never_store_parallel.rs` draws workflows with branches side by side, conditions, lists, blocks, called workflows and undos, the gates with a `catch`, an `onError` or neither, and holds each run
-  against what the workflow says for one value of each read. Of 12,000 runs with the option, 1,130 refused and none was wrong.
+- `never_store_parallel.rs` draws workflows with branches side by side, conditions, lists, blocks, called workflows (some by a step with `neverStore`), waits for what was read and undos, the gates with a `catch`, an `onError` or neither, and holds each run
+  against what the workflow says for one value of each read. Of 12,000 runs with the option, 1,519 refused and none was wrong.
 
-With gates passed by, as under "Rejected", the first finds 68 wrong runs and the last 130.
+With gates passed by, as under "Rejected", the first finds 68 wrong runs and the last 130 of as many. With waits that do not ask whether they have their value, the last finds 709.
 
 **The digest tells nothing to who has the database.** It is an HMAC-SHA256 under a random key of the run joined with a secret of the installation: `BLOK_JOURNAL_KEY`, else
 `BLOK_SECRETS_KEY`, else `BLOK_JWT_SECRET`, which every replica shares and the database never holds. When the run ends, its key and its digests are erased. A run that a queue may
