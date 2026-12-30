@@ -1,0 +1,596 @@
+{
+  "node": "auth/social-link@1",
+  "now": "2026-01-01T00:00:00Z",
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ($1, $2, $3, '{{ADAPTER}}', '2026-01-01T00:00:00Z')",
+      "params": [
+        "usr_ana",
+        "ana@example.com",
+        "!"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ($1, $2, $3, '{{ADAPTER}}', '2026-01-01T00:00:00Z')",
+      "params": [
+        "usr_gil",
+        "gil@gmail.com",
+        "!"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ($1, $2, $3, '{{ADAPTER}}', '2026-01-01T00:00:00Z')",
+      "params": [
+        "usr_not",
+        "ana@notgmail.com",
+        "!"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ($1, $2, $3, '{{ADAPTER}}', '2026-01-01T00:00:00Z')",
+      "params": [
+        "usr_bob",
+        "bob@example.com",
+        "scrypt$x$y"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ($1, $2, $3, '{{ADAPTER}}', '2026-01-01T00:00:00Z')",
+      "params": [
+        "usr_eve",
+        "victim@gmail.com",
+        "scrypt$x$y"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_unproven_emails (user_id, created_at) VALUES ('usr_eve', 1)"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_refresh_tokens (token_hash, family_id, user_id, expires_at, created_at) VALUES ('t-eve', 'f', 'usr_eve', 1867225600, 1)"
+    },
+    {
+      "sql": "INSERT INTO blok_auth_identities (issuer, subject, user_id, email, created_at) VALUES ($1, 'g-ana', 'usr_ana', 'ana@example.com', 1)",
+      "params": [
+        "https://accounts.google.com"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_identities (issuer, subject, user_id, email, created_at) VALUES ($1, 'g-gone', 'usr_gone', 'gone@example.com', 1)",
+      "params": [
+        "https://accounts.google.com"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "takeover: a github account with ana's e-mail does not open ana's account",
+      "input": {
+        "provider": "github",
+        "issuer": "https://github.com",
+        "profile": {
+          "sub": "666",
+          "email": "ana@example.com",
+          "emailVerified": true,
+          "hd": null
+        }
+      },
+      "expect": {
+        "output": {
+          "userId": null,
+          "confirm": "email",
+          "linked": false,
+          "created": false
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_identities WHERE subject = $1",
+            "params": [
+              "666"
+            ],
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "takeover: neither does a google account outside gmail.com and Workspace",
+      "input": {
+        "provider": "google",
+        "issuer": "https://accounts.google.com",
+        "nonce": "n",
+        "claims": {
+          "iss": "https://accounts.google.com",
+          "sub": "g-old-owner",
+          "nonce": "n",
+          "email": "bob@example.com",
+          "email_verified": true
+        }
+      },
+      "expect": {
+        "output": {
+          "userId": null,
+          "confirm": "email",
+          "linked": false
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_identities WHERE subject = $1",
+            "params": [
+              "g-old-owner"
+            ],
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "takeover: an address that only ends like gmail does not pass for it",
+      "input": {
+        "provider": "google",
+        "issuer": "https://accounts.google.com",
+        "nonce": "n",
+        "claims": {
+          "iss": "https://accounts.google.com",
+          "sub": "g-fake",
+          "nonce": "n",
+          "email": "ana@notgmail.com",
+          "email_verified": true
+        }
+      },
+      "expect": {
+        "output": {
+          "userId": null,
+          "confirm": "email"
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_identities WHERE subject = $1",
+            "params": [
+              "g-fake"
+            ],
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "takeover: google's unverified e-mail is no e-mail",
+      "input": {
+        "provider": "google",
+        "issuer": "https://accounts.google.com",
+        "nonce": "n",
+        "claims": {
+          "iss": "https://accounts.google.com",
+          "sub": "g-unverified",
+          "nonce": "n",
+          "email": "ana@example.com",
+          "email_verified": false,
+          "hd": "example.com"
+        }
+      },
+      "expect": {
+        "output": {
+          "userId": null,
+          "email": null,
+          "confirm": "address"
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_identities WHERE subject = $1",
+            "params": [
+              "g-unverified"
+            ],
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "takeover: github cannot claim a Workspace (hd)",
+      "input": {
+        "provider": "github",
+        "issuer": "https://github.com",
+        "profile": {
+          "sub": "667",
+          "email": "ana@example.com",
+          "emailVerified": true,
+          "hd": "example.com"
+        }
+      },
+      "expect": {
+        "output": {
+          "userId": null,
+          "confirm": "email"
+        }
+      }
+    },
+    {
+      "name": "takeover: the same number at another provider is another person",
+      "input": {
+        "provider": "github",
+        "issuer": "https://github.com",
+        "profile": {
+          "sub": "g-ana",
+          "email": "somebody@example.com",
+          "emailVerified": true,
+          "hd": null
+        }
+      },
+      "expect": {
+        "output": {
+          "created": true,
+          "linked": true,
+          "email": "somebody@example.com"
+        }
+      }
+    },
+    {
+      "name": "takeover: whoever opened the account of a gmail address before its owner loses it when the owner comes",
+      "input": {
+        "provider": "google",
+        "issuer": "https://accounts.google.com",
+        "nonce": "n",
+        "claims": {
+          "iss": "https://accounts.google.com",
+          "sub": "g-victim",
+          "nonce": "n",
+          "email": "victim@gmail.com",
+          "email_verified": true
+        }
+      },
+      "expect": {
+        "output": {
+          "userId": "usr_eve",
+          "linked": true,
+          "created": false
+        },
+        "sql": [
+          {
+            "sql": "SELECT password_hash FROM blok_auth_users WHERE id = 'usr_eve'",
+            "rows": [
+              {
+                "password_hash": "!"
+              }
+            ]
+          },
+          {
+            "sql": "SELECT revoked_at FROM blok_auth_refresh_tokens WHERE token_hash = 't-eve'",
+            "rows": [
+              {
+                "revoked_at": 1767225600
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a linked account is its user, whatever e-mail it brings now",
+      "input": {
+        "provider": "google",
+        "issuer": "https://accounts.google.com",
+        "nonce": "n",
+        "claims": {
+          "iss": "https://accounts.google.com",
+          "sub": "g-ana",
+          "nonce": "n",
+          "email": "bob@example.com",
+          "email_verified": true
+        }
+      },
+      "expect": {
+        "output": {
+          "userId": "usr_ana",
+          "email": "ana@example.com",
+          "linked": false,
+          "confirm": null
+        }
+      }
+    },
+    {
+      "name": "google answers for gmail.com: joined by itself",
+      "input": {
+        "provider": "google",
+        "issuer": "https://accounts.google.com",
+        "nonce": "n",
+        "claims": {
+          "iss": "https://accounts.google.com",
+          "sub": "g-gil",
+          "nonce": "n",
+          "email": "Gil@gmail.com",
+          "email_verified": true
+        }
+      },
+      "expect": {
+        "output": {
+          "userId": "usr_gil",
+          "linked": true,
+          "created": false,
+          "confirm": null
+        }
+      }
+    },
+    {
+      "name": "google answers for a Workspace account: joined by itself",
+      "input": {
+        "provider": "google",
+        "issuer": "https://accounts.google.com",
+        "nonce": "n",
+        "claims": {
+          "iss": "https://accounts.google.com",
+          "sub": "g-work",
+          "nonce": "n",
+          "email": "ana@example.com",
+          "email_verified": "true",
+          "hd": "example.com"
+        }
+      },
+      "expect": {
+        "output": {
+          "userId": "usr_ana",
+          "linked": true
+        }
+      }
+    },
+    {
+      "name": "a new person gets an account",
+      "input": {
+        "provider": "github",
+        "issuer": "https://github.com",
+        "profile": {
+          "sub": "1",
+          "email": "new@example.com",
+          "emailVerified": true,
+          "hd": null
+        }
+      },
+      "expect": {
+        "output": {
+          "created": true,
+          "linked": true,
+          "email": "new@example.com"
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_identities WHERE subject = $1",
+            "params": [
+              "1"
+            ],
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "github with no e-mail asks for one",
+      "input": {
+        "provider": "github",
+        "issuer": "https://github.com",
+        "profile": {
+          "sub": "2",
+          "email": null,
+          "emailVerified": false,
+          "hd": null
+        },
+        "returnTo": "/app"
+      },
+      "expect": {
+        "output": {
+          "confirm": "address",
+          "userId": null
+        },
+        "sql": [
+          {
+            "sql": "SELECT email, email_fixed, return_to FROM blok_auth_social_pending WHERE subject = '2'",
+            "rows": [
+              {
+                "email": null,
+                "email_fixed": 0,
+                "return_to": "/app"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "allowSignup false lets in nobody new",
+      "input": {
+        "provider": "github",
+        "issuer": "https://github.com",
+        "profile": {
+          "sub": "3",
+          "email": "nobody@example.com",
+          "emailVerified": true,
+          "hd": null
+        },
+        "allowSignup": false
+      },
+      "expect": {
+        "error": "unknown_user",
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_identities WHERE subject = $1",
+            "params": [
+              "3"
+            ],
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a linked user that is gone",
+      "input": {
+        "provider": "google",
+        "issuer": "https://accounts.google.com",
+        "nonce": "n",
+        "claims": {
+          "iss": "https://accounts.google.com",
+          "sub": "g-gone",
+          "nonce": "n",
+          "email": "gone@example.com",
+          "email_verified": true
+        }
+      },
+      "expect": {
+        "error": "unknown_user"
+      }
+    },
+    {
+      "name": "another sign-in's token (nonce) is refused",
+      "input": {
+        "provider": "google",
+        "issuer": "https://accounts.google.com",
+        "nonce": "other",
+        "claims": {
+          "iss": "https://accounts.google.com",
+          "sub": "g-x",
+          "nonce": "n",
+          "email": "x@gmail.com",
+          "email_verified": true
+        }
+      },
+      "expect": {
+        "error": "invalid_identity"
+      }
+    },
+    {
+      "name": "another issuer's token is refused",
+      "input": {
+        "provider": "google",
+        "issuer": "https://accounts.google.com",
+        "nonce": "n",
+        "claims": {
+          "iss": "https://evil.example",
+          "sub": "g-x",
+          "nonce": "n",
+          "email": "x@gmail.com",
+          "email_verified": true
+        }
+      },
+      "expect": {
+        "error": "invalid_identity"
+      }
+    },
+    {
+      "name": "a token with no nonce is refused",
+      "input": {
+        "provider": "google",
+        "issuer": "https://accounts.google.com",
+        "nonce": "",
+        "claims": {
+          "iss": "https://accounts.google.com",
+          "sub": "g-x",
+          "nonce": "",
+          "email": "x@gmail.com",
+          "email_verified": true
+        }
+      },
+      "expect": {
+        "error": "invalid_identity"
+      }
+    },
+    {
+      "name": "no claims and no profile",
+      "input": {
+        "provider": "google",
+        "issuer": "https://accounts.google.com",
+        "nonce": "n",
+        "claims": null
+      },
+      "expect": {
+        "error": "invalid_identity"
+      }
+    }
+  ],
+  "generate": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "provider",
+      "issuer",
+      "profile"
+    ],
+    "properties": {
+      "provider": {
+        "enum": [
+          "google",
+          "github"
+        ]
+      },
+      "issuer": {
+        "enum": [
+          "https://github.com"
+        ]
+      },
+      "allowSignup": {
+        "type": "boolean"
+      },
+      "profile": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sub",
+          "email",
+          "emailVerified",
+          "hd"
+        ],
+        "properties": {
+          "sub": {
+            "enum": [
+              "p1",
+              "p2",
+              "p3",
+              "p4",
+              "p5"
+            ]
+          },
+          "email": {
+            "enum": [
+              null,
+              "ana@example.com",
+              "bob@example.com",
+              "gil@gmail.com",
+              "p1@example.com",
+              "p2@example.com"
+            ]
+          },
+          "emailVerified": {
+            "type": "boolean"
+          },
+          "hd": {
+            "enum": [
+              null,
+              "example.com"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

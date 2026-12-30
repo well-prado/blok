@@ -1,0 +1,62 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "auth/social-page",
+  "description": "A sign-in page that works as it is, at /auth/social: one button per provider the app has, a notice while BLOK Cloud's test sign-in is in use, and what went wrong last time. Change templates/auth/social.html, or draw the buttons in a page of your own with auth/social-providers@1 (links to /auth/social/google/start?returnTo=/path).",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/auth/social",
+      "query": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "error": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "returnTo": {
+            "type": "string",
+            "maxLength": 512
+          }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "on",
+      "node": "auth/social-providers@1",
+      "inputs": {
+        "returnTo": "${request.query.returnTo}",
+        "error": "${request.query.error}"
+      },
+      "connect": {
+        "social": "social"
+      }
+    },
+    {
+      "name": "page",
+      "node": "render/template@1",
+      "inputs": {
+        "template": "auth/social.html",
+        "data": {
+          "providers": "${on.providers}",
+          "test": "${on.test}",
+          "message": "${on.message}"
+        }
+      }
+    }
+  ],
+  "result": {
+    "$http": {
+      "rawText": "${page.text}",
+      "headers": {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+        "referrer-policy": "no-referrer"
+      }
+    }
+  }
+}

@@ -94,6 +94,26 @@ const AUTH_FEATURES: &[BlockFeature] = &[
         ],
     },
     BlockFeature {
+        name: "social",
+        description: "sign-in with Google and GitHub, side by side: GET /auth/social (a page with their buttons), GET /auth/social/<google|github>/start and /callback, a code by e-mail before an account joins one that has its e-mail (connection social; not together with tenants)",
+        paths: &[
+            "migrations/blok_auth_social",
+            "nodes/v1/auth/lib/social.mjs",
+            "nodes/v1/auth/social-",
+            "workflows/v1/auth/social-",
+            "templates/auth/social.html",
+            // The code that proves an e-mail, shared with code: its delivery is the app's.
+            "nodes/v1/auth/request-code/",
+            "nodes/v1/auth/verify-code/",
+            "workflows/v1/auth/deliver-code/",
+            "templates/auth/login-code.txt",
+            // The second-factor hold, shared with code, magic-link, oidc and passkeys.
+            "nodes/v1/auth/mfa-pending/",
+            "nodes/v1/auth/mfa-verify/",
+            "workflows/v1/auth/mfa-verify/",
+        ],
+    },
+    BlockFeature {
         name: "passkeys",
         description: "passkeys (WebAuthn): POST /auth/passkeys/register/options, POST /auth/passkeys/register, POST /auth/passkeys/login/options, POST /auth/passkeys/login (POST /auth/mfa/verify for a user with TOTP on), GET /auth/passkeys, DELETE /auth/passkeys/:credentialId",
         paths: &[
@@ -121,7 +141,7 @@ const AUTH_FEATURES: &[BlockFeature] = &[
     },
     BlockFeature {
         name: "tenants",
-        description: "each tenant (a reseller, a store, a company) has users of its own: the same e-mail in two of them is two accounts, and a session, code, link or key of one opens nothing in another; the tenant is the site that was called (table blok_auth_tenant_hosts), checked by the access rules it adds to blok.json, which every route of the app then names (docs/guides/auth-tenants.md); not together with provider",
+        description: "each tenant (a reseller, a store, a company) has users of its own: the same e-mail in two of them is two accounts, and a session, code, link or key of one opens nothing in another; the tenant is the site that was called (table blok_auth_tenant_hosts), checked by the access rules it adds to blok.json, which every route of the app then names (docs/guides/auth-tenants.md); not together with provider or social",
         paths: &["migrations/blok_auth_tenants", "queries/auth/tenant"],
     },
 ];
@@ -224,6 +244,12 @@ fn refuse_together(template: &BlockTemplate, with: &[String]) -> Result<(), Blok
     if template.slug == "auth" && has("provider") && has("tenants") {
         return Err(BlokError::invalid_input(
             "@blok/auth takes --with provider or --with tenants, not both: the tokens the provider gives other apps do not say the user's tenant.",
+            "registry.layer2",
+        ));
+    }
+    if template.slug == "auth" && has("social") && has("tenants") {
+        return Err(BlokError::invalid_input(
+            "@blok/auth takes --with social or --with tenants, not both yet: a Google or GitHub account would be one user in the whole app. With tenants, use --with oidc.",
             "registry.layer2",
         ));
     }
@@ -331,6 +357,33 @@ mod tests {
     }
 
     #[test]
+    fn social_brings_its_routes_and_the_code_it_sends_only_when_asked() {
+        let base = paths(&["code", "oidc", "totp"]);
+        assert!(!base.iter().any(|p| p.contains("social")));
+        let social = paths(&["social"]);
+        for needed in [
+            "migrations/blok_auth_social.sql",
+            "nodes/v1/auth/lib/social.mjs",
+            "nodes/v1/auth/social-link/social-link.mjs",
+            "nodes/v1/auth/request-code/request-code.mjs",
+            "nodes/v1/auth/verify-code/verify-code.mjs",
+            "workflows/v1/auth/deliver-code/deliver-code.json",
+            "workflows/v1/auth/social-callback/social-callback.json",
+            "templates/auth/login-code.txt",
+            "templates/auth/social.html",
+        ] {
+            assert!(social.iter().any(|p| p == needed), "{needed} missing");
+        }
+        // The routes of login by code are that feature's own, and an upgrade does not add them.
+        assert!(!social.iter().any(|p| p.contains("code-request")));
+        assert_eq!(installed_features("auth", &social), vec!["social"]);
+        assert_eq!(installed_features("auth", &paths(&["code"])), vec!["code"]);
+        let auth = find_builtin_block("auth").unwrap();
+        let both = ["social".to_owned(), "tenants".to_owned()];
+        assert!(with_features(&auth, "sql", &both).is_err());
+    }
+
+    #[test]
     fn the_provider_routes_eject_only_with_the_provider_feature() {
         let base = paths(&["oidc"]);
         assert!(!base.iter().any(|p| p.contains("oauth")));
@@ -370,7 +423,7 @@ mod tests {
             .map(|f| f.name.to_owned())
             .collect();
         assert_eq!(
-            paths(&[]).len() + 10 + 10 + 13 + 16 + 18 + 21 + 46,
+            paths(&[]).len() + 10 + 10 + 13 + 16 + 18 + 21 + 46 + 27,
             paths(&all.iter().map(String::as_str).collect::<Vec<_>>()).len()
         );
     }

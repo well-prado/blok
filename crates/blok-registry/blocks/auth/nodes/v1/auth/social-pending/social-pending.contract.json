@@ -1,0 +1,77 @@
+{
+  "id": "auth/social-pending@1",
+  "description": "The e-mail address a held Google or GitHub sign-in has to prove, for auth/request-code@1 and auth/verify-code@1. When the provider named none, email is the address the person types; one the provider named is never replaced.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "pendingToken": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 200,
+        "description": "The token auth/social-link@1 answered (cookie blok_social_pending)."
+      },
+      "email": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 254
+      }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "provider": {
+        "type": "string"
+      },
+      "email": {
+        "type": "string"
+      },
+      "returnTo": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "provider",
+      "email",
+      "returnTo"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input",
+    "invalid_pending"
+  ],
+  "errorMeanings": {
+    "invalid_pending": "The held sign-in is unknown, expired, finished or of another e-mail."
+  },
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "db/query@1",
+      "db/write@1"
+    ],
+    "why": "Owns blok_auth_social_pending: finds the hold by the hash of its token and refuses to change an address the provider named."
+  },
+  "properties": [
+    {
+      "name": "an address the provider named stays",
+      "holds": "input.pendingToken != \"sp_fixed\" || output.email == \"ana@example.com\""
+    }
+  ]
+}

@@ -21,6 +21,7 @@ The rules for a coding agent are in https://github.com/well-prado/blok/blob/main
 - [The project database: migrations, queries, ctx.sql and transactions](https://blok-docs.tetrix.pro/docs/guides-database): Every BLOK app has one SQL database.
 - [Your own query builder, through ctx.sql](https://blok-docs.tetrix.pro/docs/guides-query-builders): BLOK keeps SQL raw (ADR 0046): there is no query builder or ORM in core.
 - [Auth: sign-up, login and protected routes](https://blok-docs.tetrix.pro/docs/guides-auth): @blok/auth gives an app users, password login, short-lived access tokens, refresh tokens and a GET /auth/me route.
+- [Sign in with Google and GitHub](https://blok-docs.tetrix.pro/docs/guides-social-sign-in): People open your app and press Continue with Google or Continue with GitHub.
 - [Users per tenant: the same e-mail in two shops](https://blok-docs.tetrix.pro/docs/guides-auth-tenants): One app can serve many shops, resellers or companies, each on its own site with its own people.
 - [One sign-in for all your apps: @blok/auth as an OpenID Connect provider](https://blok-docs.tetrix.pro/docs/guides-oidc-provider): @blok/auth --with provider turns a BLOK app into an OpenID Connect provider (ADR 0054 of BLOK Cloud, CLOUD-20).
 - [Teams and roles (multi-tenant apps)](https://blok-docs.tetrix.pro/docs/guides-teams): Most business apps sell to organizations, not people: a user belongs to one or more teams (workspaces, companies), and what they may do depends on their role in that team.

@@ -34,6 +34,8 @@ factor. An account with two-factor sign-in on is left as it is. So give `auth/is
 the workflow proved it, and a `userId` otherwise. If your sign-up proves the e-mail in a flow of its own, delete the
 user's row of `blok_auth_unproven_emails` there, and the password stays.
 
+"Continue with Google" and "Continue with GitHub" are `--with social`: [sign in with Google and GitHub](social-sign-in.md).
+
 An e-mail is one account in the whole app. When the app serves many shops or resellers, each with its own
 people, add `--with tenants`: [users per tenant](auth-tenants.md).
 

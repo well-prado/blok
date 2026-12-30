@@ -1,0 +1,101 @@
+{
+  "node": "auth/social-providers@1",
+  "now": "2026-01-01T00:00:00Z",
+  "connections": {
+    "social": {
+      "google.clientId": "client-g",
+      "google.clientSecret": "secret-g",
+      "test.url": "https://test.example",
+      "test.clientId": "env-1",
+      "test.clientSecret": "secret-t",
+      "test.providers": "google github"
+    }
+  },
+  "cases": [
+    {
+      "name": "the app's own client, and the test sign-in for the other",
+      "input": {
+        "returnTo": "/app?x=1"
+      },
+      "expect": {
+        "output": {
+          "providers": [
+            {
+              "name": "google",
+              "label": "Google",
+              "mode": "own",
+              "href": "/auth/social/google/start?returnTo=%2Fapp%3Fx%3D1"
+            },
+            {
+              "name": "github",
+              "label": "GitHub",
+              "mode": "test",
+              "href": "/auth/social/github/start?returnTo=%2Fapp%3Fx%3D1"
+            }
+          ],
+          "test": true,
+          "message": null
+        }
+      }
+    },
+    {
+      "name": "nothing set up yet",
+      "input": {},
+      "connections": {
+        "social": {}
+      },
+      "expect": {
+        "output": {
+          "providers": [],
+          "test": false,
+          "message": null
+        }
+      }
+    },
+    {
+      "name": "a returnTo of another site is left out, an unknown error is said in our words",
+      "input": {
+        "returnTo": "//evil.example",
+        "error": "<script>alert(1)</script>"
+      },
+      "expect": {
+        "output": {
+          "message": "The sign-in did not work. Try again."
+        }
+      }
+    },
+    {
+      "name": "a known one is explained",
+      "input": {
+        "error": "invalid_state"
+      },
+      "expect": {
+        "output": {
+          "message": "This sign-in expired. Try again."
+        }
+      }
+    }
+  ],
+  "generate": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "error": {
+        "enum": [
+          null,
+          "invalid_state",
+          "__proto__",
+          "constructor",
+          "<b>"
+        ]
+      },
+      "returnTo": {
+        "enum": [
+          null,
+          "/a",
+          "//x"
+        ]
+      }
+    }
+  }
+}

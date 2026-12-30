@@ -1,0 +1,204 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "auth/social-confirm",
+  "description": "The code sent by e-mail to end a held sign-in with Google or GitHub: a form at /auth/social/confirm, 10 tries per e-mail and 30 per IP in 15 minutes, 5 per code. The right code links the account to the user of that e-mail and opens the session in the blok_session cookie. The sign-in is the one held in the blok_social_pending cookie.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/auth/social/confirm",
+      "rateLimit": {
+        "limit": 10,
+        "per": "1m",
+        "by": "ip"
+      },
+      "body": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 4,
+            "maxLength": 10
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "additionalProperties": false
+      },
+      "form": {
+        "title": "Confirm your e-mail",
+        "intro": "We sent you a code by e-mail. Type it to join this account to yours. If you did not expect it, close this page.",
+        "submit": "Confirm",
+        "fields": [
+          {
+            "name": "code",
+            "label": "Code"
+          }
+        ]
+      },
+      "errors": {
+        "invalid_pending": 401,
+        "invalid_input": 400,
+        "invalid_code": 401,
+        "invalid_identity": 409,
+        "too_many_attempts": 429,
+        "unknown_user": 401,
+        "totp_required": 401,
+        "invalid_totp": 401
+      }
+    }
+  },
+  "steps": [
+    {
+      "fail": "invalid_pending",
+      "message": "This sign-in expired or was finished; start again.",
+      "if": "${request.cookies.blok_social_pending} == null"
+    },
+    {
+      "name": "held",
+      "node": "auth/social-pending@1",
+      "inputs": {
+        "pendingToken": "${request.cookies.blok_social_pending}"
+      }
+    },
+    {
+      "name": "perEmail",
+      "node": "limit/check@1",
+      "inputs": {
+        "key": "auth-code:verify:${held.email}",
+        "limit": 10,
+        "windowMs": 900000
+      }
+    },
+    {
+      "name": "perIp",
+      "node": "limit/check@1",
+      "inputs": {
+        "key": "auth-code:verify-ip:${request.ip}",
+        "limit": 30,
+        "windowMs": 900000
+      }
+    },
+    {
+      "fail": "too_many_attempts",
+      "message": "Too many tries; wait a few minutes.",
+      "if": "${perEmail.allowed} == false || ${perIp.allowed} == false"
+    },
+    {
+      "name": "verified",
+      "node": "auth/verify-code@1",
+      "inputs": {
+        "email": "${held.email}",
+        "code": "${request.body.code}"
+      }
+    },
+    {
+      "name": "user",
+      "node": "auth/social-confirm@1",
+      "inputs": {
+        "pendingToken": "${request.cookies.blok_social_pending}",
+        "email": "${verified.email}"
+      }
+    },
+    {
+      "name": "mfa",
+      "node": "auth/mfa-pending@1",
+      "inputs": {
+        "userId": "${user.userId}"
+      }
+    },
+    {
+      "conditions": [
+        {
+          "if": "${mfa.required} == true",
+          "steps": [
+            {
+              "name": "next",
+              "node": "data/map@1",
+              "inputs": {
+                "path": "/auth/social/totp",
+                "session": null,
+                "mfa": "${mfa.pendingToken}",
+                "pending": null
+              }
+            }
+          ]
+        },
+        {
+          "else": [
+            {
+              "name": "session",
+              "node": "auth/issue-session@1",
+              "inputs": {
+                "userId": "${user.userId}"
+              },
+              "connect": {
+                "jwt": "jwt",
+                "totp-key": "totp-key"
+              }
+            },
+            {
+              "conditions": [
+                {
+                  "if": "${user.returnTo} != null",
+                  "steps": [
+                    {
+                      "name": "next",
+                      "node": "data/map@1",
+                      "inputs": {
+                        "path": "${user.returnTo}",
+                        "session": "${session.token}",
+                        "mfa": null,
+                        "pending": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "else": [
+                    {
+                      "name": "next",
+                      "node": "data/map@1",
+                      "inputs": {
+                        "path": "/",
+                        "session": "${session.token}",
+                        "mfa": null,
+                        "pending": null
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "result": {
+    "provider": "${user.provider}",
+    "created": "${user.created}"
+  },
+  "response": {
+    "redirect": "${next.path}",
+    "cookies": {
+      "blok_session": {
+        "value": "${next.session}",
+        "maxAge": 900
+      },
+      "blok_mfa_pending": {
+        "value": "${next.mfa}",
+        "maxAge": 300
+      },
+      "blok_social_pending": {
+        "value": "",
+        "maxAge": 0
+      },
+      "blok_social_return": {
+        "value": "${user.returnTo}",
+        "maxAge": 300
+      }
+    }
+  }
+}

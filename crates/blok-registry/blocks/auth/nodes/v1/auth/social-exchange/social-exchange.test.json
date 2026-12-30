@@ -1,0 +1,892 @@
+{
+  "node": "auth/social-exchange@1",
+  "now": "2026-01-01T00:00:00Z",
+  "connections": {
+    "social": {
+      "google.clientId": "client-g",
+      "google.clientSecret": "secret-g",
+      "google.baseUrl": "{{http}}",
+      "github.clientId": "client-h",
+      "github.clientSecret": "secret-h",
+      "github.baseUrl": "{{http}}/ghe"
+    }
+  },
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, '/app', $5, 1767225000, $6)",
+      "params": [
+        "17d681e099debadc6b2c1176d2a6354c0b8c8ec534586f1bd232533cd8a75cf8",
+        "{{http}}",
+        "social:google",
+        "n-live-google-1",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, '/app', $5, 1767225000, $6)",
+      "params": [
+        "41ec7fc635ad433856b4cb178731096d805f24d87591c834cf5a5505d0180582",
+        "{{http}}",
+        "social:google",
+        "n-live-google-2",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, '/app', $5, 1767225000, $6)",
+      "params": [
+        "3251b0e2b5e607b095f117d38ef7aa9810a4905b9f3cc9b14142e43abcf4aca4",
+        "{{http}}",
+        "social:google",
+        "n-live-google-3",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, '/app', $5, 1767225000, $6)",
+      "params": [
+        "d44e21ed65fdfeaaf9352eecd5826ef5748b420235bf58e25537e6994aebd513",
+        "{{http}}",
+        "social:google",
+        "n-live-google-4",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, '/app', $5, 1767225000, $6)",
+      "params": [
+        "9733d65c19e41a487223da9a46fbf62f4d9f930c3b41e6d91dc1eebc9bb95cd5",
+        "{{http}}/ghe",
+        "social:github",
+        "n-live-github-1",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, '/app', $5, 1767225000, $6)",
+      "params": [
+        "e105f33c0d3c63bc83b2ec3d535b81db446f3ac937b408ade38b6e811f72837d",
+        "{{http}}/ghe",
+        "social:github",
+        "n-live-github-2",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, '/app', $5, 1767225000, $6)",
+      "params": [
+        "3ecbc0940673029148103e0af8bb1e6af11aa8c54da5bc766c658d23fa0b8e16",
+        "{{http}}/none",
+        "social:github",
+        "n-live-github-none",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, '/app', $5, 1767225000, $6)",
+      "params": [
+        "d551fcfb39586b1cdd94b034537e1ebc6ea468f5662cdfdbc3d5c27967a833a6",
+        "{{http}}/noreply",
+        "social:github",
+        "n-live-github-noreply",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, '/app', $5, 1767225000, $6)",
+      "params": [
+        "171780f471107f9f18a402c52e0ef81b0fff577c8062bdc82903c1b458d0ff1c",
+        "{{http}}/second",
+        "social:github",
+        "n-live-github-second",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, '/app', $5, 1767225000, $6)",
+      "params": [
+        "aebb994afdd311f6a49334ec11962318a97a98720f631c995727b9f4925189d7",
+        "{{http}}/badcode",
+        "social:github",
+        "n-live-github-badcode",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, '/app', $5, 1767225000, $6)",
+      "params": [
+        "077636dfb9d0241c0128c674e0a9bc94c39df3a53b117ec0a7f8d08fb9c6ff51",
+        "{{http}}/test",
+        "social:google",
+        "n-live-test-google",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, '/app', $5, 1767225000, $6)",
+      "params": [
+        "da9ab9a275cff9a30db738e786c7ec3e3064597e2b80a9135de1a2dfadbfa341",
+        "{{http}}/test-other",
+        "social:google",
+        "n-live-test-other",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, '/app', $5, 1767225000, $6)",
+      "params": [
+        "35ea91c43ca2f03995e4150e6b20ea2f53e0c0e14bc4da00b25d31f97d634c0c",
+        "{{http}}/test",
+        "social:google",
+        "another",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, '/app', $5, 1767225000, $6)",
+      "params": [
+        "20806ef11c636181b071a7713662f49e5494126c75d4e221da3ded6b3c768961",
+        "http://127.0.0.1:9",
+        "social:google",
+        "n-live-google-away",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, '/app', $5, 1767225000, $6)",
+      "params": [
+        "93effb8d5d2727520573e89019eaef7483cd2f4ec6a3c95dcd1efed0c62a0d32",
+        "{{http}}",
+        "social:google",
+        "n-spent-google",
+        1767226000,
+        1767225500
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, '/app', $5, 1767225000, $6)",
+      "params": [
+        "69ec6edc7aaa5e8ed1671c8a73ad7d5fdd6e4bac4eea602b674f723335d6ed79",
+        "{{http}}",
+        "social:google",
+        "n-expired-google",
+        1767225000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, '/app', $5, 1767225000, $6)",
+      "params": [
+        "d5a7fd1c0dd7e9dc96b0d7c089feef0e71f8acacc084c0915c658d4180d7ec6a",
+        "{{http}}",
+        "google",
+        "n-oidc-google",
+        1767226000,
+        null
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "google: the id_token and its keys, for jwt/verify@1; the state is spent",
+      "input": {
+        "provider": "google",
+        "code": "c",
+        "state": "live-google-1",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "output": {
+          "provider": "google",
+          "mode": "own",
+          "issuer": "{{http}}",
+          "clientId": "client-g",
+          "nonce": "n-live-google-1",
+          "idToken": "google-id-token",
+          "jwks": {
+            "keys": [
+              {
+                "kid": "k"
+              }
+            ]
+          },
+          "profile": null,
+          "returnTo": "/app"
+        },
+        "sql": [
+          {
+            "sql": "SELECT used_at FROM blok_auth_oidc_states WHERE state_hash = $1",
+            "params": [
+              "17d681e099debadc6b2c1176d2a6354c0b8c8ec534586f1bd232533cd8a75cf8"
+            ],
+            "rows": [
+              {
+                "used_at": 1767225600
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the same state a second time is refused",
+      "input": {
+        "provider": "google",
+        "code": "c",
+        "state": "live-google-1",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "name": "github: the person's number and main verified e-mail, no token",
+      "input": {
+        "provider": "github",
+        "code": "c",
+        "state": "live-github-1",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "output": {
+          "provider": "github",
+          "issuer": "{{http}}/ghe",
+          "idToken": null,
+          "jwks": null,
+          "profile": {
+            "sub": "583231",
+            "email": "octo@example.com",
+            "emailVerified": true,
+            "hd": null
+          }
+        },
+        "sql": [
+          {
+            "sql": "SELECT used_at FROM blok_auth_oidc_states WHERE state_hash = $1",
+            "params": [
+              "9733d65c19e41a487223da9a46fbf62f4d9f930c3b41e6d91dc1eebc9bb95cd5"
+            ],
+            "rows": [
+              {
+                "used_at": 1767225600
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "github that shares no e-mail answers none",
+      "input": {
+        "provider": "github",
+        "code": "c",
+        "state": "live-github-none",
+        "publicUrl": "https://app.example"
+      },
+      "connections": {
+        "social": {
+          "google.clientId": "client-g",
+          "google.clientSecret": "secret-g",
+          "google.baseUrl": "{{http}}",
+          "github.clientId": "client-h",
+          "github.clientSecret": "secret-h",
+          "github.baseUrl": "{{http}}/none"
+        }
+      },
+      "expect": {
+        "output": {
+          "profile": {
+            "sub": "7",
+            "email": null,
+            "emailVerified": false
+          }
+        }
+      }
+    },
+    {
+      "name": "github's stand-in address (noreply) is no address",
+      "input": {
+        "provider": "github",
+        "code": "c",
+        "state": "live-github-noreply",
+        "publicUrl": "https://app.example"
+      },
+      "connections": {
+        "social": {
+          "google.clientId": "client-g",
+          "google.clientSecret": "secret-g",
+          "google.baseUrl": "{{http}}",
+          "github.clientId": "client-h",
+          "github.clientSecret": "secret-h",
+          "github.baseUrl": "{{http}}/noreply"
+        }
+      },
+      "expect": {
+        "output": {
+          "profile": {
+            "sub": "8",
+            "email": null
+          }
+        }
+      }
+    },
+    {
+      "name": "an unverified main e-mail is not used, nor a verified second one",
+      "input": {
+        "provider": "github",
+        "code": "c",
+        "state": "live-github-second",
+        "publicUrl": "https://app.example"
+      },
+      "connections": {
+        "social": {
+          "google.clientId": "client-g",
+          "google.clientSecret": "secret-g",
+          "google.baseUrl": "{{http}}",
+          "github.clientId": "client-h",
+          "github.clientSecret": "secret-h",
+          "github.baseUrl": "{{http}}/second"
+        }
+      },
+      "expect": {
+        "output": {
+          "profile": {
+            "sub": "9",
+            "email": null
+          }
+        }
+      }
+    },
+    {
+      "name": "github's refusal, a 200 with an error, leaves the state live",
+      "input": {
+        "provider": "github",
+        "code": "c",
+        "state": "live-github-badcode",
+        "publicUrl": "https://app.example"
+      },
+      "connections": {
+        "social": {
+          "google.clientId": "client-g",
+          "google.clientSecret": "secret-g",
+          "google.baseUrl": "{{http}}",
+          "github.clientId": "client-h",
+          "github.clientSecret": "secret-h",
+          "github.baseUrl": "{{http}}/badcode"
+        }
+      },
+      "expect": {
+        "error": "social_refused",
+        "sql": [
+          {
+            "sql": "SELECT used_at FROM blok_auth_oidc_states WHERE state_hash = $1",
+            "params": [
+              "aebb994afdd311f6a49334ec11962318a97a98720f631c995727b9f4925189d7"
+            ],
+            "rows": [
+              {
+                "used_at": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a state of google does not end a sign-in at github's callback",
+      "input": {
+        "provider": "github",
+        "code": "c",
+        "state": "live-google-2",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "error": "invalid_state",
+        "sql": [
+          {
+            "sql": "SELECT used_at FROM blok_auth_oidc_states WHERE state_hash = $1",
+            "params": [
+              "41ec7fc635ad433856b4cb178731096d805f24d87591c834cf5a5505d0180582"
+            ],
+            "rows": [
+              {
+                "used_at": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a state of /auth/oidc is not taken here",
+      "input": {
+        "provider": "google",
+        "code": "c",
+        "state": "oidc-google",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "name": "spent, expired and unknown states are refused",
+      "input": {
+        "provider": "google",
+        "code": "c",
+        "state": "spent-google",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "name": "an expired state is refused",
+      "input": {
+        "provider": "google",
+        "code": "c",
+        "state": "expired-google",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "name": "an unknown state is refused",
+      "input": {
+        "provider": "google",
+        "code": "c",
+        "state": "nope",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "name": "no code: refused, and the state stays live",
+      "input": {
+        "provider": "google",
+        "state": "live-google-2",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "error": "invalid_state",
+        "sql": [
+          {
+            "sql": "SELECT used_at FROM blok_auth_oidc_states WHERE state_hash = $1",
+            "params": [
+              "41ec7fc635ad433856b4cb178731096d805f24d87591c834cf5a5505d0180582"
+            ],
+            "rows": [
+              {
+                "used_at": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the person said no",
+      "input": {
+        "provider": "google",
+        "error": "access_denied",
+        "state": "live-google-2",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "error": "social_refused"
+      }
+    },
+    {
+      "name": "a provider that does not answer leaves the state live",
+      "input": {
+        "provider": "google",
+        "code": "c",
+        "state": "live-google-away",
+        "publicUrl": "https://app.example"
+      },
+      "connections": {
+        "social": {
+          "google.clientId": "client-g",
+          "google.clientSecret": "secret-g",
+          "google.baseUrl": "http://127.0.0.1:9",
+          "github.clientId": "client-h",
+          "github.clientSecret": "secret-h",
+          "github.baseUrl": "{{http}}/ghe"
+        }
+      },
+      "expect": {
+        "error": "social_unreachable",
+        "sql": [
+          {
+            "sql": "SELECT used_at FROM blok_auth_oidc_states WHERE state_hash = $1",
+            "params": [
+              "20806ef11c636181b071a7713662f49e5494126c75d4e221da3ded6b3c768961"
+            ],
+            "rows": [
+              {
+                "used_at": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the test sign-in: its profile, under the provider's own issuer",
+      "input": {
+        "provider": "google",
+        "code": "c",
+        "state": "live-test-google",
+        "publicUrl": "https://app.example"
+      },
+      "connections": {
+        "social": {
+          "test.url": "{{http}}/test",
+          "test.clientId": "env-1",
+          "test.clientSecret": "secret-t",
+          "test.providers": "google github"
+        }
+      },
+      "expect": {
+        "output": {
+          "mode": "test",
+          "issuer": "https://accounts.google.com",
+          "clientId": "env-1",
+          "idToken": null,
+          "profile": {
+            "sub": "108",
+            "email": "ana@gmail.com",
+            "emailVerified": true,
+            "hd": null
+          }
+        }
+      }
+    },
+    {
+      "name": "the test sign-in's answer for another project's credential is refused",
+      "input": {
+        "provider": "google",
+        "code": "c",
+        "state": "live-test-other",
+        "publicUrl": "https://app.example"
+      },
+      "connections": {
+        "social": {
+          "test.url": "{{http}}/test-other",
+          "test.clientId": "env-1",
+          "test.clientSecret": "secret-t",
+          "test.providers": "google github"
+        }
+      },
+      "expect": {
+        "error": "social_refused",
+        "sql": [
+          {
+            "sql": "SELECT used_at FROM blok_auth_oidc_states WHERE state_hash = $1",
+            "params": [
+              "da9ab9a275cff9a30db738e786c7ec3e3064597e2b80a9135de1a2dfadbfa341"
+            ],
+            "rows": [
+              {
+                "used_at": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the test sign-in's answer for another sign-in (nonce) is refused",
+      "input": {
+        "provider": "google",
+        "code": "c",
+        "state": "live-test-nonce",
+        "publicUrl": "https://app.example"
+      },
+      "connections": {
+        "social": {
+          "test.url": "{{http}}/test",
+          "test.clientId": "env-1",
+          "test.clientSecret": "secret-t",
+          "test.providers": "google github"
+        }
+      },
+      "expect": {
+        "error": "social_refused"
+      }
+    },
+    {
+      "name": "a sign-in begun with the test sign-in does not end with the app's own client",
+      "input": {
+        "provider": "google",
+        "code": "c",
+        "state": "live-test-nonce",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "name": "no client: unknown provider",
+      "input": {
+        "provider": "google",
+        "code": "c",
+        "state": "live-google-4",
+        "publicUrl": "https://app.example"
+      },
+      "connections": {
+        "social": {}
+      },
+      "expect": {
+        "error": "unknown_provider"
+      }
+    },
+    {
+      "name": "no address of its own: not configured",
+      "input": {
+        "provider": "google",
+        "code": "c",
+        "state": "live-google-4"
+      },
+      "expect": {
+        "error": "social_not_configured"
+      }
+    }
+  ],
+  "http": [
+    {
+      "method": "POST",
+      "path": "/token",
+      "body": {
+        "id_token": "google-id-token",
+        "access_token": "a"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/jwks",
+      "body": {
+        "keys": [
+          {
+            "kty": "RSA",
+            "kid": "k"
+          }
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/ghe/login/oauth/access_token",
+      "body": {
+        "access_token": "ghu_hidden",
+        "token_type": "bearer"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/ghe/api/v3/user",
+      "body": {
+        "id": 583231,
+        "login": "octo"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/ghe/api/v3/user/emails",
+      "body": [
+        {
+          "email": "Octo@Example.com",
+          "primary": true,
+          "verified": true,
+          "visibility": null
+        },
+        {
+          "email": "old@example.com",
+          "primary": false,
+          "verified": true
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/none/login/oauth/access_token",
+      "body": {
+        "access_token": "ghu_hidden",
+        "token_type": "bearer"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/none/api/v3/user",
+      "body": {
+        "id": 7,
+        "login": "quiet",
+        "email": "typed-by-hand@example.com"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/noreply/login/oauth/access_token",
+      "body": {
+        "access_token": "ghu_hidden",
+        "token_type": "bearer"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/noreply/api/v3/user",
+      "body": {
+        "id": 8,
+        "login": "hidden"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/noreply/api/v3/user/emails",
+      "body": [
+        {
+          "email": "8+hidden@users.noreply.github.com",
+          "primary": true,
+          "verified": true
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/second/login/oauth/access_token",
+      "body": {
+        "access_token": "ghu_hidden",
+        "token_type": "bearer"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/second/api/v3/user",
+      "body": {
+        "id": 9,
+        "login": "two"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/second/api/v3/user/emails",
+      "body": [
+        {
+          "email": "ana@example.com",
+          "primary": true,
+          "verified": false
+        },
+        {
+          "email": "bob@example.com",
+          "primary": false,
+          "verified": true
+        }
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/badcode/login/oauth/access_token",
+      "body": {
+        "error": "bad_verification_code",
+        "error_description": "x"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/test/token",
+      "body": {
+        "provider": "google",
+        "aud": "env-1",
+        "nonce": "n-live-test-google",
+        "sub": "108",
+        "email": "ana@gmail.com",
+        "email_verified": true,
+        "hd": null
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/test-other/token",
+      "body": {
+        "provider": "google",
+        "aud": "env-2",
+        "nonce": "n-live-test-other",
+        "sub": "108",
+        "email": "ana@gmail.com",
+        "email_verified": true,
+        "hd": null
+      }
+    }
+  ],
+  "generate": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "provider",
+      "state",
+      "publicUrl"
+    ],
+    "properties": {
+      "provider": {
+        "enum": [
+          "google",
+          "github"
+        ]
+      },
+      "code": {
+        "enum": [
+          "c",
+          "c",
+          null
+        ]
+      },
+      "error": {
+        "enum": [
+          null,
+          null,
+          "access_denied"
+        ]
+      },
+      "publicUrl": {
+        "enum": [
+          "https://app.example"
+        ]
+      },
+      "state": {
+        "enum": [
+          "live-google-1",
+          "live-google-2",
+          "live-google-3",
+          "live-google-4",
+          "live-github-1",
+          "live-github-2",
+          "spent-google",
+          "expired-google",
+          "oidc-google",
+          "nope"
+        ]
+      }
+    }
+  }
+}

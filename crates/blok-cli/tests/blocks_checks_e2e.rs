@@ -14,7 +14,7 @@ use clap::Parser;
 const AUTH: [(&str, &str); 2] = [
     (
         "sql",
-        "code,magic-link,api-keys,totp,oidc,passkeys,provider",
+        "code,magic-link,api-keys,totp,oidc,social,passkeys,provider",
     ),
     ("memory", ""),
 ];

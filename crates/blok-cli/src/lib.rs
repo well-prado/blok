@@ -1366,7 +1366,7 @@ pub enum BlockAddTarget {
         /// the block has it, `drizzle`.
         #[arg(long = "db", default_value = "memory")]
         adapter: String,
-        /// Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp,oidc,passkeys,provider` for @blok/auth (`tenants`, not with `provider`: users of its own for each shop or reseller).
+        /// Optional parts of the block, e.g. `--with code,magic-link,api-keys,totp,oidc,social,passkeys,provider` for @blok/auth (`tenants`, not with `provider` or `social`: users of its own for each shop or reseller).
         #[arg(long = "with", value_delimiter = ',')]
         with: Vec<String>,
         /// The access rule of blok.json for the block's routes that name none, in a project that

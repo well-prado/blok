@@ -1,0 +1,386 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "auth/social-callback",
+  "description": "Google's or GitHub's redirect back, only in the browser that started (cookie blok_social_state): trades the code, checks who it is, finds or makes the user and opens the session in the blok_session cookie, then goes to returnTo. A new account whose e-mail somebody here already has, and that the provider does not answer for, gets a code by e-mail first (/auth/social/confirm); one with no verified e-mail is asked for one (/auth/social/email). A user with two-factor on goes by /auth/social/totp. An error goes back to /auth/social, which says it in words. To let in only people who already have an account, give the user step allowSignup false, here and in auth/social-confirm@1.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/auth/social/:provider/callback",
+      "rateLimit": {
+        "limit": 30,
+        "per": "1m",
+        "by": "ip"
+      },
+      "query": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "code": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "state": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "error": {
+            "type": "string",
+            "maxLength": 256
+          }
+        }
+      },
+      "errors": {
+        "invalid_state": 400,
+        "unknown_provider": 404,
+        "social_refused": 401,
+        "social_unreachable": 502,
+        "social_not_configured": 500,
+        "invalid_identity": 401,
+        "unknown_user": 401,
+        "too_many_requests": 429,
+        "key_invalid": 502,
+        "key_missing": 502,
+        "invalid_input": 400,
+        "totp_required": 401,
+        "invalid_totp": 401
+      },
+      "errorBody": {
+        "codes": {
+          "invalid_state": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=invalid_state"
+            }
+          },
+          "unknown_provider": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=unknown_provider"
+            }
+          },
+          "social_refused": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=social_refused"
+            }
+          },
+          "social_unreachable": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=social_unreachable"
+            }
+          },
+          "social_not_configured": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=social_not_configured"
+            }
+          },
+          "invalid_identity": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=invalid_identity"
+            }
+          },
+          "unknown_user": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=unknown_user"
+            }
+          },
+          "too_many_requests": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=too_many_requests"
+            }
+          },
+          "key_invalid": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=key_invalid"
+            }
+          },
+          "key_missing": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=key_missing"
+            }
+          },
+          "invalid_input": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=invalid_input"
+            }
+          },
+          "totp_required": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=totp_required"
+            }
+          },
+          "invalid_totp": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=invalid_totp"
+            }
+          }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "fail": "invalid_state",
+      "message": "This sign-in was not started in this browser, or it expired; start again.",
+      "if": "${request.query.state} == null || ${request.cookies.blok_social_state} != ${request.query.state}"
+    },
+    {
+      "name": "exchange",
+      "node": "auth/social-exchange@1",
+      "inputs": {
+        "provider": "${request.params.provider}",
+        "code": "${request.query.code}",
+        "state": "${request.query.state}",
+        "error": "${request.query.error}",
+        "publicUrl": "${env.BLOK_PUBLIC_URL}",
+        "host": "${request.headers.host}"
+      },
+      "connect": {
+        "social": "social"
+      }
+    },
+    {
+      "conditions": [
+        {
+          "if": "${exchange.idToken} != null && ${exchange.jwks} != null",
+          "steps": [
+            {
+              "name": "token",
+              "node": "jwt/verify@1",
+              "inputs": {
+                "token": "${exchange.idToken}",
+                "jwks": "${exchange.jwks}",
+                "issuer": "${exchange.issuer}",
+                "audience": "${exchange.clientId}"
+              }
+            },
+            {
+              "fail": "invalid_identity",
+              "message": "The provider's token was refused.",
+              "if": "${token.valid} == false"
+            },
+            {
+              "name": "user",
+              "node": "auth/social-link@1",
+              "inputs": {
+                "provider": "${exchange.provider}",
+                "issuer": "${exchange.issuer}",
+                "returnTo": "${exchange.returnTo}",
+                "claims": "${token.claims}",
+                "nonce": "${exchange.nonce}"
+              }
+            }
+          ]
+        },
+        {
+          "else": [
+            {
+              "name": "user",
+              "node": "auth/social-link@1",
+              "inputs": {
+                "provider": "${exchange.provider}",
+                "issuer": "${exchange.issuer}",
+                "returnTo": "${exchange.returnTo}",
+                "profile": "${exchange.profile}"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "conditions": [
+        {
+          "if": "${user.confirm} == 'email' && ${user.email} != null",
+          "steps": [
+            {
+              "name": "perEmail",
+              "node": "limit/check@1",
+              "inputs": {
+                "key": "auth-code:send:${user.email}",
+                "limit": 3,
+                "windowMs": 600000
+              }
+            },
+            {
+              "name": "perIp",
+              "node": "limit/check@1",
+              "inputs": {
+                "key": "auth-code:send-ip:${request.ip}",
+                "limit": 20,
+                "windowMs": 600000
+              }
+            },
+            {
+              "fail": "too_many_requests",
+              "message": "Too many codes asked for; wait a few minutes.",
+              "if": "${perEmail.allowed} == false || ${perIp.allowed} == false"
+            },
+            {
+              "name": "issued",
+              "node": "auth/request-code@1",
+              "inputs": {
+                "email": "${user.email}",
+                "ttlSeconds": 600,
+                "maxAttempts": 5
+              }
+            },
+            {
+              "name": "deliver",
+              "node": "workflows/auth/deliver-code@1",
+              "inputs": {
+                "email": "${issued.email}",
+                "secret": "${issued.secret}",
+                "expiresIn": "${issued.expiresIn}"
+              }
+            },
+            {
+              "name": "next",
+              "node": "data/map@1",
+              "inputs": {
+                "path": "/auth/social/confirm",
+                "session": null,
+                "mfa": null,
+                "pending": "${user.pendingToken}"
+              }
+            }
+          ]
+        },
+        {
+          "if": "${user.userId} != null",
+          "steps": [
+            {
+              "name": "mfa",
+              "node": "auth/mfa-pending@1",
+              "inputs": {
+                "userId": "${user.userId}"
+              }
+            },
+            {
+              "conditions": [
+                {
+                  "if": "${mfa.required} == true",
+                  "steps": [
+                    {
+                      "name": "next",
+                      "node": "data/map@1",
+                      "inputs": {
+                        "path": "/auth/social/totp",
+                        "session": null,
+                        "mfa": "${mfa.pendingToken}",
+                        "pending": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "else": [
+                    {
+                      "name": "session",
+                      "node": "auth/issue-session@1",
+                      "inputs": {
+                        "userId": "${user.userId}"
+                      },
+                      "connect": {
+                        "jwt": "jwt",
+                        "totp-key": "totp-key"
+                      }
+                    },
+                    {
+                      "conditions": [
+                        {
+                          "if": "${exchange.returnTo} != null",
+                          "steps": [
+                            {
+                              "name": "next",
+                              "node": "data/map@1",
+                              "inputs": {
+                                "path": "${exchange.returnTo}",
+                                "session": "${session.token}",
+                                "mfa": null,
+                                "pending": null
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "else": [
+                            {
+                              "name": "next",
+                              "node": "data/map@1",
+                              "inputs": {
+                                "path": "/",
+                                "session": "${session.token}",
+                                "mfa": null,
+                                "pending": null
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "else": [
+            {
+              "name": "next",
+              "node": "data/map@1",
+              "inputs": {
+                "path": "/auth/social/email",
+                "session": null,
+                "mfa": null,
+                "pending": "${user.pendingToken}"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "result": {
+    "provider": "${exchange.provider}",
+    "confirm": "${user.confirm}",
+    "created": "${user.created}"
+  },
+  "response": {
+    "redirect": "${next.path}",
+    "cookies": {
+      "blok_session": {
+        "value": "${next.session}",
+        "maxAge": 900
+      },
+      "blok_mfa_pending": {
+        "value": "${next.mfa}",
+        "maxAge": 300
+      },
+      "blok_social_state": {
+        "value": "",
+        "maxAge": 0
+      },
+      "blok_social_pending": {
+        "value": "${next.pending}",
+        "maxAge": 900
+      },
+      "blok_social_return": {
+        "value": "${exchange.returnTo}",
+        "maxAge": 300
+      }
+    }
+  }
+}

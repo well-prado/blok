@@ -1,0 +1,132 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "auth/social-totp",
+  "description": "The second factor of a sign-in with Google or GitHub: a form at /auth/social/totp takes the authenticator or a recovery code (five tries, five minutes) and opens the session in the blok_session cookie. The sign-in is the one held in the blok_mfa_pending cookie.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/auth/social/totp",
+      "rateLimit": {
+        "limit": 10,
+        "per": "1m",
+        "by": "ip"
+      },
+      "body": {
+        "type": "object",
+        "properties": {
+          "totpCode": {
+            "type": "string",
+            "minLength": 6,
+            "maxLength": 11
+          }
+        },
+        "required": [
+          "totpCode"
+        ],
+        "additionalProperties": false
+      },
+      "form": {
+        "title": "Two-factor sign-in",
+        "intro": "Type the code your authenticator app shows, or a recovery code.",
+        "submit": "Sign in",
+        "fields": [
+          {
+            "name": "totpCode",
+            "label": "Code"
+          }
+        ]
+      },
+      "errors": {
+        "invalid_pending": 401,
+        "totp_required": 401,
+        "invalid_totp": 401,
+        "unknown_user": 401
+      }
+    }
+  },
+  "steps": [
+    {
+      "conditions": [
+        {
+          "if": "${request.cookies.blok_mfa_pending} == null",
+          "steps": [
+            {
+              "fail": "invalid_pending",
+              "message": "This sign-in expired; start again."
+            }
+          ]
+        },
+        {
+          "else": [
+            {
+              "name": "session",
+              "node": "auth/mfa-verify@1",
+              "inputs": {
+                "pendingToken": "${request.cookies.blok_mfa_pending}",
+                "totpCode": "${request.body.totpCode}"
+              },
+              "connect": {
+                "jwt": "jwt",
+                "totp-key": "totp-key"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "conditions": [
+        {
+          "if": "${request.cookies.blok_social_return} != null",
+          "steps": [
+            {
+              "name": "next",
+              "node": "data/map@1",
+              "inputs": {
+                "path": "${request.cookies.blok_social_return}",
+                "session": "${session.token}",
+                "mfa": null,
+                "pending": null
+              }
+            }
+          ]
+        },
+        {
+          "else": [
+            {
+              "name": "next",
+              "node": "data/map@1",
+              "inputs": {
+                "path": "/",
+                "session": "${session.token}",
+                "mfa": null,
+                "pending": null
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "result": {
+    "signedIn": true
+  },
+  "response": {
+    "redirect": "${next.path}",
+    "cookies": {
+      "blok_session": {
+        "value": "${next.session}",
+        "maxAge": 900
+      },
+      "blok_mfa_pending": {
+        "value": "",
+        "maxAge": 0
+      },
+      "blok_social_return": {
+        "value": "",
+        "maxAge": 0
+      }
+    }
+  }
+}

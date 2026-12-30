@@ -67,6 +67,11 @@
         "title": "Auth"
       },
       {
+        "href": "/docs/guides-social-sign-in",
+        "slug": "guides-social-sign-in",
+        "title": "Sign in with Google and GitHub"
+      },
+      {
         "href": "/docs/guides-auth-tenants",
         "slug": "guides-auth-tenants",
         "title": "Users per tenant"

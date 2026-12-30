@@ -1,0 +1,112 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "auth/social-email",
+  "description": "For a GitHub or Google account that brings no verified e-mail: a form at /auth/social/email asks for the address, sends it a code (3 per e-mail and 20 per IP in 10 minutes) and goes on to /auth/social/confirm. The sign-in is the one held in the blok_social_pending cookie.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/auth/social/email",
+      "rateLimit": {
+        "limit": 10,
+        "per": "1m",
+        "by": "ip"
+      },
+      "body": {
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": "string",
+            "format": "email",
+            "maxLength": 254
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "additionalProperties": false
+      },
+      "form": {
+        "title": "Your e-mail",
+        "intro": "Your account did not share a confirmed e-mail address. We will send a code to the one you type.",
+        "submit": "Send the code",
+        "done": {
+          "goTo": "/auth/social/confirm"
+        },
+        "fields": [
+          {
+            "name": "email",
+            "label": "E-mail"
+          }
+        ]
+      },
+      "errors": {
+        "invalid_pending": 401,
+        "invalid_input": 400,
+        "too_many_requests": 429
+      }
+    }
+  },
+  "steps": [
+    {
+      "fail": "invalid_pending",
+      "message": "This sign-in expired or was finished; start again.",
+      "if": "${request.cookies.blok_social_pending} == null"
+    },
+    {
+      "name": "held",
+      "node": "auth/social-pending@1",
+      "inputs": {
+        "pendingToken": "${request.cookies.blok_social_pending}",
+        "email": "${request.body.email}"
+      }
+    },
+    {
+      "name": "perEmail",
+      "node": "limit/check@1",
+      "inputs": {
+        "key": "auth-code:send:${held.email}",
+        "limit": 3,
+        "windowMs": 600000
+      }
+    },
+    {
+      "name": "perIp",
+      "node": "limit/check@1",
+      "inputs": {
+        "key": "auth-code:send-ip:${request.ip}",
+        "limit": 20,
+        "windowMs": 600000
+      }
+    },
+    {
+      "fail": "too_many_requests",
+      "message": "Too many codes asked for; wait a few minutes.",
+      "if": "${perEmail.allowed} == false || ${perIp.allowed} == false"
+    },
+    {
+      "name": "issued",
+      "node": "auth/request-code@1",
+      "inputs": {
+        "email": "${held.email}",
+        "ttlSeconds": 600,
+        "maxAttempts": 5
+      }
+    },
+    {
+      "name": "deliver",
+      "node": "workflows/auth/deliver-code@1",
+      "inputs": {
+        "email": "${issued.email}",
+        "secret": "${issued.secret}",
+        "expiresIn": "${issued.expiresIn}"
+      }
+    }
+  ],
+  "result": {
+    "status": "sent"
+  },
+  "response": {
+    "redirect": "/auth/social/confirm"
+  }
+}
