@@ -286,10 +286,10 @@ tokens, in a query run by `db/write@1`:
 UPDATE blok_auth_refresh_tokens SET revoked_at = :now WHERE user_id = :user AND revoked_at IS NULL
 ```
 
-Add `AND family_id = :session` to end one session. From `@blok/auth` 3.6.1 on, a session being renewed at that very
-moment ends too. When the password changes, change `password_hash` **before** you end the sessions, in the same
-`transaction` block: a sign-in with the old password that is under way then ends with the others. The 15-minute access
-tokens already given out work until they expire, unless you revoke them:
+Add `AND family_id = :session` to end one session. Never end a session by `token_hash` alone: that is one token of it, not
+the session. When the password changes, change `password_hash` first and then end the sessions, in the same `transaction`
+block. Keep `@blok/auth` at 3.6.1 or newer. The 15-minute access tokens already given out work until they expire, unless
+you revoke them:
 
 ### Revoke a token before it expires
 

@@ -13,19 +13,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Upgrade
 
-- **Every app with `@blok/auth` should run `blokctl upgrade` and deploy (BLOK-753)**, first those on Postgres. 3.6.1 adds no migration; an app on an older `@blok/auth` also gets the ones up to 3.6. When it lists `CONFLICT nodes/v1/auth/refresh/refresh.mjs`
-  (or `lib/lib.mjs`, `lib/oauth.mjs`), your app had changed the same lines: take the block's new statements and put your change back around them. `auth/refresh@1` no longer calls `openSession`
-  of `lib.mjs`, so what you had added there for renewals goes in `refresh.mjs`. After the deploy, a session that an earlier sign-out had missed ends at its next renewal.
-- **An app that ends sessions with SQL of its own** sets `revoked_at` on the person's tokens, and changes `password_hash` before that in the same transaction
-  ([the guide](docs/guides/auth.md#sign-a-person-out-everywhere)).
+- **Every app with `@blok/auth`: run `blokctl upgrade`, then deploy (BLOK-753)**. An app that does not stays exposed. 3.6.1 adds no migration of its own.
+- **If you changed `refresh.mjs`, the upgrade may list `CONFLICT nodes/v1/auth/refresh/refresh.mjs`**: the fix is in only once you resolve it, so keep the block's version and put your change
+  back on it. The same goes for `lib/lib.mjs` and `lib/oauth.mjs`. `auth/refresh@1` no longer calls `openSession` of `lib.mjs`.
+- **An app that ends sessions with SQL of its own**: follow [the guide](docs/guides/auth.md#sign-a-person-out-everywhere).
 
 ### Security
 
-- **A session that ends while it is being renewed stays ended (BLOK-753)**: in an app on Postgres, `@blok/auth` could leave a session working, for up to the rest of its 30 days,
-  when "sign out everywhere", a new password or the first proof of an e-mail came at the same moment as its renewal. `@blok/auth` 3.6.1 closes it for the app's own sessions and
-  for the tokens the OpenID Connect provider gives to clients. A sign-in with the old password, a code being exchanged, and an API key, a passkey or an authenticator being added
-  at the moment the e-mail is proved no longer outlive it either. With `--db memory` the same could happen between two processes, and is closed too. Apps on SQLite through
-  `blokctl serve` or `dev` were not open to it.
+- **Signing out everywhere could leave a session alive (BLOK-753)**, in apps with `@blok/auth` up to 3.6.0 on Postgres or with `--db memory`. `@blok/auth` 3.6.1 fixes it, also for the
+  tokens the OpenID Connect provider gives to clients.
 
 ### Added
 

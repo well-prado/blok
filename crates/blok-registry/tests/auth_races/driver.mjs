@@ -1,7 +1,4 @@
-// Sessions that end while something renews or opens them (BLOK-753). The block's real handlers run
-// as steps on one connection; what ends the session runs on another, started before each of their
-// queries and before their commit, and waits where the database makes it wait. Whatever the order,
-// nothing may be left that still opens a session.
+// A session that ended stays ended (BLOK-753): the block's real handlers, on two connections.
 // Use: node driver.mjs <ejected block> <sqlite|postgres> [postgres url]; prints { cases, failures }.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -113,7 +110,7 @@ const check = (ok, what) => {
   if (!ok) failures.push(what);
 };
 
-/** Runs `race` with `end` started before its query `cut` (the last point: once it ended); answers its queries. */
+/** One case; answers how many queries it made. */
 async function runRace(race, endName, cut, loose) {
   await reset();
   const end = () => race.ends[endName](two);
@@ -145,7 +142,7 @@ async function races() {
   }
 }
 
-/** An authenticator confirmed as the e-mail is proved: one of the two happens, never both. */
+/** An authenticator or the claim of the e-mail, never both. */
 async function authenticatorRace() {
   const secret = lib.newTotpSecret();
   const end = () => claim(two);
@@ -196,7 +193,7 @@ async function everyday(name, node, input, tokenOf, first, keeps) {
   check((await run(one, tokenOf(stolen.output), NOW + 12)).error === keeps[0], `${name}: a replay ends the session`);
 }
 
-/** Before the fix a cut could leave a live token beside its revoked ones: that session is over too. */
+/** A session with a token already ended is over. */
 async function alreadyMissed() {
   await reset();
   await one.query("INSERT INTO blok_auth_refresh_tokens (token_hash, family_id, user_id, expires_at, used_at, revoked_at, created_at) VALUES ('old', 'fam', 'usr_a', $1, 1, 1, 0)", [LATER]);

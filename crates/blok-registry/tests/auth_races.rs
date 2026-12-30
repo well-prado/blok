@@ -1,7 +1,5 @@
-//! BLOK-753: a session that ends (sign out everywhere, a proved e-mail, a new password) while the
-//! `@blok/auth` handlers renew or open it. `auth_races/driver.mjs` runs the real handlers on one
-//! connection and what ends the session on another, at every point between their queries. On SQLite,
-//! and on Postgres when `BLOK_TEST_POSTGRES_URL` is set (a login that may CREATE DATABASE).
+//! BLOK-753: a session of `@blok/auth` that ended stays ended. On SQLite, and on Postgres when
+//! `BLOK_TEST_POSTGRES_URL` is set (a login that may CREATE DATABASE).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::fs::File;

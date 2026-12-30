@@ -226,7 +226,6 @@ async function runList(conn, list) {
 /**
  * Runs `node` as one step on `conn`: one transaction from its first list to its end, each list in a
  * savepoint, kept when it ends with an error of `keeps`. With `loose` each list commits by itself.
- * `pause(n)` is awaited before the n-th list, and once more before the commit.
  */
 export async function step(conn, node, input, { connections = {}, keeps = [], loose = false, pause = async () => {}, now } = {}) {
   let open = false;
