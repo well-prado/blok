@@ -697,6 +697,21 @@ impl JournalLayer {
             .await
     }
 
+    /// Records that a step with effects starts. In a run that holds a step with `neverStore`, the
+    /// way it went is stored first (`decisions.rs`): what it read is not, and this may change it.
+    async fn started(
+        &self,
+        fence: &Fence,
+        step_key: &str,
+        options: &CallOptions,
+    ) -> Result<(), BlokError> {
+        if options.plan.as_ref().is_some_and(|plan| plan.holds_back()) {
+            self.journal.save_steps(fence, &[]).await?;
+        }
+        self.event(fence, step_key, RunEventKind::Started, None)
+            .await
+    }
+
     /// Keeps the output of a step that ended. Of one with `neverStore` (`never`), a replay runs what
     /// only reads again, and only knows that what acted did.
     async fn save(
@@ -783,7 +798,7 @@ impl StepLayer for JournalLayer {
                 .earlier_starts(&fence, &step_key, contract.settling_errors())
                 .await
                 .map_err(fail)?;
-            self.event(&fence, &step_key, RunEventKind::Started, None)
+            self.started(&fence, &step_key, &req.options)
                 .await
                 .map_err(fail)?;
         }

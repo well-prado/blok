@@ -1,6 +1,7 @@
 //! Workflow execution engine composing `NodeHandler`s, `Workflow` IR, and `StepLayer` middleware.
 
 mod cancel;
+mod decisions;
 mod failures;
 mod pause;
 mod releases;
@@ -1040,7 +1041,12 @@ impl Engine {
         if let Some(Entry::Fail(fail)) = wf.workflow.steps.get(1) {
             let mut scope = scope;
             scope.set(blok_domain::ACCESS_STEP, found.clone());
-            if let Some(err) = refusal(fail, &scope, id)? {
+            let refuses = match &fail.condition {
+                Some(cond) => eval_condition(cond, &scope, id)?,
+                None => true,
+            };
+            if refuses {
+                let err = refusal(fail, &scope, id)?;
                 return Err(err);
             }
         }
@@ -2050,6 +2056,9 @@ impl Engine {
         given: &Value,
         options: &CallOptions,
     ) -> Result<Scope, BlokError> {
+        if options.parent.is_some() && given.get("body").is_some_and(is_never_stored) {
+            return Ok(self.request_scope(given.clone(), options));
+        }
         let request_map = coerce_request(given, wf.request_shape.as_ref());
         let request_val = Value::Object(request_map);
 
@@ -2677,8 +2686,9 @@ impl Engine {
             for (idx, entry) in (first..).zip(entries) {
                 match entry {
                     Entry::Conditions { conditions } => {
+                        let key = decisions::place_key(options, "c", idx);
                         let nested = child_prefix_options(options, &format!("c{idx}"));
-                        self.run_conditions(wf_id, conditions, scope, undos, nested)
+                        self.run_conditions(wf_id, (conditions, &key), scope, undos, nested)
                             .await?;
                     }
                     Entry::Parallel { parallel } => {
@@ -2692,8 +2702,13 @@ impl Engine {
                             .await?;
                     }
                     Entry::Fail(fail) => {
-                        if let Some(err) = refusal(fail, scope, wf_id)? {
-                            return Err(err);
+                        let key = || decisions::place_key(options, "fail", idx) + decisions::IF;
+                        let refuses = match &fail.condition {
+                            Some(cond) => self.holds(cond, scope, wf_id, options, key).await?,
+                            None => true,
+                        };
+                        if refuses {
+                            return Err(refusal(fail, scope, wf_id)?);
                         }
                         continue;
                     }
@@ -2823,7 +2838,7 @@ impl Engine {
     async fn run_conditions(
         &self,
         wf_id: &str,
-        branches: &[Branch],
+        (branches, key): (&[Branch], &str),
         scope: &mut Scope,
         undos: &mut Vec<UndoRecord>,
         mut options: CallOptions,
@@ -2831,7 +2846,9 @@ impl Engine {
         for (idx, branch) in branches.iter().enumerate() {
             let steps = match branch {
                 Branch::If { condition, steps } => {
-                    if !eval_condition(condition, scope, wf_id)? {
+                    let key = || format!("{key}.{idx}{}", decisions::IF);
+                    let holds = self.holds(condition, scope, wf_id, &options, key);
+                    if !holds.await? {
                         continue;
                     }
                     steps
@@ -2863,7 +2880,7 @@ impl Engine {
                 let mut branch_undos = Vec::new();
                 // A wait has its branch's position in its key, and so has a block, so two of them
                 // side by side never share one (BLOK-461).
-                let positioned = own_keys || matches!(one, Entry::Wait(_));
+                let positioned = own_keys || matches!(one, Entry::Wait(_) | Entry::Fail(_));
                 let entry = (if positioned { idx } else { 0 }, std::slice::from_ref(one));
                 let res = self
                     .run_entries_from(wf_id, entry, &mut branch_scope, &mut branch_undos, options)
@@ -2903,7 +2920,9 @@ impl Engine {
         };
         let mut err_scope = scope.child();
         err_scope.set("error", error);
-        self.run_entries(wf_id, on_error, &mut err_scope, undos, options)
+        let mut options = options.clone();
+        options.inside = Some(format!("{}.", step.name).into());
+        self.run_entries(wf_id, on_error, &mut err_scope, undos, &options)
             .await
     }
 
@@ -3012,7 +3031,7 @@ impl Engine {
         undos: &mut Vec<UndoRecord>,
         options: &CallOptions,
     ) -> Result<(), BlokError> {
-        if !step_runs(step, scope, wf_id)? {
+        if !self.step_runs(step, scope, wf_id, options).await? {
             skip_step(step, scope);
             return Ok(());
         }
@@ -3064,6 +3083,22 @@ impl Engine {
         }
         scope.alias("prev", &step.name);
         Ok(())
+    }
+
+    /// Whether a step runs: it is not turned off, and its `if` holds.
+    async fn step_runs(
+        &self,
+        step: &Step,
+        scope: &Scope,
+        wf_id: &str,
+        options: &CallOptions,
+    ) -> Result<bool, BlokError> {
+        let key = || undo_key(options, &step.name) + decisions::IF;
+        match &step.condition {
+            _ if step.off => Ok(false),
+            Some(cond) => self.holds(cond, scope, wf_id, options, key).await,
+            None => Ok(true),
+        }
     }
 
     /// Keeps what the `undo` of a finished step reads of it.
@@ -3137,12 +3172,7 @@ impl Engine {
         options: &CallOptions,
         sink: &SubUndos,
     ) -> Result<(Value, Vec<Value>), BlokError> {
-        let Lookup::Present(Value::Array(list)) = render_string(each_expr, scope, wf_id)? else {
-            return Err(BlokError::workflow_each(
-                format!("\"{each_expr}\" is not a list."),
-                wf_id,
-            ));
-        };
+        let list = self.items(step, each_expr, scope, wf_id, options).await?;
         if let Some(until) = &step.until {
             return self
                 .run_step_until(wf_id, step, (list, until), scope, options, sink)
@@ -3270,7 +3300,9 @@ impl Engine {
                 .await?;
             inside.set(&step.name, output.clone());
             results.push(output);
-            if eval_condition(until, &inside, wf_id)? {
+            let of_item = undo_key(options, &format!("{}[{idx}]", step.name));
+            let key = || of_item + decisions::UNTIL;
+            if self.holds(until, &inside, wf_id, options, key).await? {
                 break;
             }
         }
@@ -3287,12 +3319,14 @@ impl Engine {
         sink: &SubUndos,
     ) -> Result<Value, BlokError> {
         let rendered = render_inputs(step, scope, wf_id)?;
-
         let is_subworkflow = self.is_workflow(&step.node, parent_options);
-        let payload = if is_subworkflow {
-            called_request(rendered, scope)
-        } else {
+        let payload = if !is_subworkflow {
             rendered
+        } else if lost_input(step, scope, parent_options) {
+            // Its steps that ended need none of it, and any other fails for want of it.
+            called_request(never_stored(&Value::Null), scope)
+        } else {
+            called_request(rendered, scope)
         };
 
         let step_key = match each_idx {
@@ -3342,12 +3376,10 @@ impl Engine {
             stream: Self::step_stream(wf_id, step, scope, parent_options)?,
             ..unkept_options(step, scope, parent_options)
         };
-        let never_store = child_opts.never_store;
         self.plain_in_time(parent_options)?;
-        let called = self
-            .call_with_options(&step.node, payload, child_opts)
-            .await;
-        let output = called.map_err(|err| if never_store { err.into_private() } else { err })?;
+        let private = child_opts.never_store;
+        let called = self.call_with_options(&step.node, payload, child_opts);
+        let output = (called.await).map_err(|e| if private { e.into_private() } else { e })?;
         match &step.output {
             Some(schema) if is_subworkflow => as_declared(schema, output, step, parent_options),
             _ => Ok(output),
@@ -3760,12 +3792,7 @@ fn refusal(
     fail: &blok_domain::FailEntry,
     scope: &Scope,
     wf_id: &str,
-) -> Result<Option<BlokError>, BlokError> {
-    if let Some(cond) = &fail.condition
-        && !eval_condition(cond, scope, wf_id)?
-    {
-        return Ok(None);
-    }
+) -> Result<BlokError, BlokError> {
     let msg = match &fail.message {
         None => format!("Refused: {}.", fail.fail),
         Some(tpl) => match render_string(tpl, scope, wf_id)? {
@@ -3775,19 +3802,10 @@ fn refusal(
         },
     };
     let err = BlokError::business(&fail.fail, msg, wf_id);
-    Ok(Some(match &fail.field {
+    Ok(match &fail.field {
         Some(field) => err.with_details(serde_json::json!({ "field": field })),
         None => err,
-    }))
-}
-
-/// Whether a step runs: it is not turned off, and its `if` holds.
-fn step_runs(step: &Step, scope: &Scope, wf_id: &str) -> Result<bool, BlokError> {
-    if step.off {
-        return Ok(false);
-    }
-    let condition = step.condition.as_ref();
-    condition.map_or(Ok(true), |cond| eval_condition(cond, scope, wf_id))
+    })
 }
 
 /// A step its `if` left out: neither its output nor the error of its `catch` is there.
@@ -3843,13 +3861,17 @@ fn holds_back(step: &Step, options: &CallOptions) -> bool {
             .is_some_and(|wf| wf.workflow.never_store)
 }
 
+/// Whether the step reads, in a resumed run, what was not stored and is gone.
+fn lost_input(step: &Step, scope: &Scope, options: &CallOptions) -> bool {
+    resumed_unkept(options) && step_reads(step, &|root| decisions::is_lost(scope, root))
+}
+
 /// What `neverStore` means for one call of the step (ADR 0083).
 fn unkept_options(step: &Step, scope: &Scope, options: &CallOptions) -> CallOptions {
-    let lost = |root: &str| scope.get_root(root).is_some_and(is_never_stored);
     CallOptions {
         never_store: holds_back(step, options),
         only_try: options.only_try,
-        lost_input: resumed_unkept(options) && step_reads(step, &lost),
+        lost_input: lost_input(step, scope, options),
         ..CallOptions::default()
     }
 }
@@ -3870,7 +3892,7 @@ fn as_declared(
 
 /// Whether what `workflow` answers reads an output that was not stored.
 fn answer_lost(workflow: &Workflow, scope: &Scope) -> bool {
-    let lost = |root: &str| scope.get_root(root).is_some_and(is_never_stored);
+    let lost = |root: &str| decisions::is_lost(scope, root);
     let result = match &workflow.result {
         Some(result) => reads_name(result, &lost),
         None => lost("prev"),

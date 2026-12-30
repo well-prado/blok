@@ -9,7 +9,7 @@ use std::sync::Arc;
 use blok_domain::never_store;
 use blok_domain::{
     BlokError, Branch, DB_READ, DB_TOUCH, Entry, ErrorCategory, JsonSchema, NodeContract, Problem,
-    Step, Workflow,
+    Step, Workflow, reads_only,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -234,16 +234,22 @@ impl RunPlan {
             todo.extend(nodes.into_iter().map(ToOwned::to_owned));
             workflows.insert(id, wf.clone());
         }
+        // A `GET` of `http/request@1` only asks. Elsewhere it is journaled as it always was, since a
+        // run may count on its answer; a pass of a `continuous` workflow starts over instead.
+        let passes = loaded.get(root).is_some_and(|wf| wf.workflow.continuous);
+        let effects = &|step: &Step| match effects(&step.node) {
+            Some(Does::Acts) if passes && reads_only(step) => Some(Does::Asks),
+            does => does,
+        };
         let changes = workflows
             .values()
             .any(|wf| needs_journal(&wf.workflow.steps, &workflows, effects));
         // A workflow it calls that only reads or computes counts as a node that reads (BLOK-383);
         // one that writes is not looked into, and its caller is journaled.
-        let does = |id: &str| match workflows.get(id) {
-            Some(_) => {
-                only_reads(id, &workflows, effects, MAX_WORKFLOW_DEPTH).then_some(Does::Reads)
-            }
-            None => effects(id),
+        let does = |step: &Step| match workflows.get(&step.node) {
+            Some(_) => only_reads(&step.node, &workflows, effects, MAX_WORKFLOW_DEPTH)
+                .then_some(Does::Reads),
+            None => effects(step),
         };
         let mut wrote = false;
         let once = workflows
@@ -308,6 +314,9 @@ fn blocks_side_by_side(entries: &[Entry]) -> bool {
 
 /// What a node does; `None` for an id that is not a node.
 pub(crate) type Effects<'e> = dyn Fn(&str) -> Option<Does> + 'e;
+
+/// What a step does; `None` when its node is not known.
+type StepDoes<'e> = dyn Fn(&Step) -> Option<Does> + 'e;
 
 /// One plan per loaded workflow, keyed by its id.
 pub(crate) fn seal_plans(
@@ -465,10 +474,13 @@ fn why_step<'c>(
         return Some(format!("step \"{name}\" has a \"deadline\""));
     }
     let (contract, does) = node(&step.node)?;
+    if reads_only(step) {
+        return None;
+    }
     let effects = contract.effects.join(", ");
     (does == Does::Acts).then(|| {
         format!(
-            "step \"{name}\" runs {}, which declares the effect {effects} (one that only asks outside declares http.read or network.read)",
+            "step \"{name}\" runs {}, which declares the effect {effects} (one that only looks, and changes nothing, declares an effect that ends in .read: http.read, network.read, local.read)",
             step.node
         )
     })
@@ -520,13 +532,13 @@ pub(crate) fn reached(
 fn needs_journal(
     entries: &[Entry],
     workflows: &BTreeMap<String, LoadedWorkflow>,
-    effects: &Effects<'_>,
+    effects: &StepDoes<'_>,
 ) -> bool {
     entries.iter().any(|entry| match entry {
         Entry::Step(step) => {
             step.undo.as_ref().is_some_and(|undo| !undo.is_empty())
                 || (!workflows.contains_key(&step.node)
-                    && effects(&step.node).is_none_or(Does::changes_state))
+                    && effects(step).is_none_or(Does::changes_state))
                 || needs_journal(
                     step.on_error.as_deref().unwrap_or_default(),
                     workflows,
@@ -548,10 +560,10 @@ fn needs_journal(
 /// with only computing after it. `wrote` says whether the commit was behind already, and then
 /// whether it is behind the entries too. Anything this does not know well answers no: the run is
 /// journaled, as it always could be.
-fn commits_once(entries: &[Entry], effects: &Effects<'_>, wrote: &mut bool) -> bool {
+fn commits_once(entries: &[Entry], effects: &StepDoes<'_>, wrote: &mut bool) -> bool {
     entries.iter().all(|entry| match entry {
         Entry::Step(step) => {
-            let does = effects(&step.node).unwrap_or(Does::Acts);
+            let does = effects(step).unwrap_or(Does::Acts);
             if !plain(step, effects) {
                 return false;
             }
@@ -590,14 +602,13 @@ fn commits_once(entries: &[Entry], effects: &Effects<'_>, wrote: &mut bool) -> b
 fn only_reads(
     id: &str,
     workflows: &BTreeMap<String, LoadedWorkflow>,
-    effects: &Effects<'_>,
+    effects: &StepDoes<'_>,
     depth: u32,
 ) -> bool {
-    let does = |id: &str| match workflows.get(id) {
-        Some(_) => {
-            (depth > 0 && only_reads(id, workflows, effects, depth - 1)).then_some(Does::Reads)
-        }
-        None => effects(id),
+    let does = |step: &Step| match workflows.get(&step.node) {
+        Some(_) => (depth > 0 && only_reads(&step.node, workflows, effects, depth - 1))
+            .then_some(Does::Reads),
+        None => effects(step),
     };
     workflows
         .get(id)
@@ -605,17 +616,17 @@ fn only_reads(
 }
 
 /// Whether running the entries changes no state at all.
-fn commits_nothing(entries: &[Entry], effects: &Effects<'_>) -> bool {
+fn commits_nothing(entries: &[Entry], effects: &StepDoes<'_>) -> bool {
     let mut wrote = false;
     commits_once(entries, effects, &mut wrote) && !wrote
 }
 
 /// Whether every step of a `transaction` block commits or rolls back with it.
-fn only_database(entries: &[Entry], effects: &Effects<'_>) -> bool {
+fn only_database(entries: &[Entry], effects: &StepDoes<'_>) -> bool {
     entries.iter().all(|entry| match entry {
         Entry::Step(step) => {
             plain(step, effects)
-                && effects(&step.node).is_some_and(|does| !matches!(does, Does::Asks | Does::Acts))
+                && effects(step).is_some_and(|does| !matches!(does, Does::Asks | Does::Acts))
         }
         Entry::Conditions { conditions } => conditions.iter().all(|branch| {
             let (Branch::If { steps, .. } | Branch::Else { steps }) = branch;
@@ -630,7 +641,7 @@ fn only_database(entries: &[Entry], effects: &Effects<'_>) -> bool {
 
 /// A step with nothing the journal keeps for it: no undo, no deadline, no `onError` that changes
 /// state.
-fn plain(step: &Step, effects: &Effects<'_>) -> bool {
+fn plain(step: &Step, effects: &StepDoes<'_>) -> bool {
     step.undo.as_ref().is_none_or(Vec::is_empty)
         && step.deadline.is_none()
         && step.catch.is_none()

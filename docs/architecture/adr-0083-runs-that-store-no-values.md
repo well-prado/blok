@@ -61,16 +61,38 @@ were done. When half done is not acceptable, put `neverStore` on the steps that 
 - the triggers `queue`, `stream`, `runs` and `release`, and `mcp` with `idempotent`: BLOK starts or answers these from a stored row,
   and the queue, its dead letters and the stream keep the body by nature. Queue a reference;
 - a tag that reads anything but `auth` and `env`, and `refused` on its trigger, which hands the body to another workflow;
-- an `if`, `each`, `until`, `wait` or `undo`, or a call of a workflow, that reads what a step with `neverStore` **and effects** returned: a resumed run
-  could not tell which way it had gone. One that only reads runs again, so it may be read anywhere;
+- an `if`, `each`, `until`, or a call of a workflow, that reads what a step with `neverStore` **and effects** returned: it does not run again, so a run
+  cut short before it decided could not decide any more. One that only reads runs again and may be read there: see the next section;
+- a `wait` or an `undo` that reads any step with `neverStore`: both must act on what the run read the first time;
 - a tag, or the result of an `idempotent` tool, that reads a step with `neverStore`.
 
 `run/start@1` refuses such a workflow with `invalid_input`: a worker would start it from a stored row. A child whose answer was not stored
 fails the step that waits for it with `child_failed`. Both are errors the node always declared: a new one would stop every app whose route maps its errors.
 
 **Warned by `check`**, rule `stored-copy` (`"verifyAllow"` accepts it): a step without `neverStore` that reads a step with it, so what it returns may
-be a copy; and a step that hands what it reads to a table BLOK keeps (`queue/enqueue@1`, `stream/append@1`, `run/start@1`, `run/signal@1`).
+be a copy; a workflow without it that gives a workflow with it what its own request holds, since the caller stores that request; and a step that hands what it reads to a table BLOK keeps (`queue/enqueue@1`, `stream/append@1`, `run/start@1`, `run/signal@1`).
 Rule `not-resumed`: a workflow with `neverStore` and two or more steps with effects, which a crash can leave half done.
+
+### A run that goes on goes the way it had gone
+
+A step that only reads runs again on every new try, not only after a crash, and by then the run itself may have changed what it reads. An
+order read as `pending`, marked `sent`, whose mail then failed for a passing reason: decided anew, `${order.status} == 'pending'` is false, the
+block is passed by, and the run ends `completed` with no mail sent. A list read again is shorter, and an item's place goes to another.
+
+So a run that may go on and holds a step with `neverStore` stores what it decides, in `blok_run_steps`:
+
+| Where | Row | What it holds |
+|---|---|---|
+| `if` of a step, of a `fail`, of each branch of `conditions` | `<key>~if` | true or false |
+| `until`, after each item | `<step>[i]~until` | true or false |
+| `each` | `<step>~each` | for each item, 16 hex characters: a SHA-256 of the run's id and the item |
+
+They land with the run's next durable write, and always before a step with effects starts. In a `transaction` block they commit with it. A new try
+follows them and reads nothing for them. Each item of an `each` goes back to its place by its digest, whatever the order or the length of the new
+list. An item that is not there any more needs nothing when its step had ended; when it had not, the run fails with `output_not_kept` and undoes what
+came before. It never passes it by nor takes another for it. So give an `each` a list of ids, not of rows with a state in them.
+
+What is not frozen is the content: a step that had not ended is given what is read then. A run without `neverStore` stores its reads, as ever, and none of these rows.
 
 ### `"continuous": true`, on a workflow
 
@@ -81,6 +103,10 @@ For a route read over and over, or a cron that mostly finds nothing.
 - A pass that changed nothing, and one that failed as an earlier one did, is kept in the history **once a minute** for each workflow and error
   code, slow ones included and whatever `BLOK_TRACE_RUNS_PER_SECOND` says. One that changed something is kept under the usual budget.
 - Every pass is still counted: `/metrics`, `blok_run_durations` and the left-out counters (a row for ten minutes, not one for each pass).
+- A `GET` or `HEAD` that the workflow itself writes on `http/request@1` counts as asking. One whose method is a template does not.
+- **Reading this machine** (which servers run, how busy it is) is declared `local.read`: any effect that ends in `.read` says that the node only looks. `local.exec`, or
+  any other name, is refused. BLOK cannot see what a program a handler starts does, so the name in the contract is the only thing it can go by, as for
+  `network.read`; taking `local.exec` for a read would make it so for every node that runs anything. A node that both looks and acts is two nodes.
 - A passing error never turns the pass into a durable run. The caller gets the error; a cron waits for its next tick.
 
 ## Measured
@@ -106,6 +132,11 @@ For a route read over and over, or a cron that mostly finds nothing.
 - The SHA-256 of a request sent with an `Idempotency-Key`: whoever has the database can test a guess against it.
 - What a person types to try a workflow in a Studio that runs apart from the app (`blokctl studio serve`): it waits in `blok_studio_asks` until the app takes it.
 - A replica of an older BLOK does not know the options. Publish the new version first, and turn them on with the next one.
+- **Going back to an older BLOK.** It ignores the options in the plan of a run that is still open: it would take the marker for the request, or for what a step returned, and
+  run the rest with empty values, and it would decide again what this one had decided. Before going back, take the options out of the workflows, publish that, and let the
+  runs that began with them end: `SELECT run_id, workflow_id, status FROM blok_runs WHERE status IN ('running', 'waiting', 'queued', 'unwinding')` must list none of them. Stop with
+  `blokctl cancel` the ones that would not end.
+- The digests of an `each`: whoever has the database can test a guess of an item against one.
 - Rows from before: a run opened without the setting keeps what it stored, until retention.
 - A database's own files: SQLite's WAL and Postgres's never get the value, but neither feature erases older ones.
 

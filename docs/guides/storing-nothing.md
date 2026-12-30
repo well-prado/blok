@@ -122,14 +122,21 @@ After a crash the run goes on:
 | Has effects, and had ended | It does not run again, and what it returned is gone. |
 | Reads something that is gone, and had not run | The run fails with `output_not_kept`, and the steps before it are undone. |
 
-So `blokctl check` refuses an `if`, `each`, `until`, `wait` or `undo`, and a call of another workflow, that reads what a marked step **with effects** returned:
-after a crash the run could not tell which way it had gone. Read it from a step that only reads.
+**The run goes the way it had gone.** Its own steps may have changed what is read again: an order that was `pending` is now `sent`. So BLOK stores how each `if`, `until` and `each` was
+decided (yes or no, and a digest of each item, never the item), and a new try follows it. When an item it still has to work on is no longer in the list, the run fails with
+`output_not_kept`; it never skips it in silence. Give an `each` a list of ids, which do not change while the run works.
+
+`blokctl check` refuses:
+
+- an `if`, `each`, `until`, or a call of another workflow, that reads what a marked step **with effects** returned: it does not run again, so nothing could be decided by it;
+- a `wait` or an `undo` that reads any marked step: they need what was read the first time.
 
 It warns (`stored-copy`) where a copy may still be stored:
 
 - a step without `neverStore` that reads a marked one: mark it too;
 - a marked step that reads the request's body or headers, which the run stores: mark the workflow. When it only takes an id from there, accept the warning in blok.json with
   `"verifyAllow": { "workflows/attachments/send@1": ["stored-copy"] }`;
+- a workflow without `neverStore` that gives its request's body to a workflow with it: the caller stores the request;
 - content given to a queue, a stream, a signal or a child run.
 
 When the `result` reads a marked step, the answer is not stored either.
@@ -160,6 +167,7 @@ curl -sf --retry 20 --retry-delay 1 --retry-all-errors http://localhost:3000/not
 
 - **No pass is journaled.** `blokctl check` refuses `continuous` on a workflow that would be, and names the step: it may read, compute, ask outside, and make one
   commit on the project database as the last thing it does. If a node only asks an outside service, declare `"effects": ["network.read"]` or `["http.read"]`, not `network`.
+  One that looks at this machine and changes nothing (which processes run, which ports are open) declares `["local.read"]`. A `GET` of `http/request@1` is taken as it is.
 - **The history has one row a minute**, not one for each pass: of the passes that changed nothing, slow ones too, and of the ones that fail with the same error. A pass that changed something is kept as
   any other run.
 - **Every pass is counted**: `/metrics` and the workflow's page in Studio say how many there were and how long they took.
@@ -175,6 +183,7 @@ To hear of news instead of asking for it, look at [live routes](live-routes.md) 
 - **What is outside BLOK**: the log of a proxy in front of the app, and what a program that a handler starts prints.
 - **The `Idempotency-Key` itself and a SHA-256 of its request**, which are kept to recognise a repeat. Someone with the database can test a guess of a short text against it.
 - **An older version of BLOK**, which does not know these options. While you publish, both versions run: update BLOK first, and turn them on with the next deploy.
+- **Going back to an older version of BLOK** while runs with these options are open: it does not know them. Take the options out, publish, let those runs end, and then go back.
 - **Rows from before.** They go with retention, 30 days after their run ended. Runs that were open keep the version they started with.
 
 The reasons are in [ADR 0083](../architecture/adr-0083-runs-that-store-no-values.md).

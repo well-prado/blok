@@ -488,9 +488,20 @@ impl Walk<'_, '_> {
 
     fn wait(&mut self, wait: &WaitEntry) {
         let spec = &wait.wait;
-        for text in [&spec.duration, &spec.until, &spec.event, &spec.timeout] {
-            self.decides(wait.name.as_deref(), "wait", "a wait", text.as_ref());
+        let texts = [&spec.duration, &spec.until, &spec.event, &spec.timeout];
+        let mut texts = texts.into_iter().flatten();
+        if texts.any(|text| roots(text).any(|root| self.is(root, &self.held))) {
+            self.refuse_changed(wait.name.as_deref(), "wait", "a wait");
         }
+    }
+
+    /// Something that must act on what the run read the first time, which a later try reads anew.
+    fn refuse_changed(&mut self, step: Option<&str>, field: &str, what: &str) {
+        let line = format!(
+            "{what} reads a step that has \"neverStore\". That step runs again when the run goes on, or is gone, and by then it may say something else. Read what you need from a step that stores its output."
+        );
+        let problem = refused(self.id, field, &line).in_step(step, self.wf);
+        self.problems.push(problem);
     }
 
     fn decides(&mut self, step: Option<&str>, field: &str, what: &str, text: Option<&String>) {
@@ -524,8 +535,8 @@ impl Walk<'_, '_> {
         self.prev = Some(step.name.clone());
         if let Some(undo) = &step.undo {
             let texts = serde_json::to_value(undo).unwrap_or_default();
-            if reads_name(&texts, &|root| self.is(root, &self.lasting)) {
-                self.refuse(name, "undo", &at("undo"));
+            if reads_name(&texts, &|root| self.is(root, &self.held)) {
+                self.refuse_changed(name, "undo", &at("undo"));
             }
         }
         for list in [&step.on_error, &step.undo].into_iter().flatten() {
@@ -554,7 +565,11 @@ pub(crate) fn findings(
     workflows: &[(String, Workflow)],
     effects: &dyn Fn(&str) -> Option<Vec<String>>,
 ) -> Vec<Finding> {
-    if !holds_back(wf) {
+    let calls = |step: &Step| {
+        let mut all = workflows.iter();
+        all.any(|(id, called)| *id == step.node && called.never_store)
+    };
+    if !holds_back(wf) && !any_step(&wf.steps, &mut |step| calls(step)) {
         return Vec::new();
     }
     let project = Project::new(workflows, effects);
@@ -692,7 +707,16 @@ impl Copies<'_> {
         } else if reads && !holds {
             self.tell(name, path(), "reads a step with \"neverStore\" and stores what it returns, which may be a copy. Give it \"neverStore\" too");
         }
-        if step.never_store && !self.whole && self.keeps_request && reads_sent(step) {
+        let called = self.project.workflows.get(step.node.as_str());
+        let child = called.is_some_and(|wf| wf.never_store);
+        let sent = !self.whole && self.keeps_request && reads_sent(step);
+        if child && sent {
+            let message = format!(
+                "gives {}, which has \"neverStore\", what the request holds, and the run stores its request: the content is kept here all the same. Put \"neverStore\" on this workflow too, or, when that is only a reference to the content, accept this",
+                step.node
+            );
+            self.tell(name, path(), &message);
+        } else if step.never_store && sent {
             self.tell(name, path(), "has \"neverStore\" and reads what the request holds, which the run stores. Put \"neverStore\" on the workflow, or, when that is only a reference to the content, accept this");
         }
         self.prev = holds;
@@ -831,9 +855,13 @@ mod tests {
             ),
         ] {
             assert_eq!(found("test/save@1", then.clone()), 1, "{then}");
-            // One that only reads runs again.
-            assert_eq!(found("test/read@1", then.clone()), 0, "{then}");
+            // One that only reads runs again, and may say something else by then: the run keeps the
+            // way it went at an `if` or an `each`, but an `undo` has only what is read again.
+            let undoes = usize::from(!then["undo"].is_null());
+            assert_eq!(found("test/read@1", then.clone()), undoes, "{then}");
         }
+        let waits = json!({ "wait": { "event": "paid-${h.x}" } });
+        assert_eq!(found("test/read@1", waits), 1);
         assert_eq!(
             found(
                 "test/save@1",
@@ -876,6 +904,19 @@ mod tests {
             let mut fails = step("h", "test/send@1", json!({ "neverStore": true }));
             fails["onError"] = told(text);
             assert_eq!(warned(json!({ "steps": [fails] })).len(), found, "{text}");
+        }
+        let child = json!({ "neverStore": true, "steps": [step("s", "test/save@1", json!({}))] });
+        for (reads, found) in [("${request.body.text}", 1), ("${request.params.id}", 0)] {
+            let calls = step("c", "workflows/b@1", json!({ "inputs": { "text": reads } }));
+            let both = [
+                ("workflows/a@1", json!({ "steps": [calls] })),
+                ("workflows/b@1", child.clone()),
+            ];
+            let all = crate::verify::verify_workflows(&set(&both), &contracts());
+            let ours = all
+                .iter()
+                .filter(|f| f.workflow == "workflows/a@1" && f.rule == RULE_STORED_COPY);
+            assert_eq!(ours.count(), found, "{reads}: {all:?}");
         }
         let two = [
             step("a", "test/send@1", json!({})),

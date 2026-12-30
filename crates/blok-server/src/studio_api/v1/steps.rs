@@ -184,7 +184,8 @@ fn records<'a>(facts: &Facts<'a>) -> BTreeMap<&'a str, Record<'a>> {
         }
         match key.strip_suffix(CAUGHT) {
             Some(step) => found.entry(step).or_default().caught = true,
-            None if key.ends_with(COMMITTED) || key.ends_with(CHILD) => {}
+            // Any other `~` is how the run went at a condition or a list (ADR 0083).
+            None if key.contains('~') || key.ends_with(COMMITTED) || key.ends_with(CHILD) => {}
             None => found.entry(key).or_default().output = Some(output),
         }
     }

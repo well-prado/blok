@@ -228,6 +228,9 @@ pub struct CallOptions {
     /// Set by the engine on a step of a resumed run whose inputs read an output that was not
     /// stored: one that did not run before cannot run now.
     pub lost_input: bool,
+    /// Set by the engine on the entries of a step's `onError`: what tells their places from the ones
+    /// of the workflow (`engine/decisions.rs`).
+    pub inside: Option<Arc<str>>,
     /// Set by `Engine::try_out`: the run is somebody trying the workflow out (BLOK-444).
     pub trial: Option<Arc<crate::engine::Trial>>,
 }

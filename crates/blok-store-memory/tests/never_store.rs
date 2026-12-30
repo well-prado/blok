@@ -4,6 +4,7 @@
 
 use std::fmt::Write as _;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use async_trait::async_trait;
 use blok_domain::never_store::{NEVER_STORED, is_never_stored};
@@ -52,6 +53,8 @@ fn builder(workflows: &[(&str, Value)]) -> EngineBuilder {
         node("keep/make@1", &[]),
         node("keep/ask@1", &["network.read"]),
         node("keep/act@1", &["mail"]),
+        node("keep/look@1", &["local.read"]),
+        node("keep/exec@1", &["local.exec"]),
         node("keep/fail@1", &["mail"]),
     ];
     let all = nodes
@@ -73,6 +76,8 @@ fn held(mut step: Value) -> Value {
     step
 }
 
+static RUNS: AtomicU32 = AtomicU32::new(0);
+
 async fn under_every_fault(
     id: &str,
     workflows: &[(&str, Value)],
@@ -88,10 +93,18 @@ async fn under_every_fault(
         .build()
         .unwrap();
     let input = json!({ "body": { "text": MARK }, "query": { "q": MARK } });
-    let report = run_with_faults(&kit, &Arc::new(engine), id, &input, "f").await;
+    // A run is told to stop by its id, process-wide: the tests beside this one have others.
+    let prefix = format!("f{}", RUNS.fetch_add(1, Ordering::SeqCst));
+    let report = run_with_faults(&kit, &Arc::new(engine), id, &input, &prefix).await;
     let report = report.unwrap();
     assert!(report.ok() && !report.outcomes.is_empty(), "{report:#?}");
     (report, store)
+}
+
+/// The id of the run with no fault.
+fn clean(report: &FaultReport) -> String {
+    let (prefix, _) = report.outcomes[0].run_id.split_once('-').unwrap();
+    format!("{prefix}-clean")
 }
 
 /// Everything the journal has of the runs of `report`.
@@ -101,7 +114,7 @@ async fn journaled(store: &MemoryStore, report: &FaultReport) -> String {
         .outcomes
         .iter()
         .map(|o| o.run_id.as_str())
-        .chain(["f-clean"])
+        .chain([clean(report).as_str()])
     {
         let run = store.get_run(run_id).await.unwrap().unwrap();
         let events = store.list_events(run_id).await.unwrap();
@@ -141,7 +154,7 @@ async fn a_workflow_that_stores_nothing_acts_at_most_once() {
     assert!(!text.contains(MARK), "{text}");
     assert!(text.contains(NEVER_STORED) && text.contains("input_not_kept"));
     // It does not run again by hand either.
-    let clean = store.get_run("f-clean").await.unwrap().unwrap();
+    let clean = store.get_run(&clean(&report)).await.unwrap().unwrap();
     assert!(is_never_stored(&clean.input) && is_never_stored(&clean.output.unwrap()));
 }
 
@@ -149,7 +162,7 @@ async fn a_workflow_that_stores_nothing_acts_at_most_once() {
 async fn steps_that_store_nothing_leave_the_run_as_durable_as_before() {
     let mut a = act("a", "x");
     a["undo"] = json!([held(
-        json!({ "name": "undone", "node": "keep/act@1", "inputs": { "x": "${asked.text}" } })
+        json!({ "name": "undone", "node": "keep/act@1", "inputs": { "x": "plain" } })
     )]);
     let sub = json!({ "neverStore": true, "steps": [act("in", "${request.body.x}")] });
     let run = json!({ "result": { "ok": true }, "steps": [
@@ -299,6 +312,14 @@ async fn continuous_says_what_would_be_journaled() {
         acts.contains("step \"tell\" runs keep/act@1, which declares the effect mail"),
         "{acts}"
     );
+    // A program that only looks says so; one that runs anything may change anything.
+    let local = |node: &str| refused(json!({ "steps": [{ "name": "look", "node": node }] }));
+    assert_eq!(local("keep/look@1"), "");
+    let exec = local("keep/exec@1");
+    assert!(
+        exec.contains("the effect local.exec") && exec.contains("local.read"),
+        "{exec}"
+    );
     let waits = refused(json!({ "steps": [ask.clone(), { "wait": { "for": "1s" } }] }));
     assert!(waits.contains("it has a wait"), "{waits}");
     let queue = json!({ "queue": { "name": "q" } });
@@ -350,4 +371,22 @@ async fn a_child_with_no_stored_answer_fails_the_step_that_waits_for_it() {
         error.starts_with("[child_failed]") && error.contains("was not stored"),
         "{error}"
     );
+}
+
+/// Built in or not, asking is not acting: a `GET` a workflow writes itself, and not one it is given.
+#[test]
+fn continuous_takes_a_get_of_the_builtin_request() {
+    let contracts = blok_engine::system_contracts();
+    let native = contracts.iter().map(|c| c.id.clone()).collect();
+    let contracts = contracts.into_iter().map(|c| (c.id.clone(), c)).collect();
+    let refused = |method: Value| {
+        let step = json!({ "name": "look", "node": "http/request@1",
+            "inputs": { "url": "https://example.com", "method": method } });
+        let raw = json!({ "name": "a", "continuous": true, "steps": [step] });
+        let all = [("a".to_owned(), serde_json::from_value(raw).unwrap())];
+        blok_engine::continuous_problems(&all, &contracts, &native).len()
+    };
+    assert_eq!(refused(json!("GET")), 0);
+    assert_eq!(refused(json!("POST")), 1);
+    assert_eq!(refused(json!("${request.query.method}")), 1);
 }
