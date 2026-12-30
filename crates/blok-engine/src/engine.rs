@@ -65,6 +65,7 @@ use crate::run_trace::{
     RunTraceSink, collect_spans, inside_traced_run, keep_ended, keep_input, keep_request,
     learn_secrets, next_run_id, next_worker_id, persist_run,
 };
+use crate::settle::SettleLayer;
 use crate::templates::{Template, check_templates};
 use crate::trace_context::{TraceContext, current_segment, in_segment, incoming_trace};
 use crate::tx::{COMMITTED, OneCommit, TxBlock, TxSqlLayer, TxStepLayer};
@@ -465,6 +466,10 @@ impl EngineBuilder {
         let ai_layer =
             |ai: &Arc<AiUsage>| Arc::new(AiUsageLayer(Arc::clone(ai))) as Arc<dyn StepLayer>;
         layers.extend(ai_usage.as_ref().map(ai_layer));
+        let settle = |journal: &Arc<DeferredJournal>| {
+            Arc::new(SettleLayer(Arc::clone(journal))) as Arc<dyn StepLayer>
+        };
+        layers.extend(journal.map(settle));
         layers
     }
 
@@ -2121,7 +2126,8 @@ impl Engine {
         let ran = self
             .run_entries(&wf.id, &wf.workflow.steps, &mut scope, &mut undos, options)
             .await
-            .and_then(|()| cancel::asked(options));
+            .and_then(|()| cancel::asked(options))
+            .and_then(|()| cancel::still_undoes(options));
         // A sub-workflow hands its undos to its caller, which decides (ADR 0035); a suspension
         // or a lost lease replays it, undos included.
         match (ran, &options.sub_undos) {

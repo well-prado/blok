@@ -610,6 +610,21 @@ impl JournalLayer {
             .await
     }
 
+    /// Records that a step with effects starts, and says how often it had. What the run read so far
+    /// is stored with it: the effect may change that, and a replay must read the same (BLOK-751).
+    async fn started(
+        &self,
+        fence: &Fence,
+        step_key: &str,
+        contract: &NodeContract,
+    ) -> Result<u32, BlokError> {
+        let earlier = self.earlier_starts(fence, step_key, contract.settling_errors());
+        let earlier = earlier.await?;
+        let started = self.event_of(fence, step_key, RunEventKind::Started, None);
+        self.journal.start_step(&started, true).await?;
+        Ok(earlier)
+    }
+
     async fn event(
         &self,
         fence: &Fence,
@@ -618,15 +633,25 @@ impl JournalLayer {
         detail: Option<String>,
     ) -> Result<(), BlokError> {
         self.journal
-            .append_event(&RunEvent {
-                run_id: fence.run_id.clone(),
-                generation: fence.generation,
-                step_key: step_key.to_owned(),
-                kind,
-                at_ms: self.clock.now_ms(),
-                detail,
-            })
+            .append_event(&self.event_of(fence, step_key, kind, detail))
             .await
+    }
+
+    fn event_of(
+        &self,
+        fence: &Fence,
+        step_key: &str,
+        kind: RunEventKind,
+        detail: Option<String>,
+    ) -> RunEvent {
+        RunEvent {
+            run_id: fence.run_id.clone(),
+            generation: fence.generation,
+            step_key: step_key.to_owned(),
+            kind,
+            at_ms: self.clock.now_ms(),
+            detail,
+        }
     }
 }
 
@@ -668,13 +693,8 @@ impl StepLayer for JournalLayer {
             self.journal.note_secret(&fence.run_id);
         }
         if !effect_free {
-            req.options.step_starts = self
-                .earlier_starts(&fence, &step_key, contract.settling_errors())
-                .await
-                .map_err(fail)?;
-            self.event(&fence, &step_key, RunEventKind::Started, None)
-                .await
-                .map_err(fail)?;
+            let started = self.started(&fence, &step_key, contract);
+            req.options.step_starts = started.await.map_err(fail)?;
         }
         let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
         req.options.handler_called = Some(Arc::clone(&called));

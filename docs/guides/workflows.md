@@ -302,8 +302,9 @@ Give every step that acts outside the database an undo, or put it after the step
 `blokctl check` warns (`no-undo`) when neither is so.
 
 BLOK keeps the progress of a run like this one in the database, so a process that dies leaves nothing half done: another one
-goes on from the last finished step. That costs a few writes, so a workflow that only reads runs without it. There is nothing
-to turn on: the `effects` of its nodes decide ([concepts](../concepts.md)).
+goes on from the last finished step. What the run read before it acted outside is kept too, so it goes the same way. That costs
+a few writes, so a workflow that only reads runs without it. There is nothing to turn on: the `effects` of its nodes decide
+([concepts](../concepts.md)).
 
 ## Use a workflow as a step
 

@@ -161,6 +161,16 @@ pub(super) fn asked(options: &CallOptions) -> Result<(), BlokError> {
     }
 }
 
+/// A run that began to undo never completes, even when what it failed by, a read say, goes well now:
+/// its undos may have changed that, and some may be left to do (BLOK-751). A called workflow goes on
+/// to its caller, which has the undos.
+pub(super) fn still_undoes(options: &CallOptions) -> Result<(), BlokError> {
+    match (&options.unwinding, &options.sub_undos) {
+        (Some(stopped), None) => Err(unwound_error(stopped)),
+        _ => Ok(()),
+    }
+}
+
 /// What keeps the next step from starting: the run was asked to stop, or its time is over.
 pub(crate) fn stopped(options: &CallOptions, now: u64) -> Result<(), BlokError> {
     asked(options)?;

@@ -363,6 +363,24 @@ other's answer. The block keeps its own row as the truth: the signal only wakes 
 - **A run stopped during its last step no longer completes.** That step may have ended early because of it, and half a result would have looked whole. It is undone and ends `cancelled`.
 - **A step that throws after the request** ends the run as `cancelled`, with no retry and no `onError`: whatever it says, it gave up because of the request.
 
+*What a run read is stored before it acts outside (BLOK-751, 2026-12-30):* the results of steps without effects wait for the run's next durable write. The `started` event of a
+step with outside effects was written without them, and only its end took them along. A run read an order as `new`, called a service that made it `old`, and its process died before the
+answer: the replay read `old`, skipped the `if` for a new order and ended `completed`.
+
+- **They land with `started`.** On Postgres in the same statement, on SQLite in the same transaction, as a step that writes the project database already did (BLOK-218). The step's end then has
+  fewer rows to write, so a run makes as many commits as before.
+- **Branches beside count too.** Asking the secrets, the budgets and the idempotency store takes a while after `started`. What a branch finishes reading meanwhile is stored by the last layer
+  before the handler, on every try (`settle.rs`). That is a write more, only when there is such a read. Branches take turns, so two do not write the same reads.
+- **Undos.** An undo is a step like any other, so it stores what waits as it starts. A read that failed leaves no result to store, so a run that began to undo never completes on a
+  replay, even when that read goes well now: it goes on undoing. Before, it could end `completed` half undone.
+- **What it does not promise.** A read that ends in one branch while an effect of another is already under way may come before or after it, as always, and a crash may read it again.
+  The writes of a `transaction` block, or of a step that writes the project database, show when they commit; a read that ends beside them before that commit is such a read.
+  On SQLite a power cut, unlike a crash of the process, may still take the last commits (`synchronous = NORMAL`).
+- No column and no format changes, so runs of the version before resume, and an older version resumes the runs of this one, with the old gap. A run whose process died in that gap before the
+  upgrade has lost what it read.
+- `crates/blok-store-sql/tests/reads_before_effects.rs` draws workflows and kills each at every point, on SQLite and Postgres. The cost is in
+  [docs/benchmarks/engine-durable.md](../benchmarks/engine-durable.md).
+
 ## Not decided here
 
 - Whether `blok_run_events` replaces `blok_trace_spans` for Studio's timeline, or only feeds it.

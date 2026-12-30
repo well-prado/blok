@@ -620,11 +620,21 @@ impl RunJournal for SqlStore {
             let flush = if flush { "NULL" } else { self.no_flush() };
             return insert_start(&mut conn, event, &rows, flush).await;
         }
+        if rows.is_empty() {
+            return insert_event(&mut conn, event, self.is_postgres, true).await;
+        }
+        // One commit for all of it, which on SQLite is most of the cost.
+        let mut tx = begin_write(&mut conn, self.is_postgres)
+            .await
+            .map_err(|e| map_sql_err("start_step.begin", &e))?;
         let fence = event_fence(event);
         for chunk in rows.chunks(STEP_ROWS) {
-            insert_steps(&mut conn, &fence, chunk, None, self.is_postgres).await?;
+            insert_steps(&mut tx, &fence, chunk, None, self.is_postgres).await?;
         }
-        insert_event(&mut conn, event, self.is_postgres, true).await
+        insert_event(&mut tx, event, self.is_postgres, true).await?;
+        tx.commit()
+            .await
+            .map_err(|e| map_sql_err("start_step.commit", &e))
     }
 
     async fn list_events(&self, run_id: &str) -> Result<Vec<RunEvent>, BlokError> {
