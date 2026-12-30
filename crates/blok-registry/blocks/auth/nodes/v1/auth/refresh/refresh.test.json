@@ -99,6 +99,30 @@
           }
         ]
       }
+    },
+    {
+      "name": "a session already ended is refused, even with a token the end had missed",
+      "input": {
+        "refreshToken": "rt_missed"
+      },
+      "setup": [
+        {
+          "sql": "INSERT INTO blok_auth_refresh_tokens (token_hash, family_id, user_id, expires_at, used_at, revoked_at, created_at) VALUES ('e5c67de6fb9e394e37c497bfc278680067dc350f161d71ba71276e72cfbc0793', 'fam_4', 'usr_1', 4102444800, 1, 1, 0), ('6bf64cc8fa22495360f937f64374ab0cddc14f0870ed456ac744eadb73d84503', 'fam_4', 'usr_1', 4102444800, NULL, NULL, 0)"
+        }
+      ],
+      "expect": {
+        "error": "invalid_refresh_token",
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_refresh_tokens WHERE family_id = 'fam_4'",
+            "rows": [
+              {
+                "n": 2
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

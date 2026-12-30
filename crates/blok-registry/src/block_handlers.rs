@@ -229,11 +229,27 @@ export default async function execute(input, ctx) {
   const presented = String(input.refreshToken || "");
   if (!presented.startsWith("rt_")) fail("invalid_refresh_token", "Sign in again.");
   const db = await openDb(ctx);
-  const now = Math.floor(Date.now() / 1000);
-  const hash = sha256(presented);
-  // Spends the token: of two refreshes racing on this file, exactly one wins.
+  // One transaction: another process ends the session before it, or finds the new token after it.
+  db.exec("BEGIN IMMEDIATE");
+  let session;
+  try {
+    session = renew(ctx, db, sha256(presented), Math.floor(Date.now() / 1000));
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+  if (!session) fail("invalid_refresh_token", "Sign in again.");
+  return session;
+}
+
+// The next session of the token `hash`, or null when it is refused.
+function renew(ctx, db, hash, now) {
+  // Spends the token: of two refreshes racing on this file, exactly one wins. A session with a token
+  // already ended is over, also when an older release left another of its tokens live.
   const { changes } = db.prepare(
-    "UPDATE blok_auth_refresh_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?",
+    `UPDATE blok_auth_refresh_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?
+      AND NOT EXISTS (SELECT 1 FROM blok_auth_refresh_tokens ended WHERE ended.family_id = blok_auth_refresh_tokens.family_id AND ended.revoked_at IS NOT NULL)`,
   ).run(now, hash, now);
   const spent = db.prepare(
     "SELECT family_id, user_id, expires_at, used_at FROM blok_auth_refresh_tokens WHERE token_hash = ?",
@@ -244,11 +260,10 @@ export default async function execute(input, ctx) {
       db.prepare("UPDATE blok_auth_refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL")
         .run(now, spent.family_id);
     }
-    fail("invalid_refresh_token", "Sign in again.");
+    return null;
   }
   const user = db.prepare("SELECT id, email FROM blok_auth_users WHERE id = ?").get(spent.user_id);
-  if (!user) fail("invalid_refresh_token", "Sign in again.");
-  return issueSession(ctx, db, user, spent.family_id, Number(spent.expires_at), now);
+  return user ? issueSession(ctx, db, user, spent.family_id, Number(spent.expires_at), now) : null;
 }
 "#;
 

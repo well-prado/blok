@@ -11,6 +11,22 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Upgrade
+
+- **Every app with `@blok/auth` should run `blokctl upgrade` and deploy (BLOK-753)**, first those on Postgres. 3.6.1 adds no migration; an app on an older `@blok/auth` also gets the ones up to 3.6. When it lists `CONFLICT nodes/v1/auth/refresh/refresh.mjs`
+  (or `lib/lib.mjs`, `lib/oauth.mjs`), your app had changed the same lines: take the block's new statements and put your change back around them. `auth/refresh@1` no longer calls `openSession`
+  of `lib.mjs`, so what you had added there for renewals goes in `refresh.mjs`. After the deploy, a session that an earlier sign-out had missed ends at its next renewal.
+- **An app that ends sessions with SQL of its own** sets `revoked_at` on the person's tokens, and changes `password_hash` before that in the same transaction
+  ([the guide](docs/guides/auth.md#sign-a-person-out-everywhere)).
+
+### Security
+
+- **A session that ends while it is being renewed stays ended (BLOK-753)**: in an app on Postgres, `@blok/auth` could leave a session working, for up to the rest of its 30 days,
+  when "sign out everywhere", a new password or the first proof of an e-mail came at the same moment as its renewal. `@blok/auth` 3.6.1 closes it for the app's own sessions and
+  for the tokens the OpenID Connect provider gives to clients. A sign-in with the old password, a code being exchanged, and an API key, a passkey or an authenticator being added
+  at the moment the e-mail is proved no longer outlive it either. With `--db memory` the same could happen between two processes, and is closed too. Apps on SQLite through
+  `blokctl serve` or `dev` were not open to it.
+
 ### Added
 
 - **`"neverStore": true` on a workflow or a step: its values are stored nowhere (BLOK-750, ADR 0083)**: not the request, the answer, what steps return, an error's text nor
