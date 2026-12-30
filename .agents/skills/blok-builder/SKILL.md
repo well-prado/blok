@@ -71,7 +71,7 @@ Choose the narrowest runtime for each node:
 | Runtime ID | Execution Model | When to Pick It |
 |---|---|---|
 | `runtime.wasi` | Built-in Wasmtime 29 sandbox (~27 µs, zero host deps) | Third-party/Marketplace packages, pure transforms, connectors needing strict isolation |
-| `runtime.nodejs` | Persistent Node.js worker (`.mjs`/`.js`, 1 shared PID) | App business logic & starter modular blocks using Node ecosystem |
+| `runtime.nodejs` | Persistent Node.js worker (`.ts`/`.mjs`/`.js`, 1 shared PID) | App business logic & starter modular blocks using Node ecosystem |
 | `runtime.bun` | Persistent Bun worker (`.ts`, 1 shared PID) | TypeScript nodes without a build step |
 | `runtime.python3` | Persistent Python 3 worker (`.py`, 1 shared PID) | AI/ML, scoring, analytics, data pipelines |
 | `runtime.go`, `runtime.rust`, `runtime.java`, `runtime.kotlin`, `runtime.csharp`, `runtime.php`, `runtime.ruby`, `runtime.elixir`, `runtime.swift`, `runtime.dart` | Persistent local worker (handler next to its contract; compiled languages build into `.blok/build/<lang>/`), or a remote gRPC sidecar (`blok.runtime.v1`) | Any language-specific node; contract per language in `docs/architecture/adr-0019-polyglot-local-workers.md` |
@@ -175,6 +175,8 @@ Every node lives in its own dedicated folder under `nodes/v<major>/`, co-locatin
 5. **Single purpose & JSON-only I/O:** Keep each node focused on one responsibility; return plain JSON-serializable objects matching `output`.
 6. **Logging:** `console.log` / `print` / `puts` / `fmt.Println` / `println!` go to `stderr`: protocol frames start with `\x1e`, so user output can never corrupt the NDJSON channel.
 7. **Isolated node folder:** A node's code imports only files in its own folder and what its contract declares in `"uses": { "modules": ["orders/lib@1"], "packages": { "zod": "^3.23.0" } }`. Code shared by several nodes is a module: a folder under `nodes/` or `lib/` with a `module.json` (`{ "id": "orders/lib@1", "uses": {..} }`), listed by id in `uses.modules`. `blokctl check` warns about any other import that leaves the folder (`../../lib`, a path alias, `sys.path`); `"isolation": "strict"` in `blok.json` makes it an error. Copy a node into another project with exactly the modules and packages it lists.
+
+**Write a new node in TypeScript** (`<node-name>.ts`), typed from its contract with `Handler<"<domain>/<name>@1">` from `.blok/node.d.ts`. It needs no build step: on `runtime.nodejs`, Node.js 22.18 or newer strips the types (rename the `.mjs` that `blokctl new node` writes; `--runtime bun` already writes `.ts`). Stripping checks nothing, so run `tsc --noEmit` over `nodes/` in CI with `"strict"`, `"erasableSyntaxOnly"` and `"allowImportingTsExtensions"` (no `enum`, `namespace` or parameter properties). Keep a tested `.mjs` node as it is and convert it when you change it in depth. Pick another language when the work asks for it: Python for ML and data, Rust for heavy computing, WASI for isolation.
 
 ### Handler Templates
 
