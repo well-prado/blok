@@ -1,6 +1,6 @@
 {
   "id": "auth/social-providers@1",
-  "description": "Which of Google and GitHub the app signs people in with, to draw their buttons: name, label, mode (own, or test for BLOK Cloud's test sign-in) and href, the address of the button. message says in words what went wrong last time, from the error /auth/social was opened with. Never a client id or a secret.",
+  "description": "Which of Google and GitHub the app signs people in with, to draw their buttons: name, label, mode (own, or test for the platform's test sign-in) and href, the address of the button. message says in words what went wrong last time, from the error /auth/social was opened with. Never a client id or a secret.",
   "input": {
     "type": "object",
     "properties": {

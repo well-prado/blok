@@ -1,6 +1,6 @@
 {
   "id": "auth/social-start@1",
-  "description": "Starts a sign-in with Google or GitHub: answers the provider's address for the authorization code flow with PKCE (S256), a state and a nonce, and keeps them ten minutes for auth/social-exchange@1. The social connection holds google.clientId, google.clientSecret, github.clientId and github.clientSecret; the address to register at the provider is <this app>/auth/social/<provider>/callback. mode is test when BLOK Cloud's test sign-in answers instead of a client of the app's own. Send the browser to url.",
+  "description": "Starts a sign-in with Google or GitHub: answers the provider's address for the authorization code flow with PKCE (S256), a state and a nonce, and keeps them ten minutes for auth/social-exchange@1. The social connection holds google.clientId, google.clientSecret, github.clientId and github.clientSecret; the address to register at the provider is <this app>/auth/social/<provider>/callback. mode is test when the platform's test sign-in answers instead of a client of the app's own. Send the browser to url.",
   "input": {
     "type": "object",
     "properties": {

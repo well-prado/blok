@@ -1,6 +1,6 @@
 {
   "id": "auth/social-exchange@1",
-  "description": "Finishes Google's or GitHub's redirect back (code, state): checks the state auth/social-start@1 kept for this provider is live, trades the code with the PKCE verifier and spends the state once. Google: answers idToken and Google's public keys, for jwt/verify@1 (issuer, audience = clientId). GitHub, and BLOK Cloud's test sign-in: answers profile, the person's number and their main verified e-mail; GitHub's token never leaves this step. Follow with auth/social-link@1.",
+  "description": "Finishes Google's or GitHub's redirect back (code, state): checks the state auth/social-start@1 kept for this provider is live, trades the code with the PKCE verifier and spends the state once. Google: answers idToken and Google's public keys, for jwt/verify@1 (issuer, audience = clientId). GitHub, and the platform's test sign-in: answers profile, the person's number and their main verified e-mail; GitHub's token never leaves this step. Follow with auth/social-link@1.",
   "input": {
     "type": "object",
     "properties": {
