@@ -6,7 +6,6 @@
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use async_trait::async_trait;
 use blok_domain::{BlokError, ErrorCategory, JsonSchema, NodeContract};
@@ -15,9 +14,7 @@ use blok_engine::{
 };
 use blok_store_sql::{ScratchDatabase, SqlStore};
 use serde_json::{Value, json};
-
-/// How long a process lives that waits for ever.
-const LIFE: Duration = Duration::from_millis(500);
+use tokio::sync::Notify;
 
 /// Orders outside the database, which the run changes.
 #[derive(Clone, Default)]
@@ -28,6 +25,7 @@ struct Shop {
     refused: Arc<Mutex<BTreeSet<String>>>,
     /// The process dies in that first mail, instead of hearing that it failed.
     dies: bool,
+    died: Arc<Notify>,
 }
 
 struct ShopNode(NodeContract, Shop);
@@ -57,6 +55,7 @@ impl NodeHandler for ShopNode {
                 let fails = id == "b" || input["hard"] == json!(true) && id == "c";
                 if fails && shop.refused.lock().unwrap().insert(id.to_owned()) {
                     if shop.dies {
+                        shop.died.notify_one();
                         std::future::pending::<()>().await;
                     }
                     let away = BlokError::new("away", "No.", id, ErrorCategory::Dependency);
@@ -128,18 +127,20 @@ async fn tried(
     };
     let first = engine(store, &shop, &clock, &id, &steps);
     let call = first.call_with_options(&id, json!({}), options);
-    let ended = tokio::time::timeout(LIFE, call).await;
-    match ended {
-        Ok(ended) => assert_eq!(ended.unwrap_err().code, "run_retrying", "{kind}"),
-        Err(_) => assert!(dies, "{kind} hangs"),
+    // Dropped where it waits, as a process that dies there.
+    tokio::select! {
+        ended = call => assert_eq!(ended.unwrap_err().code, "run_retrying", "{kind}"),
+        () = shop.died.notified() => {}
     }
     let mut run = store.get_run(run_id).await.unwrap().unwrap();
     let mut tries = 0;
     while !run.status.has_ended() {
         clock.advance_ms(3_600_000);
         let next = engine(store, &shop, &clock, &id, &steps);
-        let again = next.resume_run(run_id);
-        let again = tokio::time::timeout(LIFE, again).await;
+        let again = tokio::select! {
+            ended = next.resume_run(run_id) => Some(ended),
+            () = shop.died.notified() => None,
+        };
         tries += 1;
         run = store.get_run(run_id).await.unwrap().unwrap();
         assert!(tries < 10, "{kind} never ends: {again:?} {run:?}");
@@ -210,7 +211,6 @@ async fn holds(store: SqlStore) {
             "b",
         ),
         ("each", of_item(json!({})), "abc"),
-        ("each-at-once", of_item(json!({ "concurrency": 3 })), "acb"),
         (
             "until",
             of_item(json!({ "until": "${item} == ${found.last}",
@@ -223,6 +223,20 @@ async fn holds(store: SqlStore) {
             let got = tried(&store, (kind, dies), steps.clone()).await;
             let want = (want.to_owned(), "completed".to_owned());
             assert_eq!(got, want, "{kind}, dies: {dies}");
+        }
+    }
+    // Side by side, in any order. A process may die after `a` went out and before that is stored:
+    // the run then fails, as it cannot tell, and has sent nothing twice.
+    let at_once = of_item(json!({ "concurrency": 3 }));
+    for dies in [false, true] {
+        let (mailed, end) = tried(&store, ("each-at-once", dies), at_once.clone()).await;
+        let mut sorted: Vec<char> = mailed.chars().collect();
+        sorted.sort_unstable();
+        if end == "completed" {
+            assert_eq!(sorted, ['a', 'b', 'c']);
+        } else {
+            assert!(dies && end.starts_with("[output_not_kept]"), "{end}");
+            assert!(sorted.windows(2).all(|two| two[0] != two[1]), "{mailed}");
         }
     }
     // `b` was taken, so it is in the list no more, and nothing says what it was: the run says so
