@@ -175,8 +175,15 @@ pub fn step_reads(step: &Step, is: &dyn Fn(&str) -> bool) -> bool {
 
 /// Whether `text` reads one of `errors` by more than its code and node.
 fn says_error(errors: &BTreeSet<String>, text: &str) -> bool {
+    let whole = |name: &String| text.contains(&format!("${{{name}}}"));
+    errors.iter().any(whole) || says_text(errors, text)
+}
+
+/// Whether `text` reads the text or the details of one of `errors`. All of one may only be asked for
+/// with `!= null`.
+fn says_text(errors: &BTreeSet<String>, text: &str) -> bool {
     errors.iter().any(|name| {
-        ["}", ".message", ".details"]
+        [".message", ".details"]
             .iter()
             .any(|part| text.contains(&format!("${{{name}{part}")))
     })
@@ -716,7 +723,8 @@ impl Walk<'_, '_> {
         let mut texts = texts.into_iter().flatten();
         let texts: Vec<Value> = texts.by_ref().map(|text| json!(text)).collect();
         let texts = Value::Array(texts);
-        if self.reads_held(&texts) {
+        let says = says_error(&self.errors, &texts.to_string());
+        if says || self.reads_held(&texts) {
             let given = self.reads_given(&texts);
             self.refuse_changed(wait.name.as_deref(), "wait", "a wait", given);
         }
@@ -775,7 +783,8 @@ impl Walk<'_, '_> {
         self.prev = Some(step.name.clone());
         if let Some(undo) = &step.undo {
             let texts = serde_json::to_value(undo).unwrap_or_default();
-            if self.reads_held(&texts) {
+            let says = says_text(&self.errors, &texts.to_string());
+            if says || self.reads_held(&texts) {
                 let given = self.reads_given(&texts);
                 self.refuse_changed(name, "undo", &at("undo"), given);
             }
@@ -1221,6 +1230,40 @@ mod tests {
         }
         let fine = given(json!({ "if": "${own.x}", "inputs": { "x": "${sent.id}" } }));
         assert_eq!(found(&fine, true, true), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_undo_or_a_wait_reads_no_text_of_an_error_that_is_not_stored() {
+        let found = |marked: bool, then: Value| {
+            let bad = json!({ "neverStore": marked, "catch": { "as": "no" } });
+            let steps = [step("bad", "test/read@1", bad), then];
+            lines(&[("workflows/a@1", json!({ "steps": steps }))]).len()
+        };
+        let undo = |reads: &str| {
+            let given = json!({ "if": "${no} != null", "inputs": { "x": reads } });
+            step(
+                "t",
+                "test/save@1",
+                json!({ "undo": [step("u", "test/save@1", given)] }),
+            )
+        };
+        for refused in [
+            undo("${no.message}"),
+            undo("it was: ${no.details.x}"),
+            json!({ "wait": { "event": "go-${no.message}" } }),
+            json!({ "wait": { "event": "go", "timeout": "${no.details.wait}" } }),
+            json!({ "wait": { "event": "go-${no}" } }),
+        ] {
+            assert_eq!(found(true, refused.clone()), 1, "{refused}");
+            assert_eq!(found(false, refused.clone()), 0, "{refused}");
+        }
+        for fine in [
+            undo("${no.code}"),
+            undo("${error.message}"),
+            json!({ "wait": { "event": "go-${no.code}" } }),
+        ] {
+            assert_eq!(found(true, fine.clone()), 0, "{fine}");
+        }
     }
 
     #[test]

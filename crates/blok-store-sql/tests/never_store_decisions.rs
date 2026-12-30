@@ -682,7 +682,14 @@ async fn says_what_is_not_undone(store: SqlStore) {
     ] {
         for dies in [false, true] {
             let steps = json!([told_nothing(), made, first, mails("mail", "b"), more]);
-            let (mailed, end) = tried(&store, (kind, dies), steps).await;
+            // `check` refuses such an `undo`: this is the plan of a run that began before it did.
+            let child = Some(json!([first]));
+            let shop = Shop {
+                dies,
+                child,
+                ..Shop::default()
+            };
+            let (mailed, end) = tried_in(&store, &shop, kind, steps).await;
             assert_eq!(mailed, "bu", "the other one is undone: {end}");
             assert!(end.starts_with(code), "{end}");
             assert!(end.contains("not undone: \"made\"."), "{end}");
