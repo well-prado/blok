@@ -24,7 +24,7 @@
       "expect": { "error": "unknown_user" } },
     { "name": "a blank name answers invalid_input", "input": { "userId": "usr_ana", "name": "  " },
       "expect": { "error": "invalid_input" } },
-    {"name": "an account claimed minutes ago takes no new key", "now": "2026-01-01T00:10:00Z", "setup": [{"sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_eva', 'eva@example.com', 'scrypt$x$y', '{{ADAPTER}}', '2026-01-01T00:00:00Z')"}, {"sql": "INSERT INTO blok_auth_unproven_emails (user_id, created_at, claimed_at) VALUES ('usr_eva', 1, 1767225600)"}], "input": {"userId": "usr_eva", "name": "CI"}, "expect": {"error": "invalid_input", "sql": [{"sql": "SELECT COUNT(*) AS n FROM blok_auth_api_keys WHERE user_id = 'usr_eva'", "rows": [{"n": 0}]}]}},
-    {"name": "and takes one once the access tokens from before ended", "now": "2026-01-01T00:16:00Z", "input": {"userId": "usr_eva", "name": "CI"}, "expect": {"output": {"name": "CI"}}}
+    {"name": "an account claimed minutes ago takes no new key", "now": "2026-01-01T00:19:00Z", "setup": [{"sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_eva', 'eva@example.com', 'scrypt$x$y', '{{ADAPTER}}', '2026-01-01T00:00:00Z')"}, {"sql": "INSERT INTO blok_auth_unproven_emails (user_id, created_at, claimed_at) VALUES ('usr_eva', 1, 1767225600)"}], "input": {"userId": "usr_eva", "name": "CI"}, "expect": {"error": "invalid_input", "sql": [{"sql": "SELECT COUNT(*) AS n FROM blok_auth_api_keys WHERE user_id = 'usr_eva'", "rows": [{"n": 0}]}]}},
+    {"name": "and takes one once the access tokens from before ended", "now": "2026-01-01T00:21:00Z", "input": {"userId": "usr_eva", "name": "CI"}, "expect": {"output": {"name": "CI"}}}
   ]
 }

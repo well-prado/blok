@@ -48,11 +48,12 @@ function signHs256Jwt(secret, payload) {
   return `${h}.${b}.${sig}`;
 }
 
-// `dev:` tokens are accepted only by `blokctl dev`; `blokctl serve` rejects them.
-export function accessToken(ctx, user, now) {
+// `dev:` tokens are accepted only by `blokctl dev`; `blokctl serve` rejects them. `sid` is the session
+// (`familyId`): a workflow reads it as `${auth.claims.sid}`, and claimedJustNow asks if it still lives.
+export function accessToken(ctx, user, now, familyId) {
   const jwt = ctx?.connections?.jwt;
   if (!jwt?.secret) return `dev:${user.id}`;
-  const claims = { sub: user.id, email: user.email, iat: now, exp: now + ACCESS_TTL_SECONDS, ...tenantClaim(user) };
+  const claims = { sub: user.id, sid: familyId, email: user.email, iat: now, exp: now + ACCESS_TTL_SECONDS, ...tenantClaim(user) };
   if (jwt.issuer) claims.iss = jwt.issuer;
   if (jwt.audience) claims.aud = jwt.audience;
   return signHs256Jwt(jwt.secret, claims);
@@ -69,7 +70,7 @@ export async function openSession(ctx, user, familyId, sessionEndsAt, now) {
     "INSERT INTO blok_auth_refresh_tokens (token_hash, family_id, user_id, expires_at, created_at) VALUES ($1, $2, $3, $4, $5)",
     [sha256(refreshToken), familyId, user.id, sessionEndsAt, now],
   );
-  return { userId: user.id, token: accessToken(ctx, user, now), expiresIn: ACCESS_TTL_SECONDS, refreshToken };
+  return { userId: user.id, token: accessToken(ctx, user, now, familyId), expiresIn: ACCESS_TTL_SECONDS, refreshToken };
 }
 
 /** A new session (a new family, 30 days) for a user already verified. */
@@ -159,20 +160,44 @@ export async function claimEmail(ctx, user, now) {
   ]);
 }
 
+// How long after its `exp` a server may still take an access token (BLOK_JWT_LEEWAY_SECONDS, at most).
+const MAX_LEEWAY_SECONDS = 300;
+
 /**
- * Whether the account was claimed so recently that an access token from before it may still work.
- * Until those end, nothing that outlives them (an API key, a passkey, a second factor) is added.
+ * Whether the account was claimed so recently that an access token from before it may still work, and
+ * nothing says this caller's is a newer one. Until those end, nothing that outlives them (an API key, a
+ * passkey, a second factor, a client's code) is given. `sessionId` is the caller's `${auth.claims.sid}`:
+ * claimEmail ended every session from before, so one that still lives is the owner's.
  */
-export async function claimedJustNow(ctx, userId, now) {
+export async function claimedJustNow(ctx, userId, now, sessionId = null) {
   if (await stillUnproven(ctx, userId)) return false;
   const { rows } = await ctx.sql(
     "SELECT claimed_at FROM blok_auth_unproven_emails WHERE user_id = $1 AND claimed_at > $2",
-    [userId, now - ACCESS_TTL_SECONDS],
+    [userId, now - ACCESS_TTL_SECONDS - MAX_LEEWAY_SECONDS],
   );
-  return rows.length > 0;
+  if (rows.length === 0) return false;
+  if (typeof sessionId !== "string" || !sessionId) return true;
+  const live = await ctx.sql(
+    "SELECT family_id FROM blok_auth_refresh_tokens WHERE family_id = $1 AND user_id = $2 AND used_at IS NULL AND revoked_at IS NULL",
+    [sessionId, userId],
+  );
+  return live.rows.length === 0;
 }
 
-export const CLAIMED_JUST_NOW = "This account was just confirmed by e-mail; for its safety, try again in 15 minutes.";
+export const CLAIMED_JUST_NOW = "This account was just confirmed by e-mail; for its safety, try again in 20 minutes.";
+
+/**
+ * Holds the passkey a sign-in was checked with until this step ends: whoever deletes it (claimEmail, the
+ * person) waits, and then finds the session opened here among those to end. One already gone opens none.
+ */
+export async function holdPasskey(ctx, userId, credentialId) {
+  await stillUnproven(ctx, userId); // First, as in claimEmail: two sign-ins never wait for each other.
+  const { rowsAffected } = await ctx.sql(
+    "UPDATE blok_auth_passkeys SET last_used_at = last_used_at WHERE credential_id = $1 AND user_id = $2",
+    [String(credentialId), userId],
+  );
+  if (rowsAffected !== 1) fail("unknown_user", "This passkey was removed; sign in another way.");
+}
 
 /** A path of this site (`/app?x=1`), never another origin (`//evil`, `https:`) or one a browser reads as such. */
 export function isLocalPath(path) {

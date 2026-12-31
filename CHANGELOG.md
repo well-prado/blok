@@ -11,6 +11,26 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Upgrade
+
+- **Every app with `@blok/auth` on `--db sql`: run `blokctl upgrade`, then deploy (BLOK-755)**. An app that does not stays exposed. `@blok/auth` 3.7.1 adds no migration and no new error.
+- **If the upgrade lists a `CONFLICT` in a file of `auth`**, the fix is in only once you resolve it.
+- **A workflow of your own that calls the block's nodes must pass the new inputs** ([the guide](docs/guides/auth.md#what-you-get)):
+  - `auth/issue-session@1` after `auth/passkey-verify@1`: `"credentialId": "${verified.credentialId}"`. Nothing breaks without it, but that sign-in does not get the fix.
+  - `auth/oauth-authorize@1` and `auth/oauth-device-approve@1`: `"sessionId": "${auth.claims.sid}"`. Without it, a person who has just proved the e-mail of an account opened with a password
+    is sent to sign in for 20 minutes, even after signing in again. Nobody else notices.
+- **People signed in before the deploy** stay signed in. One who proved their e-mail in the 20 minutes before it may be asked to sign in once more for single sign-on.
+
+### Security
+
+- **Access from before a person proved their e-mail could outlive it (BLOK-755)**, in apps with `@blok/auth` up to 3.7.0 that let people sign up with a password and use the OpenID Connect
+  provider or passkeys. `@blok/auth` 3.7.1 fixes it. The person who proved the e-mail goes on using single sign-on at once.
+
+### Changed
+
+- **Access tokens of `@blok/auth` carry `sid`**, the session they belong to (`${auth.claims.sid}`), on `--db sql`.
+- **After an e-mail is proved, new API keys, passkeys and second factors wait 20 minutes**, where it was 15.
+
 ## [3.0.0-beta.49] — 2026-12-31
 
 Sign in with Google and GitHub, workflows that store no value, and runs that keep what they read and how a step failed. Apps with `@blok/auth` have a security fix to take.

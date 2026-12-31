@@ -1,4 +1,4 @@
-// A session that ended stays ended (BLOK-753): the block's real handlers, on two connections.
+// A session that ended stays ended (BLOK-753, BLOK-755): the block's real handlers, on two connections.
 // Use: node driver.mjs <ejected block> <sqlite|postgres> [postgres url]; prints { cases, failures }.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -6,8 +6,11 @@ import { open, startAndSettle, step } from "./db.mjs";
 
 const [, , dir, kind, url] = process.argv;
 const load = async (name) => (await import(`${dir}/nodes/v1/auth/${name}/${name}.mjs`)).default;
-const [issue, login, refresh, keyCreate, challenge, token, revoke, logout] = await Promise.all(
-  ["issue-session", "verify-credentials", "refresh", "api-key-create", "totp-challenge", "oauth-token", "oauth-revoke", "oauth-logout"].map(load),
+const [issue, login, refresh, keyCreate, challenge, token, revoke, logout, authorize, approve] = await Promise.all(
+  [
+    "issue-session", "verify-credentials", "refresh", "api-key-create", "totp-challenge", "oauth-token", "oauth-revoke", "oauth-logout",
+    "oauth-authorize", "oauth-device-approve",
+  ].map(load),
 );
 const lib = await import(`${dir}/nodes/v1/auth/lib/lib.mjs`);
 const migrations = ["blok_auth", "blok_auth_3", "blok_auth_3_1", "blok_auth_3_2", "blok_auth_3_3", "blok_auth_3_4", "blok_auth_3_5"]
@@ -19,14 +22,14 @@ const LATER = NOW + 30 * 86400;
 const PASSWORD = "somebody-elses";
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 const verifier = "v".repeat(43);
-const at = (seconds) => ({ now: seconds * 1000, connections: { oauth: { issuer: "https://id.example", secret: "0".repeat(64) } } });
+const at = (seconds) => ({ now: seconds * 1000, connections: { jwt: { secret: "s".repeat(32) }, oauth: { issuer: "https://id.example", secret: "0".repeat(64) } } });
 const REFUSED = { refresh: ["invalid_refresh_token"], token: ["invalid_grant"] };
 const DEVICE = "urn:ietf:params:oauth:grant-type:device_code";
 
 // One password sign-up nobody proved: its hash is made once, since scrypt is slow on purpose.
 let passwordHash;
 async function reset() {
-  for (const table of ["users", "refresh_tokens", "unproven_emails", "api_keys", "totp", "recovery_codes"]) await one.query(`DELETE FROM blok_auth_${table}`);
+  for (const table of ["users", "refresh_tokens", "unproven_emails", "api_keys", "totp", "recovery_codes", "passkeys"]) await one.query(`DELETE FROM blok_auth_${table}`);
   for (const table of ["clients", "codes", "devices", "refresh_tokens"]) await one.query(`DELETE FROM blok_oauth_${table}`);
   if (!passwordHash) {
     await step(one, login, { email: "ana@example.com", password: PASSWORD, allowSignup: true }, at(NOW));
@@ -46,6 +49,8 @@ async function reset() {
   await add("INSERT INTO blok_oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, scope, auth_time, expires_at, used_at, created_at) VALUES ($1, 'web', 'usr_a', 'https://app.example/cb', 'x', 'openid', 0, $2, 0, 0)",
     sha256("ac_used"), LATER);
   await add("INSERT INTO blok_oauth_devices (device_code_hash, user_code, client_id, scope, status, user_id, auth_time, expires_at, created_at) VALUES ($1, 'BCDF-GHJK', 'web', 'openid', 'approved', 'usr_a', 0, $2, 0)", sha256("dc_live"), LATER);
+  await add("INSERT INTO blok_oauth_devices (device_code_hash, user_code, client_id, scope, status, expires_at, created_at) VALUES ($1, 'LMNP-QRST', 'web', 'openid', 'pending', $2, 0)", sha256("dc_asks"), LATER);
+  await add("INSERT INTO blok_auth_passkeys (credential_id, user_id, public_key, algorithm, sign_count, transports, name, backed_up, created_at) VALUES ('pk', 'usr_a', 'x', -7, 0, '', 'k', 0, 0)");
   await add("INSERT INTO blok_oauth_refresh_tokens (token_hash, family_id, client_id, user_id, scope, auth_time, code_hash, expires_at, created_at) VALUES ($1, 'ofam', 'web', 'usr_a', 'openid', 0, $2, $3, 0)",
     sha256("ort_live"), sha256("ac_used"), LATER);
 }
@@ -85,7 +90,25 @@ const oauth = (input) => ({ clientId: "web", ...input });
 const grantAlive = async (out) =>
   out?.refresh_token !== undefined && renews(token, oauth({ grantType: "refresh_token", refreshToken: out.refresh_token }), REFUSED.token);
 
+const asksCode = (sessionId) => ({
+  responseType: "code", clientId: "web", redirectUri: "https://app.example/cb", scope: "openid", nonce: "asked", subject: "usr_a", sessionId,
+  codeChallenge: createHash("sha256").update(verifier).digest("base64url"), codeChallengeMethod: "S256",
+});
+const approves = (sessionId) => ({ userCode: "LMNP-QRST", decision: "approve", subject: "usr_a", sessionId });
+
 const RACES = [
+  {
+    name: "a code is asked for", node: authorize, input: asksCode("fam"), ends: { "the e-mail is proved": claim },
+    alive: async () => (await live("blok_oauth_codes WHERE nonce = 'asked'")) > 0,
+  },
+  {
+    name: "a device is approved", node: approve, input: approves("fam"), ends: { "the e-mail is proved": claim },
+    alive: async () => (await live("blok_oauth_devices WHERE user_code = 'LMNP-QRST' AND status = 'approved'")) > 0,
+  },
+  {
+    name: "a checked passkey signs in", node: issue, input: { userId: "usr_a", credentialId: "pk" }, alive: sessionAlive,
+    ends: { "the e-mail is proved": claim, "the passkey is deleted": statements(["DELETE FROM blok_auth_passkeys WHERE credential_id = 'pk'"], [EVERYWHERE, NOW]) },
+  },
   { name: "a session is renewed", node: refresh, input: { refreshToken: "rt_live" }, keeps: REFUSED.refresh, ends: SESSION_ENDS, alive: sessionAlive, loose: true },
   { name: "a client's token is renewed", node: token, input: oauth({ grantType: "refresh_token", refreshToken: "ort_live" }), keeps: REFUSED.token, ends: GRANT_ENDS, alive: grantAlive, loose: true },
   {
@@ -162,6 +185,25 @@ async function authenticatorRace() {
   }
 }
 
+/** A passkey and the e-mail given together, as the e-mail is proved elsewhere: both steps end. */
+async function passkeyWithEmail() {
+  const input = { userId: "usr_a", email: "ana@example.com", credentialId: "pk" };
+  const end = () => claim(two);
+  for (let cut = 0, last = 1; cut <= last; cut += 1) {
+    await reset();
+    let ending;
+    const pause = async (n) => {
+      if (n === cut) ending = await startAndSettle(two, end);
+    };
+    const mine = await step(one, issue, input, { ...at(NOW), pause }).catch((err) => ({ failed: err.message, lists: cut + 1 }));
+    last = Math.max(last, mine.lists);
+    ending ??= await startAndSettle(two, end);
+    const other = await ending.promise.catch((err) => ({ failed: err.message }));
+    const ended = (mine.output || mine.error === "unknown_user") && other.output;
+    check(Boolean(ended), `a passkey with the e-mail | point ${cut}: ${mine.failed ?? mine.error ?? "ok"}, ${other.failed ?? other.error ?? "ok"}`);
+  }
+}
+
 /** What must keep working: a chain of renewals, two at once, and a stolen token's replay. */
 async function everyday(name, node, input, tokenOf, first, keeps) {
   const run = (conn, presented, seconds, pause) => step(conn, node, input(presented), { ...at(seconds), keeps, pause });
@@ -193,6 +235,41 @@ async function everyday(name, node, input, tokenOf, first, keeps) {
   check((await run(one, tokenOf(stolen.output), NOW + 12)).error === keeps[0], `${name}: a replay ends the session`);
 }
 
+const sidOf = (session) => JSON.parse(Buffer.from(session.token.split(".")[1], "base64url")).sid;
+
+/** Once the e-mail is proved, only the sessions opened since then are served. */
+async function tokensFromBefore() {
+  const LAST = 15 * 60 + 300 - 1; // BLOK_JWT_LEEWAY_SECONDS is 300 at most.
+  const outcome = async (sessionId, seconds) => (await step(one, authorize, asksCode(sessionId), at(NOW + seconds))).output.outcome;
+  const approval = async (sessionId, seconds) => {
+    const got = await step(one, approve, approves(sessionId), at(NOW + seconds));
+    return got.error ?? got.output.status;
+  };
+  await reset();
+  const before = (await step(one, login, { email: "ana@example.com", password: PASSWORD }, at(NOW))).output;
+  check((await outcome(sidOf(before), 0)) === "code", "before the proof, the session gets a code");
+  const owner = (await step(one, issue, { email: "ana@example.com" }, at(NOW))).output;
+  for (const seconds of [0, 1, 15 * 60, LAST]) {
+    const when = `${seconds} s after the proof`;
+    for (const [who, sid] of [["an old token", sidOf(before)], ["a token with no session", undefined], ["a session nobody has", "nope"]]) {
+      check((await outcome(sid, seconds)) === "login", `${when}, ${who} gets no code`);
+      check((await approval(sid, seconds)) === "unauthenticated", `${when}, ${who} approves no device`);
+    }
+    const key = await step(one, keyCreate, { userId: "usr_a", name: "k" }, at(NOW + seconds));
+    check(key.error === "invalid_input", `${when}, no API key is made`);
+    check((await outcome(sidOf(owner), seconds)) === "code", `${when}, the owner gets a code`);
+  }
+  const renewed = (await step(one, refresh, { refreshToken: owner.refreshToken }, at(NOW + 5))).output;
+  check(sidOf(renewed) !== undefined && sidOf(renewed) === sidOf(owner), "a renewed session keeps its id");
+  check((await outcome(sidOf(renewed), 6)) === "code", "the owner gets a code after a renewal");
+  check((await approval(sidOf(renewed), 6)) === "approved", "the owner approves a device");
+  const again = (await step(one, issue, { email: "ana@example.com" }, at(NOW + 7))).output;
+  check((await outcome(sidOf(again), 8)) === "code", "another sign-in of the owner gets a code");
+  check((await outcome(undefined, LAST + 1)) === "code", "when no old token is left, one with no session id gets a code");
+  await one.query("DELETE FROM blok_auth_unproven_emails");
+  check((await outcome(undefined, 0)) === "code", "an account with nothing to prove is served as before");
+}
+
 /** A session with a token already ended is over. */
 async function alreadyMissed() {
   await reset();
@@ -205,9 +282,11 @@ async function alreadyMissed() {
 try {
   await races();
   await authenticatorRace();
+  await passkeyWithEmail();
   await everyday("a session", refresh, (refreshToken) => ({ refreshToken }), (o) => o.refreshToken, "rt_live", REFUSED.refresh);
   await everyday("a client's token", token, (refreshToken) => oauth({ grantType: "refresh_token", refreshToken }), (o) => o.refresh_token, "ort_live", REFUSED.token);
   await alreadyMissed();
+  await tokensFromBefore();
 } finally {
   await done();
 }
