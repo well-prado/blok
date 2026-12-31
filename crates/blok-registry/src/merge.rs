@@ -232,7 +232,7 @@ fn lcs_pairs(left: &[&str], right: &[&str]) -> Vec<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::merge_three_way;
+    use super::{has_conflict_markers, merge_three_way};
 
     fn clean(base: &str, ours: &str, theirs: &str) -> String {
         let out = merge_three_way(base, ours, theirs);
