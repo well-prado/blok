@@ -11,6 +11,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.49] — 2026-12-31
+
+Sign in with Google and GitHub, workflows that store no value, and runs that keep what they read and how a step failed. Apps with `@blok/auth` have a security fix to take.
+
 ### Upgrade
 
 - **Every app with `@blok/auth`: run `blokctl upgrade`, then deploy (BLOK-753)**. An app that does not stays exposed. 3.6.1 adds no migration of its own.
