@@ -23,7 +23,7 @@ Options every command takes:
 - [`blokctl blueprints`](#blokctl-blueprints): Whole systems to start from: `blokctl new <app> --blueprint <name>`
   - [`blokctl blueprints list`](#blokctl-blueprints-list): The official blueprints, or a catalog's with `--from`
   - [`blokctl blueprints show`](#blokctl-blueprints-show): What a blueprint makes: blocks, resources, page app, observability, deploy
-- [`blokctl doctor`](#blokctl-doctor): Check host runtimes, blok.lock SRI integrity, and static workflow contracts
+- [`blokctl doctor`](#blokctl-doctor): Check host runtimes, blok.lock SRI integrity, static workflow contracts and security fixes of official blocks
 - [`blokctl check`](#blokctl-check): Statically check all workflows and emit `.blok/project-workflow.schema.json`
 - [`blokctl openapi`](#blokctl-openapi): Generate `OpenAPI` 3.1 JSON for all HTTP workflows
 - [`blokctl install`](#blokctl-install): Install a package (WASI or node) into `blok.lock`, checked by its SRI hash
@@ -310,7 +310,9 @@ blokctl blueprints show [OPTIONS] <NAME>
 
 ## blokctl doctor
 
-Check host runtimes, blok.lock SRI integrity, and static workflow contracts
+Check host runtimes, blok.lock SRI integrity, static workflow contracts and security fixes of official blocks.
+
+It warns, without failing, about an installed `@blok/*` block that lacks a security fix or whose upgrade was left with a conflict. It asks no server: it knows the fixes released up to this blokctl's own version.
 
 ```text
 blokctl doctor [OPTIONS]
