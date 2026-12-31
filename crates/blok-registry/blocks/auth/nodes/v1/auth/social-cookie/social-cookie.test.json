@@ -1,0 +1,190 @@
+{
+  "node": "auth/social-cookie@1",
+  "now": "2026-01-01T00:00:00Z",
+  "cases": [
+    {
+      "name": "https: the name with the prefix",
+      "input": {
+        "name": "pending",
+        "cookie": "a=1; __Host-blok_social_pending=host-1; b=2",
+        "publicUrl": "https://app.example",
+        "host": "localhost:3000"
+      },
+      "expect": {
+        "output": {
+          "token": "host-1"
+        }
+      }
+    },
+    {
+      "name": "https: the plain name is not read: state",
+      "input": {
+        "name": "state",
+        "cookie": "blok_social_state=plain-1",
+        "publicUrl": "https://app.example",
+        "host": "localhost:3000"
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "name": "https: the plain name is not read: pending",
+      "input": {
+        "name": "pending",
+        "cookie": "blok_social_pending=plain-1",
+        "publicUrl": "https://app.example",
+        "host": "localhost:3000"
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "name": "https: the plain name is not read: mfa",
+      "input": {
+        "name": "mfa",
+        "cookie": "blok_social_mfa=plain-1",
+        "publicUrl": "https://app.example",
+        "host": "localhost:3000"
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "name": "https: the plain one beside it changes nothing",
+      "input": {
+        "name": "state",
+        "cookie": "blok_social_state=plain-1; __Host-blok_social_state=host-1",
+        "publicUrl": "https://app.example",
+        "host": "localhost:3000"
+      },
+      "expect": {
+        "output": {
+          "token": "host-1"
+        }
+      }
+    },
+    {
+      "name": "http on this computer: the plain name",
+      "input": {
+        "name": "mfa",
+        "cookie": "blok_social_mfa=plain-1",
+        "host": "localhost:3000"
+      },
+      "expect": {
+        "output": {
+          "token": "plain-1"
+        }
+      }
+    },
+    {
+      "name": "an address the app does not know counts as https",
+      "input": {
+        "name": "mfa",
+        "cookie": "blok_social_mfa=plain-1",
+        "host": "app.example"
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "name": "one that comes twice is refused",
+      "input": {
+        "name": "state",
+        "cookie": "blok_social_state=one; blok_social_state=two",
+        "host": "localhost:3000"
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "name": "also with the same value, or in two headers",
+      "input": {
+        "name": "pending",
+        "cookie": [
+          "__Host-blok_social_pending=host-1",
+          "__Host-blok_social_pending=host-1"
+        ],
+        "publicUrl": "https://app.example",
+        "host": "localhost:3000"
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "name": "a name that only starts alike is another",
+      "input": {
+        "name": "state",
+        "cookie": "blok_social_state2=x; xblok_social_state=y",
+        "host": "localhost:3000"
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "name": "none, or empty",
+      "input": {
+        "name": "state",
+        "cookie": null,
+        "host": "localhost:3000"
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "name": "an empty one",
+      "input": {
+        "name": "state",
+        "cookie": "blok_social_state=",
+        "host": "localhost:3000"
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    }
+  ],
+  "generate": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "name",
+      "cookie",
+      "publicUrl",
+      "host"
+    ],
+    "properties": {
+      "name": {
+        "enum": [
+          "state",
+          "pending"
+        ]
+      },
+      "publicUrl": {
+        "enum": [
+          "https://app.example",
+          null
+        ]
+      },
+      "host": {
+        "enum": [
+          "localhost:3000"
+        ]
+      },
+      "cookie": {
+        "enum": [
+          null,
+          "__Host-blok_social_state=host-1",
+          "blok_social_state=plain-1",
+          "blok_social_pending=plain-1; __Host-blok_social_pending=host-2"
+        ]
+      }
+    }
+  }
+}

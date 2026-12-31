@@ -51,6 +51,7 @@
       }
     }
   },
+  "neverStore": true,
   "steps": [
     {
       "name": "start",
@@ -64,6 +65,16 @@
       "connect": {
         "social": "social"
       }
+    },
+    {
+      "name": "next",
+      "node": "auth/social-go@1",
+      "inputs": {
+        "path": null,
+        "state": "${start.state}",
+        "publicUrl": "${env.BLOK_PUBLIC_URL}",
+        "host": "${request.headers.host}"
+      }
     }
   ],
   "result": {
@@ -72,8 +83,12 @@
   "response": {
     "location": "${start.url}",
     "cookies": {
+      "__Host-blok_social_state": {
+        "value": "${next.host.state}",
+        "maxAge": 600
+      },
       "blok_social_state": {
-        "value": "${start.state}",
+        "value": "${next.plain.state}",
         "maxAge": 600
       }
     }

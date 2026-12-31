@@ -1,0 +1,156 @@
+{
+  "id": "auth/social-go@1",
+  "description": "The end of a step of a Google or GitHub sign-in: the path to go to (/ without one) and the values of its cookies, under host for the names with the __Host- prefix (https) or under plain (http, blokctl dev), for the workflow's response.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 512
+      },
+      "session": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "state": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "pending": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "mfa": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "publicUrl": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 2048,
+        "description": "This app's own address (BLOK_PUBLIC_URL). The provider sends the browser back there and nowhere else."
+      },
+      "host": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 260,
+        "description": "The request's Host header, used only without publicUrl and only when it is this computer (localhost), as under blokctl dev."
+      }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "path": {
+        "type": "string"
+      },
+      "session": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "host": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pending": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mfa": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "pending",
+          "mfa"
+        ],
+        "additionalProperties": false
+      },
+      "plain": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pending": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mfa": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "pending",
+          "mfa"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "required": [
+      "path",
+      "session",
+      "host",
+      "plain"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": [],
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "data/map@1"
+    ],
+    "why": "Which names the cookies take depends on the app's address, read as the rest of the block reads it."
+  },
+  "properties": [
+    {
+      "name": "only one set of names has values",
+      "holds": "(output.host.state == null && output.host.pending == null && output.host.mfa == null) || (output.plain.state == null && output.plain.pending == null && output.plain.mfa == null)"
+    }
+  ]
+}

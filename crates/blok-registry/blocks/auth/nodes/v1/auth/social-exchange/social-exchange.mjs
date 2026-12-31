@@ -9,6 +9,9 @@ import { askProvider, socialConfig, stateProvider } from "../lib/social.mjs";
 const FORM = { "content-type": "application/x-www-form-urlencoded", accept: "application/json" };
 const asCode = (value) => String(value).replace(/[^a-z0-9_.-]/gi, "").slice(0, 60);
 
+/** The name a person has at GitHub, to show it to them. */
+const loginOf = (value) => (typeof value === "string" && /^[\w-]{1,100}$/.test(value) ? value : null);
+
 async function trade(cfg, code, verifier) {
   const form = new URLSearchParams({
     grant_type: "authorization_code", code, redirect_uri: cfg.redirectUri, code_verifier: verifier,
@@ -20,7 +23,7 @@ async function trade(cfg, code, verifier) {
   return answer;
 }
 
-/** GitHub's number for the person, and their main e-mail when GitHub verified it. */
+/** GitHub's number and name for the person, and their main e-mail when GitHub verified it. */
 async function githubProfile(cfg, token) {
   if (typeof token !== "string" || !token) fail("social_refused", "github answered no token.");
   const headers = { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "blok-auth" };
@@ -33,7 +36,7 @@ async function githubProfile(cfg, token) {
   });
   const main = Array.isArray(emails) ? emails.find((e) => e?.primary === true && e?.verified === true) : null;
   const email = normalizeEmail(main?.email);
-  return { sub: String(user.id), email: email && !email.endsWith("@users.noreply.github.com") ? email : null, emailVerified: email !== null, hd: null };
+  return { sub: String(user.id), login: loginOf(user.login), email: email && !email.endsWith("@users.noreply.github.com") ? email : null, emailVerified: email !== null, hd: null };
 }
 
 /** What the test sign-in answers of a person, only when it is the answer to this very sign-in. */
@@ -41,7 +44,7 @@ function testProfile(cfg, answer, nonce) {
   if (answer.aud !== cfg.clientId || answer.provider !== cfg.name || !sameText(answer.nonce ?? "", nonce) || typeof answer.sub !== "string" || !answer.sub) {
     fail("social_refused", "The test sign-in answered for another one.");
   }
-  return { sub: answer.sub, email: normalizeEmail(answer.email), emailVerified: answer.email_verified === true, hd: typeof answer.hd === "string" && answer.hd ? answer.hd : null };
+  return { sub: answer.sub, login: loginOf(answer.login), email: normalizeEmail(answer.email), emailVerified: answer.email_verified === true, hd: typeof answer.hd === "string" && answer.hd ? answer.hd : null };
 }
 
 export default async function execute(input, ctx) {

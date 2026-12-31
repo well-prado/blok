@@ -1,5 +1,5 @@
 //! `@blok/auth --with social` (CLOUD-661): people sign in with stand-ins of Google and GitHub in a
-//! real app under `blokctl dev`. `social_sign_in/driver.mjs` holds the cases, attacks first.
+//! real app under `blokctl dev`. `social_sign_in/driver.mjs` holds the cases.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::path::Path;
@@ -52,7 +52,8 @@ fn people_sign_in_with_google_and_github_and_nobody_takes_another_account() {
         "social,totp",
     ];
     run(&dir, BIN, &block);
-    run(&dir, BIN, &["check"]);
+    let checked = run(&dir, BIN, &["check"]);
+    assert!(!checked.contains("Verify:"), "{checked}");
     let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/social_sign_in/driver.mjs");
     let args = [
         "--no-warnings",

@@ -1,6 +1,6 @@
 {
   "id": "auth/social-link@1",
-  "description": "Says which user a checked Google or GitHub account is: the one it was linked to, else the user of its e-mail when the provider answers for that mailbox (Google: @gmail.com, or a Workspace account, claim hd), else a new passwordless user. When another user has the e-mail and the provider does not answer for it, nothing is linked: confirm is email, and pendingToken holds the sign-in until a code sent there is typed (auth/social-confirm@1). confirm is address when the account brings no verified e-mail. Give claims (jwt/verify@1's) with the nonce, or profile.",
+  "description": "Says which user a checked Google or GitHub account is: the one it was linked to, else the user of its e-mail (a new passwordless one when nobody has it) when the provider answers for that mailbox (Google: @gmail.com, or a Workspace account, claim hd). For any other e-mail nothing is made or linked yet: confirm is email, and pendingToken holds the sign-in until the code sent there is typed (auth/social-confirm@1). confirm is address when the account brings no verified e-mail, and totp when the user has two-factor on: pendingToken then waits for auth/social-totp@1. Give claims (jwt/verify@1's) with the nonce, or profile.",
   "input": {
     "type": "object",
     "properties": {
@@ -37,6 +37,13 @@
           "sub": {
             "type": "string"
           },
+          "login": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The account's name at the provider, to show it to the person."
+          },
           "email": {
             "type": [
               "string",
@@ -55,6 +62,7 @@
         },
         "required": [
           "sub",
+          "login",
           "email",
           "emailVerified",
           "hd"
@@ -105,7 +113,8 @@
         "enum": [
           null,
           "email",
-          "address"
+          "address",
+          "totp"
         ]
       },
       "pendingToken": {
@@ -144,19 +153,20 @@
   "reuse": {
     "checked": [
       "auth/oidc-link@1",
+      "auth/mfa-pending@1",
       "db/query@1",
       "db/write@1"
     ],
-    "why": "auth/oidc-link@1 takes the claims of an OpenID Connect provider; this one also takes GitHub's profile and an account with no e-mail, and holds the sign-in for a code sent by e-mail."
+    "why": "auth/oidc-link@1 takes the claims of an OpenID Connect provider and links at once; this one also takes GitHub's profile and an account with no e-mail, and holds the sign-in for a code sent by e-mail or for the second factor."
   },
   "properties": [
     {
-      "name": "a sign-in that waits for a proof names no user and links nothing",
+      "name": "a sign-in that waits names no user and links nothing",
       "holds": "(output.confirm == null) == (output.userId != null) && (output.confirm == null || (!output.linked && !output.created && output.pendingToken != null))"
     },
     {
-      "name": "GitHub never opens the account of somebody who already has the e-mail",
-      "holds": "!(input.provider == \"github\" && output.linked) || output.created"
+      "name": "GitHub's word for an e-mail never makes or links an account",
+      "holds": "input.provider != \"github\" || (!output.linked && !output.created)"
     }
   ]
 }

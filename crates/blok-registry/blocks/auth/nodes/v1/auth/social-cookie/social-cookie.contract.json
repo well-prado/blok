@@ -1,0 +1,84 @@
+{
+  "id": "auth/social-cookie@1",
+  "description": "Reads one cookie of a Google or GitHub sign-in under way from the request's Cookie header: state, pending or mfa. On https only the name with the __Host- prefix counts, and on http (blokctl dev) only the plain one. A cookie that is not there, or comes twice, fails.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "enum": [
+          "state",
+          "pending",
+          "mfa"
+        ]
+      },
+      "cookie": {
+        "type": [
+          "string",
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "string"
+        },
+        "description": "The request's Cookie header."
+      },
+      "publicUrl": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 2048,
+        "description": "This app's own address (BLOK_PUBLIC_URL). The provider sends the browser back there and nowhere else."
+      },
+      "host": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 260,
+        "description": "The request's Host header, used only without publicUrl and only when it is this computer (localhost), as under blokctl dev."
+      }
+    },
+    "required": [
+      "name"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "token": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "token"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_state"
+  ],
+  "errorMeanings": {
+    "invalid_state": "The browser did not send this cookie, or sent it twice."
+  },
+  "effects": [],
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "data/map@1"
+    ],
+    "why": "request.cookies keeps one value of a name that comes twice, and which name counts depends on the app's address."
+  },
+  "properties": [
+    {
+      "name": "the plain name counts only on http",
+      "holds": "input.publicUrl == null || contains(output.token, \"host\")"
+    }
+  ]
+}

@@ -64,6 +64,9 @@ export async function fakeProviders({ clientId, clientSecret, redirectUris }) {
   return { base: `http://127.0.0.1:${server.address().port}`, who, seen, close: () => server.close() };
 }
 
+/** Every value a browser of this test was given in a cookie. */
+export const given = new Set();
+
 /** A browser as far as sign-in goes: cookies per site, and redirects followed one at a time. */
 export function browser() {
   const jar = new Map();
@@ -75,6 +78,7 @@ export function browser() {
     for (const line of res.headers.getSetCookie()) {
       const [pair, ...attrs] = line.split("; ");
       const [name, value] = [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)];
+      if (value.length > 16) given.add(value);
       if (attrs.includes("Max-Age=0") || value === "") cookies.delete(name);
       else cookies.set(name, value);
     }
@@ -90,7 +94,7 @@ export function browser() {
       for (let i = 0; i < 10 && at.location; i += 1) at = await visit(at.location);
       return at;
     },
-    post: (url, fields) => visit(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: new URL(url).origin }, body: new URLSearchParams(fields).toString() }),
+    post: (url, fields, headers = {}) => visit(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", origin: new URL(url).origin, ...headers }, body: new URLSearchParams(fields).toString() }),
     cookie: (url, name) => jar.get(site(url))?.get(name),
     set: (url, name, value) => jar.set(site(url), new Map([...(jar.get(site(url)) ?? []), [name, value]])),
   };

@@ -1,6 +1,6 @@
 {
   "id": "auth/social-pending@1",
-  "description": "The e-mail address a held Google or GitHub sign-in has to prove, for auth/request-code@1 and auth/verify-code@1. When the provider named none, email is the address the person types; one the provider named is never replaced.",
+  "description": "A held Google or GitHub sign-in: the e-mail address it has to prove, for auth/request-code@1 and auth/verify-code@1, and the provider and account that wait, for the page that asks for the code. When the provider named no address, email is the one the person types; one the provider named is never replaced. challengeId ties the code auth/request-code@1 made to this sign-in: auth/social-confirm@1 takes no other.",
   "input": {
     "type": "object",
     "properties": {
@@ -18,6 +18,22 @@
           "null"
         ],
         "maxLength": 254
+      },
+      "challengeId": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 64,
+        "description": "The challengeId auth/request-code@1 answered for this sign-in."
+      },
+      "error": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 64,
+        "description": "The error the page was opened with, for message."
       }
     },
     "required": [],
@@ -29,20 +45,34 @@
       "provider": {
         "type": "string"
       },
-      "email": {
-        "type": "string"
+      "label": {
+        "type": "string",
+        "description": "The provider's name, to show it."
       },
-      "returnTo": {
+      "account": {
         "type": [
           "string",
           "null"
-        ]
+        ],
+        "description": "The account's name at the provider."
+      },
+      "email": {
+        "type": "string"
+      },
+      "message": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "The error in words."
       }
     },
     "required": [
       "provider",
+      "label",
+      "account",
       "email",
-      "returnTo"
+      "message"
     ],
     "additionalProperties": false
   },
@@ -51,7 +81,7 @@
     "invalid_pending"
   ],
   "errorMeanings": {
-    "invalid_pending": "The held sign-in is unknown, expired, finished or of another e-mail."
+    "invalid_pending": "The held sign-in is unknown, expired, finished or waits for another code."
   },
   "effects": [
     "db"
@@ -66,7 +96,7 @@
       "db/query@1",
       "db/write@1"
     ],
-    "why": "Owns blok_auth_social_pending: finds the hold by the hash of its token and refuses to change an address the provider named."
+    "why": "Owns blok_auth_social_pending: finds the hold by the hash of its token, refuses to change an address the provider named and ties the code to the hold."
   },
   "properties": [
     {

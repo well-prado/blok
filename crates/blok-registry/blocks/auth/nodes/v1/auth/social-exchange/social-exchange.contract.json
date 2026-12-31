@@ -100,6 +100,13 @@
           "sub": {
             "type": "string"
           },
+          "login": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The account's name at the provider, to show it to the person."
+          },
           "email": {
             "type": [
               "string",
@@ -118,6 +125,7 @@
         },
         "required": [
           "sub",
+          "login",
           "email",
           "emailVerified",
           "hd"

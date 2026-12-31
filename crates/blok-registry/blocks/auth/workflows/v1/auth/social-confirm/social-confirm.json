@@ -1,7 +1,7 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "auth/social-confirm",
-  "description": "The code sent by e-mail to end a held sign-in with Google or GitHub: a form at /auth/social/confirm, 10 tries per e-mail and 30 per IP in 15 minutes, 5 per code. The right code links the account to the user of that e-mail and opens the session in the blok_session cookie. The sign-in is the one held in the blok_social_pending cookie.",
+  "description": "The code sent by e-mail to end a held sign-in with Google or GitHub, from the form of /auth/social/confirm: 10 tries per e-mail and 30 per IP in 15 minutes, 5 per code, and only the code made for this very sign-in. The right one links the account to the user of that e-mail and opens the session in the blok_session cookie; a user with two-factor on goes by /auth/social/totp first. The sign-in is the one held in the blok_social_pending cookie. To let in only people who already have an account, give the user step allowSignup false, here and in auth/social-callback.",
   "version": "1.0.0",
   "trigger": {
     "http": {
@@ -17,8 +17,7 @@
         "properties": {
           "code": {
             "type": "string",
-            "minLength": 4,
-            "maxLength": 10
+            "maxLength": 40
           }
         },
         "required": [
@@ -26,18 +25,8 @@
         ],
         "additionalProperties": false
       },
-      "form": {
-        "title": "Confirm your e-mail",
-        "intro": "We sent you a code by e-mail. Type it to join this account to yours. If you did not expect it, close this page.",
-        "submit": "Confirm",
-        "fields": [
-          {
-            "name": "code",
-            "label": "Code"
-          }
-        ]
-      },
       "errors": {
+        "invalid_state": 401,
         "invalid_pending": 401,
         "invalid_input": 400,
         "invalid_code": 401,
@@ -46,20 +35,84 @@
         "unknown_user": 401,
         "totp_required": 401,
         "invalid_totp": 401
+      },
+      "errorBody": {
+        "codes": {
+          "invalid_state": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=invalid_state"
+            }
+          },
+          "invalid_pending": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=invalid_pending"
+            }
+          },
+          "invalid_input": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=invalid_input"
+            }
+          },
+          "invalid_code": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social/confirm?error=invalid_code"
+            }
+          },
+          "invalid_identity": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=invalid_identity"
+            }
+          },
+          "too_many_attempts": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social/confirm?error=too_many_attempts"
+            }
+          },
+          "unknown_user": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=unknown_user"
+            }
+          },
+          "totp_required": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=totp_required"
+            }
+          },
+          "invalid_totp": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=invalid_totp"
+            }
+          }
+        }
       }
     }
   },
+  "neverStore": true,
   "steps": [
     {
-      "fail": "invalid_pending",
-      "message": "This sign-in expired or was finished; start again.",
-      "if": "${request.cookies.blok_social_pending} == null"
+      "name": "pendingCookie",
+      "node": "auth/social-cookie@1",
+      "inputs": {
+        "name": "pending",
+        "cookie": "${request.headers.cookie}",
+        "publicUrl": "${env.BLOK_PUBLIC_URL}",
+        "host": "${request.headers.host}"
+      }
     },
     {
       "name": "held",
       "node": "auth/social-pending@1",
       "inputs": {
-        "pendingToken": "${request.cookies.blok_social_pending}"
+        "pendingToken": "${pendingCookie.token}"
       }
     },
     {
@@ -97,36 +150,16 @@
       "name": "user",
       "node": "auth/social-confirm@1",
       "inputs": {
-        "pendingToken": "${request.cookies.blok_social_pending}",
-        "email": "${verified.email}"
-      }
-    },
-    {
-      "name": "mfa",
-      "node": "auth/mfa-pending@1",
-      "inputs": {
-        "userId": "${user.userId}"
+        "pendingToken": "${pendingCookie.token}",
+        "email": "${verified.email}",
+        "challengeId": "${verified.challengeId}"
       }
     },
     {
       "conditions": [
         {
-          "if": "${mfa.required} == true",
+          "if": "${user.userId} != null",
           "steps": [
-            {
-              "name": "next",
-              "node": "data/map@1",
-              "inputs": {
-                "path": "/auth/social/totp",
-                "session": null,
-                "mfa": "${mfa.pendingToken}",
-                "pending": null
-              }
-            }
-          ]
-        },
-        {
-          "else": [
             {
               "name": "session",
               "node": "auth/issue-session@1",
@@ -139,37 +172,28 @@
               }
             },
             {
-              "conditions": [
-                {
-                  "if": "${user.returnTo} != null",
-                  "steps": [
-                    {
-                      "name": "next",
-                      "node": "data/map@1",
-                      "inputs": {
-                        "path": "${user.returnTo}",
-                        "session": "${session.token}",
-                        "mfa": null,
-                        "pending": null
-                      }
-                    }
-                  ]
-                },
-                {
-                  "else": [
-                    {
-                      "name": "next",
-                      "node": "data/map@1",
-                      "inputs": {
-                        "path": "/",
-                        "session": "${session.token}",
-                        "mfa": null,
-                        "pending": null
-                      }
-                    }
-                  ]
-                }
-              ]
+              "name": "next",
+              "node": "auth/social-go@1",
+              "inputs": {
+                "path": "${user.returnTo}",
+                "session": "${session.token}",
+                "publicUrl": "${env.BLOK_PUBLIC_URL}",
+                "host": "${request.headers.host}"
+              }
+            }
+          ]
+        },
+        {
+          "else": [
+            {
+              "name": "next",
+              "node": "auth/social-go@1",
+              "inputs": {
+                "path": "/auth/social/totp",
+                "mfa": "${user.mfaToken}",
+                "publicUrl": "${env.BLOK_PUBLIC_URL}",
+                "host": "${request.headers.host}"
+              }
             }
           ]
         }
@@ -187,16 +211,20 @@
         "value": "${next.session}",
         "maxAge": 900
       },
-      "blok_mfa_pending": {
-        "value": "${next.mfa}",
-        "maxAge": 300
+      "__Host-blok_social_pending": {
+        "value": "",
+        "maxAge": 0
       },
       "blok_social_pending": {
         "value": "",
         "maxAge": 0
       },
-      "blok_social_return": {
-        "value": "${user.returnTo}",
+      "__Host-blok_social_mfa": {
+        "value": "${next.host.mfa}",
+        "maxAge": 300
+      },
+      "blok_social_mfa": {
+        "value": "${next.plain.mfa}",
         "maxAge": 300
       }
     }

@@ -40,24 +40,35 @@
           }
         ]
       },
+      "idempotency": {
+        "cookie": "__Host-blok_social_pending"
+      },
       "errors": {
+        "invalid_state": 401,
         "invalid_pending": 401,
         "invalid_input": 400,
-        "too_many_requests": 429
+        "too_many_requests": 429,
+        "code_not_sent": 502
       }
     }
   },
+  "neverStore": true,
   "steps": [
     {
-      "fail": "invalid_pending",
-      "message": "This sign-in expired or was finished; start again.",
-      "if": "${request.cookies.blok_social_pending} == null"
+      "name": "pendingCookie",
+      "node": "auth/social-cookie@1",
+      "inputs": {
+        "name": "pending",
+        "cookie": "${request.headers.cookie}",
+        "publicUrl": "${env.BLOK_PUBLIC_URL}",
+        "host": "${request.headers.host}"
+      }
     },
     {
       "name": "held",
       "node": "auth/social-pending@1",
       "inputs": {
-        "pendingToken": "${request.cookies.blok_social_pending}",
+        "pendingToken": "${pendingCookie.token}",
         "email": "${request.body.email}"
       }
     },
@@ -91,6 +102,14 @@
         "email": "${held.email}",
         "ttlSeconds": 600,
         "maxAttempts": 5
+      }
+    },
+    {
+      "name": "tied",
+      "node": "auth/social-pending@1",
+      "inputs": {
+        "pendingToken": "${pendingCookie.token}",
+        "challengeId": "${issued.challengeId}"
       }
     },
     {

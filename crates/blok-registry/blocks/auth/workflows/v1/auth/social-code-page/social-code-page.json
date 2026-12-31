@@ -1,0 +1,99 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "auth/social-code-page",
+  "description": "The page that asks for the code of a held sign-in with Google or GitHub, at /auth/social/confirm: it names the provider, the account and the e-mail they are to be joined to, and what went wrong last time. Change templates/auth/social-code.html. The sign-in is the one held in the blok_social_pending cookie.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/auth/social/confirm",
+      "rateLimit": {
+        "limit": 30,
+        "per": "1m",
+        "by": "ip"
+      },
+      "query": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "error": {
+            "type": "string",
+            "maxLength": 64
+          }
+        }
+      },
+      "errors": {
+        "invalid_state": 401,
+        "invalid_pending": 401,
+        "invalid_input": 400
+      },
+      "errorBody": {
+        "codes": {
+          "invalid_state": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=invalid_state"
+            }
+          },
+          "invalid_pending": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=invalid_pending"
+            }
+          },
+          "invalid_input": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social/email"
+            }
+          }
+        }
+      }
+    }
+  },
+  "neverStore": true,
+  "steps": [
+    {
+      "name": "pendingCookie",
+      "node": "auth/social-cookie@1",
+      "inputs": {
+        "name": "pending",
+        "cookie": "${request.headers.cookie}",
+        "publicUrl": "${env.BLOK_PUBLIC_URL}",
+        "host": "${request.headers.host}"
+      }
+    },
+    {
+      "name": "held",
+      "node": "auth/social-pending@1",
+      "inputs": {
+        "pendingToken": "${pendingCookie.token}",
+        "error": "${request.query.error}"
+      }
+    },
+    {
+      "name": "page",
+      "node": "render/template@1",
+      "inputs": {
+        "template": "auth/social-code.html",
+        "data": {
+          "provider": "${held.label}",
+          "account": "${held.account}",
+          "email": "${held.email}",
+          "message": "${held.message}"
+        }
+      }
+    }
+  ],
+  "result": {
+    "$http": {
+      "rawText": "${page.text}",
+      "headers": {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+        "referrer-policy": "same-origin"
+      }
+    }
+  }
+}

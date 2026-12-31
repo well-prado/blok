@@ -95,22 +95,18 @@ const AUTH_FEATURES: &[BlockFeature] = &[
     },
     BlockFeature {
         name: "social",
-        description: "sign-in with Google and GitHub, side by side: GET /auth/social (a page with their buttons), GET /auth/social/<google|github>/start and /callback, a code by e-mail before an account joins one that has its e-mail (connection social; not together with tenants)",
+        description: "sign-in with Google and GitHub, side by side: GET /auth/social (a page with their buttons), GET /auth/social/<google|github>/start and /callback, a code by e-mail when the provider does not answer for the address (connection social; not together with tenants)",
         paths: &[
             "migrations/blok_auth_social",
             "nodes/v1/auth/lib/social.mjs",
             "nodes/v1/auth/social-",
             "workflows/v1/auth/social-",
-            "templates/auth/social.html",
+            "templates/auth/social",
             // The code that proves an e-mail, shared with code: its delivery is the app's.
             "nodes/v1/auth/request-code/",
             "nodes/v1/auth/verify-code/",
             "workflows/v1/auth/deliver-code/",
             "templates/auth/login-code.txt",
-            // The second-factor hold, shared with code, magic-link, oidc and passkeys.
-            "nodes/v1/auth/mfa-pending/",
-            "nodes/v1/auth/mfa-verify/",
-            "workflows/v1/auth/mfa-verify/",
         ],
     },
     BlockFeature {
@@ -152,6 +148,24 @@ const AUTH_TENANT_ACCESS: &str = include_str!("../blocks/auth/tenants/access.jso
 /// The blok.json `access` rules the features `with` of the block `slug` need, as a JSON object.
 pub fn feature_access(slug: &str, with: &[String]) -> Option<&'static str> {
     (slug == "auth" && with.iter().any(|w| w == "tenants")).then_some(AUTH_TENANT_ACCESS)
+}
+
+/// The workflows of the features `with` whose finding of `blokctl check` is meant, with its rule: they
+/// go in blok.json `verifyAllow`. The sign-in with Google or GitHub stores none of its values, so one
+/// a crash cuts short is not resumed: the person presses the button again.
+pub fn feature_verify_allow(
+    slug: &str,
+    with: &[String],
+) -> &'static [(&'static str, &'static str)] {
+    if slug == "auth" && with.iter().any(|w| w == "social") {
+        &[
+            ("workflows/auth/social-callback@1", "not-resumed"),
+            ("workflows/auth/social-confirm@1", "not-resumed"),
+            ("workflows/auth/social-email@1", "not-resumed"),
+        ]
+    } else {
+        &[]
+    }
 }
 
 const AUDIT_FEATURES: &[BlockFeature] = &[BlockFeature {
@@ -276,7 +290,7 @@ pub fn installed_features<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{block_features, installed_features, with_features};
+    use super::{block_features, feature_verify_allow, installed_features, with_features};
     use crate::blocks::find_builtin_block;
 
     fn paths(with: &[&str]) -> Vec<String> {
@@ -371,12 +385,23 @@ mod tests {
             "workflows/v1/auth/social-callback/social-callback.json",
             "templates/auth/login-code.txt",
             "templates/auth/social.html",
+            "templates/auth/social-code.html",
+            "nodes/v1/auth/social-totp/social-totp.mjs",
         ] {
             assert!(social.iter().any(|p| p == needed), "{needed} missing");
         }
         // The routes of login by code are that feature's own, and an upgrade does not add them.
         assert!(!social.iter().any(|p| p.contains("code-request")));
         assert_eq!(installed_features("auth", &social), vec!["social"]);
+        // What `check` says of its workflows is accepted, and each of them is there.
+        for (workflow, _) in feature_verify_allow("auth", &["social".to_owned()]) {
+            let name = workflow
+                .trim_start_matches("workflows/auth/")
+                .trim_end_matches("@1");
+            let file = format!("workflows/v1/auth/{name}/{name}.json");
+            assert!(social.contains(&file), "{file} missing");
+        }
+        assert!(feature_verify_allow("auth", &["code".to_owned()]).is_empty());
         assert_eq!(installed_features("auth", &paths(&["code"])), vec!["code"]);
         let auth = find_builtin_block("auth").unwrap();
         let both = ["social".to_owned(), "tenants".to_owned()];
@@ -423,7 +448,7 @@ mod tests {
             .map(|f| f.name.to_owned())
             .collect();
         assert_eq!(
-            paths(&[]).len() + 10 + 10 + 13 + 16 + 18 + 21 + 46 + 27,
+            paths(&[]).len() + 10 + 10 + 13 + 16 + 18 + 21 + 46 + 38,
             paths(&all.iter().map(String::as_str).collect::<Vec<_>>()).len()
         );
     }

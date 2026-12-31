@@ -21,7 +21,7 @@ An app that has the block already runs the same `add block` line with the parts 
 | `GET /auth/social` | A page with one button per provider. Change `templates/auth/social.html`, or make a page of your own. |
 | `GET /auth/social/google/start?returnTo=/app` | Sends the browser to Google. The same with `github`. |
 | `GET /auth/social/google/callback` | The way back: opens the session (cookie `blok_session`) and goes to `returnTo`. |
-| `/auth/social/confirm`, `/auth/social/email`, `/auth/social/totp` | Small forms: the code sent by e-mail, an address when the account shares none, the second factor. |
+| `/auth/social/confirm`, `/auth/social/email`, `/auth/social/totp` | Small pages: the code sent by e-mail, an address when the account shares none, the second factor. |
 
 ## Give it the two clients
 
@@ -75,17 +75,46 @@ error people come back to `/auth/social?error=<code>`. To send them to your page
 
 ## One person, two providers
 
-A person is the number the provider gives them, never their e-mail. When a new Google or GitHub account brings an e-mail that somebody
-in your app already has:
+A person is the number the provider gives them, never their e-mail. The first time a Google or GitHub account comes:
 
 | The account | What happens |
 |---|---|
-| Google, `@gmail.com` or a company on Google Workspace | It joins that person's account at once: Google answers for the mailbox. |
-| Google with any other e-mail, and GitHub | A code goes to that e-mail, and the account joins only when it is typed. The provider checked the address once, and it may have changed hands since. |
+| Google, `@gmail.com` or a company on Google Workspace | It joins the person who has that e-mail in your app, or makes a new one, at once: Google answers for the mailbox. |
+| Google with any other e-mail, and GitHub | A code goes to that e-mail, and the account joins or is made only when it is typed. The provider checked the address once, and it may have changed hands since. |
 | No confirmed e-mail (GitHub may share none) | The person types an address and proves it with a code. |
 
-So send the code: `workflows/v1/auth/deliver-code` only writes the message until you add the step that mails it ([mail](mail.md)).
-Without it, those people cannot finish. Under `blokctl dev` the code shows in the Studio, in the trace of that step.
+The next times the button is enough. The page of the code says which account, at which provider, is about to be connected to which e-mail
+(change it in `templates/auth/social-code.html`), and the code works only for that sign-in, in that browser.
+
+**So the app has to send the code**, or nobody new gets in with GitHub: `workflows/v1/auth/deliver-code` only writes the message until you add the step
+that mails it. With [`@blok/mail`](mail.md), that is this step after `message`:
+
+```json
+{
+  "name": "send",
+  "node": "mail/send-template@2",
+  "inputs": { "to": "${request.body.email}", "subject": "Your sign-in code", "template": "login-code", "text": "${message.text}" },
+  "connect": { "mail": "mail" },
+  "onError": [{ "fail": "code_not_sent", "message": "The code could not be sent." }]
+}
+```
+
+`code_not_sent` is an error these routes know how to say. An app that has `--with code` too gives it a status in `code-request`: `"code_not_sent": 502`.
+
+Without an API key, `blokctl dev` writes each mail to `.blok/mail-outbox/`: read the code there. The Studio does not show it.
+
+## Two-factor
+
+A person who turned two-factor on (`--with totp`) gives the authenticator or a recovery code at `/auth/social/totp` before the session opens, and before
+a new account is connected to theirs.
+
+## What is kept
+
+- **The runs of these routes store no value** ([`neverStore`](storing-nothing.md)): the Studio shows that they ran, how long they took and the code of an
+  error. A sign-in that a crash cuts short is not taken up again: the person presses the button once more. `add block` accepts what `blokctl check` says
+  of that (`not-resumed`) in blok.json `verifyAllow`. The workflows you call from them, `deliver-code` too, store nothing either, so they cannot `wait` or `undo`.
+- **The cookies of a sign-in under way** (`state`, `pending`, `mfa`) have the `__Host-` prefix when `BLOK_PUBLIC_URL` is https: only this very host can set
+  them. On `http://localhost` they have plain names. A route of your own reads them with `auth/social-cookie@1`, not with `${request.cookies..}`.
 
 ## Only people you know
 

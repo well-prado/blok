@@ -4,7 +4,7 @@
 // `test.clientSecret` and `test.providers` instead: its test sign-in, for a provider with no client
 // of the app's own. Either way a person is the provider's own number for them, so moving from the
 // test sign-in to the app's own client keeps every user.
-import { fail, isLocalPath, newSecret, nowSeconds, oidcJson, sha256 } from "./lib.mjs";
+import { fail, isLocalPath, newSecret, nowSeconds, oidcJson, openPending, sha256 } from "./lib.mjs";
 
 export { isLocalPath };
 
@@ -12,6 +12,7 @@ export const PENDING_TTL_SECONDS = 15 * 60;
 
 const PROVIDERS = {
   google: {
+    label: "Google",
     issuer: "https://accounts.google.com",
     authorize: "https://accounts.google.com/o/oauth2/v2/auth",
     token: "https://oauth2.googleapis.com/token",
@@ -19,6 +20,7 @@ const PROVIDERS = {
     scopes: "openid email profile",
   },
   github: {
+    label: "GitHub",
     issuer: "https://github.com",
     authorize: "https://github.com/login/oauth/authorize",
     token: "https://github.com/login/oauth/access_token",
@@ -28,6 +30,7 @@ const PROVIDERS = {
   },
 };
 export const PROVIDER_NAMES = Object.keys(PROVIDERS);
+export const labelOf = (name) => PROVIDERS[name]?.label ?? name;
 
 const isUrl = (value) => /^https?:\/\/[^\s/?#]+/.test(value);
 const trimmed = (value) => String(value ?? "").trim().replace(/\/+$/, "");
@@ -103,25 +106,96 @@ export async function askProvider(cfg, url, init) {
   }
 }
 
-/** Holds a checked identity until its e-mail is proved; answers the token, of which only the hash is kept. */
-export async function openSocialPending(ctx, { provider, issuer, subject, email, returnTo }) {
-  const token = newSecret("sp_");
+// ---- The cookies of a sign-in under way. On https their names start with `__Host-`: a browser takes
+// such a cookie only from this very host, over https, for the whole site. Plain names are for http,
+// where no browser takes the others: `blokctl dev`. The two are never read in each other's place. ----
+
+const COOKIES = { state: "blok_social_state", pending: "blok_social_pending", mfa: "blok_social_mfa" };
+
+/** Whether this app is opened over plain http. An address it does not know counts as https. */
+export const plainHttp = (input) => siteOf(input)?.startsWith("http://") === true;
+
+/** The value of the cookie `which` in the request's Cookie header, or null: also when it comes twice. */
+export function cookieOf(input, which) {
+  const name = `${plainHttp(input) ? "" : "__Host-"}${COOKIES[which]}`;
+  const values = [input.cookie ?? []].flat()
+    .flatMap((line) => String(line).split(";"))
+    .map((pair) => pair.trim())
+    .filter((pair) => pair.startsWith(`${name}=`))
+    .map((pair) => pair.slice(name.length + 1));
+  return values.length === 1 && values[0] !== "" ? values[0] : null;
+}
+
+const MESSAGES = {
+  invalid_state: "This sign-in expired. Try again.",
+  invalid_pending: "This sign-in expired. Try again.",
+  invalid_code: "The code is wrong or expired.",
+  too_many_attempts: "Too many tries. Wait a few minutes.",
+  social_refused: "The sign-in was canceled or refused. Try again.",
+  social_unreachable: "The provider did not answer. Try again in a moment.",
+  social_not_configured: "This app's sign-in is not set up yet.",
+  unknown_provider: "This app does not sign people in that way.",
+  unknown_user: "There is no account with this e-mail here.",
+  code_not_sent: "The code could not be sent. Try again in a moment.",
+  too_many_requests: "Too many codes asked for. Wait a few minutes.",
+};
+
+/** An error code from an address, in words of ours; null without one. */
+export function inWords(error) {
+  const code = String(error ?? "");
+  if (!code) return null;
+  return Object.hasOwn(MESSAGES, code) ? MESSAGES[code] : "The sign-in did not work. Try again.";
+}
+
+// ---- A checked identity that waits: for the code of its e-mail, or for the second factor. ----
+
+async function keep(ctx, token, { provider, issuer, subject, account, email, returnTo }, wait = {}) {
   const now = nowSeconds(ctx);
   await ctx.sql(
-    "INSERT INTO blok_auth_social_pending (token_hash, provider, issuer, subject, email, email_fixed, return_to, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-    [sha256(token), provider, issuer, subject, email, email ? 1 : 0, returnTo, now + PENDING_TTL_SECONDS, now],
+    "INSERT INTO blok_auth_social_pending (token_hash, provider, issuer, subject, account, email, email_fixed, user_id, mfa_hash, return_to, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+    [sha256(token), provider, issuer, subject, account ?? null, email, email ? 1 : 0, wait.userId ?? null, wait.mfaHash ?? null, returnTo ?? null, now + PENDING_TTL_SECONDS, now],
   );
   return token;
 }
 
-/** The live pending sign-in of `token` (`invalid_pending` else). */
+/** Holds an identity until its e-mail is proved; answers the token, of which only the hash is kept. */
+export const openSocialPending = (ctx, identity) => keep(ctx, newSecret("sp_"), identity);
+
+/** Holds an identity until `userId` gives the second factor; answers that hold's token (auth/social-totp@1). */
+export async function holdForSecondFactor(ctx, identity, userId) {
+  const token = await openPending(ctx, userId, nowSeconds(ctx));
+  await keep(ctx, newSecret("sp_"), identity, { userId, mfaHash: sha256(token) });
+  return token;
+}
+
+const HELD = "SELECT token_hash, provider, issuer, subject, account, email, email_fixed, challenge_id, user_id, return_to FROM blok_auth_social_pending";
+const live = (row) => row ?? fail("invalid_pending", "This sign-in expired or was finished; start again.");
+
+/** The live sign-in of `token` that waits for a code (`invalid_pending` else). */
 export async function socialPending(ctx, token) {
   const { rows } = await ctx.sql(
-    "SELECT token_hash, provider, issuer, subject, email, email_fixed, return_to FROM blok_auth_social_pending WHERE token_hash = $1 AND used_at IS NULL AND expires_at > $2",
+    `${HELD} WHERE token_hash = $1 AND mfa_hash IS NULL AND used_at IS NULL AND expires_at > $2`,
     [sha256(String(token ?? "")), nowSeconds(ctx)],
   );
-  if (!rows[0]) fail("invalid_pending", "This sign-in expired or was finished; start again.");
-  return rows[0];
+  return live(rows[0]);
+}
+
+/** The live sign-in that waits for the second factor under `token` (`invalid_pending` else). */
+export async function heldForSecondFactor(ctx, token) {
+  const { rows } = await ctx.sql(
+    `${HELD} WHERE mfa_hash = $1 AND used_at IS NULL AND expires_at > $2`,
+    [sha256(String(token ?? "")), nowSeconds(ctx)],
+  );
+  return live(rows[0]);
+}
+
+/** Spends a held sign-in once (a guarded update: of two at the same time, one wins). */
+export async function spendHeld(ctx, row) {
+  const { rowsAffected } = await ctx.sql(
+    "UPDATE blok_auth_social_pending SET used_at = $1 WHERE token_hash = $2 AND used_at IS NULL",
+    [nowSeconds(ctx), row.token_hash],
+  );
+  if (rowsAffected !== 1) fail("invalid_pending", "This sign-in was already finished; start again.");
 }
 
 export async function linkedUserId(ctx, issuer, subject) {

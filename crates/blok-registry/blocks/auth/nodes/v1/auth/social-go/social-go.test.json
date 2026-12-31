@@ -1,0 +1,109 @@
+{
+  "node": "auth/social-go@1",
+  "now": "2026-01-01T00:00:00Z",
+  "cases": [
+    {
+      "name": "https",
+      "input": {
+        "path": "/app",
+        "session": "s",
+        "pending": "p",
+        "publicUrl": "https://app.example",
+        "host": "localhost:3000"
+      },
+      "expect": {
+        "output": {
+          "path": "/app",
+          "session": "s",
+          "host": {
+            "state": null,
+            "pending": "p",
+            "mfa": null
+          },
+          "plain": {
+            "state": null,
+            "pending": null,
+            "mfa": null
+          }
+        }
+      }
+    },
+    {
+      "name": "http on this computer",
+      "input": {
+        "state": "x",
+        "mfa": "m",
+        "host": "localhost:3000"
+      },
+      "expect": {
+        "output": {
+          "path": "/",
+          "session": null,
+          "host": {
+            "state": null,
+            "pending": null,
+            "mfa": null
+          },
+          "plain": {
+            "state": "x",
+            "pending": null,
+            "mfa": "m"
+          }
+        }
+      }
+    },
+    {
+      "name": "an address the app does not know counts as https",
+      "input": {
+        "state": "x",
+        "host": "app.example"
+      },
+      "expect": {
+        "output": {
+          "host": {
+            "state": "x"
+          },
+          "plain": {
+            "state": null
+          }
+        }
+      }
+    }
+  ],
+  "generate": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "path": {
+        "enum": [
+          null,
+          "/a"
+        ]
+      },
+      "state": {
+        "enum": [
+          null,
+          "s"
+        ]
+      },
+      "pending": {
+        "enum": [
+          null,
+          "p"
+        ]
+      },
+      "publicUrl": {
+        "enum": [
+          "https://app.example",
+          null
+        ]
+      },
+      "host": {
+        "enum": [
+          "localhost:3000",
+          "app.example"
+        ]
+      }
+    }
+  }
+}

@@ -3,65 +3,123 @@
   "now": "2026-01-01T00:00:00Z",
   "setup": [
     {
-      "sql": "INSERT INTO blok_auth_social_pending (token_hash, provider, issuer, subject, email, email_fixed, return_to, expires_at, used_at, created_at) VALUES ($1, 'github', $2, $3, $4, $5, '/app', $6, $7, 1767225000)",
+      "sql": "INSERT INTO blok_auth_social_pending (token_hash, provider, issuer, subject, account, email, email_fixed, challenge_id, user_id, mfa_hash, return_to, expires_at, used_at, created_at) VALUES ($1, 'github', $2, $3, $4, $5, $6, $7, $8, $9, '/app', $10, $11, 1767225000)",
       "params": [
         "bf0a5b4911e9b9ef943d866e6662a6b2890acaa1d804ed365a0a24ef1eb3c408",
         "https://github.com",
         "1",
+        "u1",
         "ana@example.com",
         1,
+        null,
+        null,
+        null,
         1767226200,
         null
       ]
     },
     {
-      "sql": "INSERT INTO blok_auth_social_pending (token_hash, provider, issuer, subject, email, email_fixed, return_to, expires_at, used_at, created_at) VALUES ($1, 'github', $2, $3, $4, $5, '/app', $6, $7, 1767225000)",
+      "sql": "INSERT INTO blok_auth_social_pending (token_hash, provider, issuer, subject, account, email, email_fixed, challenge_id, user_id, mfa_hash, return_to, expires_at, used_at, created_at) VALUES ($1, 'github', $2, $3, $4, $5, $6, $7, $8, $9, '/app', $10, $11, 1767225000)",
       "params": [
         "c2fca679efead20a15ecec7994bf95d837964c1d824cbb3e42743084d6c93c98",
         "https://github.com",
         "2",
+        "u2",
         null,
         0,
+        null,
+        null,
+        null,
         1767226200,
         null
       ]
     },
     {
-      "sql": "INSERT INTO blok_auth_social_pending (token_hash, provider, issuer, subject, email, email_fixed, return_to, expires_at, used_at, created_at) VALUES ($1, 'github', $2, $3, $4, $5, '/app', $6, $7, 1767225000)",
+      "sql": "INSERT INTO blok_auth_social_pending (token_hash, provider, issuer, subject, account, email, email_fixed, challenge_id, user_id, mfa_hash, return_to, expires_at, used_at, created_at) VALUES ($1, 'github', $2, $3, $4, $5, $6, $7, $8, $9, '/app', $10, $11, 1767225000)",
       "params": [
         "a27749868ab7f43805e8b1bed7677c3765e231d8fd786817920ed42f10ac2fa4",
         "https://github.com",
         "3",
+        "u3",
         "x@example.com",
         1,
+        null,
+        null,
+        null,
         1767225599,
         null
       ]
     },
     {
-      "sql": "INSERT INTO blok_auth_social_pending (token_hash, provider, issuer, subject, email, email_fixed, return_to, expires_at, used_at, created_at) VALUES ($1, 'github', $2, $3, $4, $5, '/app', $6, $7, 1767225000)",
+      "sql": "INSERT INTO blok_auth_social_pending (token_hash, provider, issuer, subject, account, email, email_fixed, challenge_id, user_id, mfa_hash, return_to, expires_at, used_at, created_at) VALUES ($1, 'github', $2, $3, $4, $5, $6, $7, $8, $9, '/app', $10, $11, 1767225000)",
       "params": [
         "7691149582eab2784d767eec6c2180aa8a9826138a4bafad898d5c61defabbe0",
         "https://github.com",
         "4",
+        "u4",
         "x@example.com",
         1,
+        null,
+        null,
+        null,
         1767226200,
         5
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_social_pending (token_hash, provider, issuer, subject, account, email, email_fixed, challenge_id, user_id, mfa_hash, return_to, expires_at, used_at, created_at) VALUES ($1, 'github', $2, $3, $4, $5, $6, $7, $8, $9, '/app', $10, $11, 1767225000)",
+      "params": [
+        "04a95c0beb1f143d67c8f500e869a58a35a02db60eaa92c7f20131969ad3f91a",
+        "https://github.com",
+        "5",
+        "u5",
+        "x@example.com",
+        1,
+        null,
+        "usr_x",
+        "ae4dec1bd7ec35becc8fd012a4195f8949e29ed12e277b6a660d81e8a89dd10e",
+        1767226200,
+        null
       ]
     }
   ],
   "cases": [
     {
-      "name": "the address the provider named",
+      "name": "the address the provider named, and the account that waits",
       "input": {
         "pendingToken": "sp_fixed"
       },
       "expect": {
         "output": {
           "provider": "github",
+          "label": "GitHub",
+          "account": "u1",
           "email": "ana@example.com",
-          "returnTo": "/app"
+          "message": null
+        }
+      }
+    },
+    {
+      "name": "an error of the page is said in our words",
+      "input": {
+        "pendingToken": "sp_fixed",
+        "error": "invalid_code"
+      },
+      "expect": {
+        "output": {
+          "message": "The code is wrong or expired."
+        }
+      }
+    },
+    {
+      "name": "an unknown one never in the caller's",
+      "input": {
+        "pendingToken": "sp_fixed",
+        "error": "<b>"
+      },
+      "expect": {
+        "output": {
+          "message": "The sign-in did not work. Try again."
         }
       }
     },
@@ -69,7 +127,7 @@
       "name": "it is never replaced by a typed one",
       "input": {
         "pendingToken": "sp_fixed",
-        "email": "attacker@example.com"
+        "email": "another@example.com"
       },
       "expect": {
         "output": {
@@ -120,7 +178,81 @@
       }
     },
     {
-      "name": "a hold that is not live: sp_old",
+      "name": "the code made for this sign-in is tied to it",
+      "input": {
+        "pendingToken": "sp_open",
+        "challengeId": "lc_1"
+      },
+      "expect": {
+        "output": {
+          "email": "me@example.com"
+        },
+        "sql": [
+          {
+            "sql": "SELECT challenge_id FROM blok_auth_social_pending WHERE subject = $1",
+            "params": [
+              "2"
+            ],
+            "rows": [
+              {
+                "challenge_id": "lc_1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "reading it keeps the tie",
+      "input": {
+        "pendingToken": "sp_open"
+      },
+      "expect": {
+        "output": {
+          "email": "me@example.com"
+        },
+        "sql": [
+          {
+            "sql": "SELECT challenge_id FROM blok_auth_social_pending WHERE subject = $1",
+            "params": [
+              "2"
+            ],
+            "rows": [
+              {
+                "challenge_id": "lc_1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "another address needs a code of its own",
+      "input": {
+        "pendingToken": "sp_open",
+        "email": "other@example.com"
+      },
+      "expect": {
+        "output": {
+          "email": "other@example.com"
+        },
+        "sql": [
+          {
+            "sql": "SELECT challenge_id FROM blok_auth_social_pending WHERE subject = $1",
+            "params": [
+              "2"
+            ],
+            "rows": [
+              {
+                "challenge_id": null
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a hold that is not live, or waits for something else: sp_old",
       "input": {
         "pendingToken": "sp_old"
       },
@@ -129,7 +261,7 @@
       }
     },
     {
-      "name": "a hold that is not live: sp_used",
+      "name": "a hold that is not live, or waits for something else: sp_used",
       "input": {
         "pendingToken": "sp_used"
       },
@@ -138,7 +270,16 @@
       }
     },
     {
-      "name": "a hold that is not live: sp_none",
+      "name": "a hold that is not live, or waits for something else: sp_mfa",
+      "input": {
+        "pendingToken": "sp_mfa"
+      },
+      "expect": {
+        "error": "invalid_pending"
+      }
+    },
+    {
+      "name": "a hold that is not live, or waits for something else: sp_none",
       "input": {
         "pendingToken": "sp_none"
       },
@@ -147,7 +288,7 @@
       }
     },
     {
-      "name": "a hold that is not live: null",
+      "name": "a hold that is not live, or waits for something else: null",
       "input": {
         "pendingToken": null
       },
@@ -176,6 +317,12 @@
           "a@example.com",
           "b@example.com",
           "no"
+        ]
+      },
+      "challengeId": {
+        "enum": [
+          null,
+          "lc_1"
         ]
       }
     }

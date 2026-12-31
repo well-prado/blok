@@ -320,6 +320,15 @@ const AUTH_FILES: &[(&str, &str)] = auth_files![
     "nodes/v1/auth/social-confirm/social-confirm.contract.json",
     "nodes/v1/auth/social-confirm/social-confirm.mjs",
     "nodes/v1/auth/social-confirm/social-confirm.test.json",
+    "nodes/v1/auth/social-totp/social-totp.contract.json",
+    "nodes/v1/auth/social-totp/social-totp.mjs",
+    "nodes/v1/auth/social-totp/social-totp.test.json",
+    "nodes/v1/auth/social-cookie/social-cookie.contract.json",
+    "nodes/v1/auth/social-cookie/social-cookie.mjs",
+    "nodes/v1/auth/social-cookie/social-cookie.test.json",
+    "nodes/v1/auth/social-go/social-go.contract.json",
+    "nodes/v1/auth/social-go/social-go.mjs",
+    "nodes/v1/auth/social-go/social-go.test.json",
     "nodes/v1/auth/social-providers/social-providers.contract.json",
     "nodes/v1/auth/social-providers/social-providers.mjs",
     "nodes/v1/auth/social-providers/social-providers.test.json",
@@ -327,9 +336,11 @@ const AUTH_FILES: &[(&str, &str)] = auth_files![
     "workflows/v1/auth/social-start/social-start.json",
     "workflows/v1/auth/social-callback/social-callback.json",
     "workflows/v1/auth/social-email/social-email.json",
+    "workflows/v1/auth/social-code-page/social-code-page.json",
     "workflows/v1/auth/social-confirm/social-confirm.json",
     "workflows/v1/auth/social-totp/social-totp.json",
     "templates/auth/social.html",
+    "templates/auth/social-code.html",
     // --with tenants (each tenant has its own users); its other files are AUTH_TENANT_FILES
     "migrations/blok_auth_tenants.sql",
     "migrations/blok_auth_tenants_unique.postgres.sql",
@@ -1654,13 +1665,13 @@ mod tests {
                 }
             }
         }
-        // sql + drizzle: auth 39 nodes x2 (10 of them the OpenID Connect provider's, 5 of social), and
+        // sql + drizzle: auth 40 nodes x2 (10 of them the OpenID Connect provider's, 6 of social), and
         // the other 24 again x2 with tenants; sql: billing, webhooks; notifications 5 nodes;
         // sql + nats: queue x2; sql + drizzle: teams x2; ledger 5 nodes x2; audit 5 nodes x2;
         // flags 3 nodes x2; privacy 3 nodes x2; approvals 5 nodes x2; agent 9 nodes x12.
         assert_eq!(
             host_sql_variants,
-            78 + 48 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6 + 10 + 108
+            80 + 48 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6 + 10 + 108
         );
     }
 

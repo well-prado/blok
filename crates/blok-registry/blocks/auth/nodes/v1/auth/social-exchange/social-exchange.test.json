@@ -270,6 +270,7 @@
           "jwks": null,
           "profile": {
             "sub": "583231",
+            "login": "octo",
             "email": "octo@example.com",
             "emailVerified": true,
             "hd": null
@@ -575,6 +576,7 @@
           "idToken": null,
           "profile": {
             "sub": "108",
+            "login": null,
             "email": "ana@gmail.com",
             "emailVerified": true,
             "hd": null

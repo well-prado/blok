@@ -26,8 +26,8 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 ### Added
 
 - **Sign in with Google and GitHub: `blokctl add block @blok/auth --db sql --with social` (CLOUD-661)**, in `@blok/auth` 3.7.0. A page with the buttons at `/auth/social`, PKCE, `state` and `nonce`, the session in the `blok_session` cookie, and
-  the users in the app's own database. The connection `social` holds the two clients, and the way back is the app's own `BLOK_PUBLIC_URL`. An account joins a person who already has its e-mail by itself only when the provider answers for that
-  mailbox (Google, for `@gmail.com` and Workspace); any other proves it with a code sent there. A GitHub account that shares no e-mail is asked for one. An app that has the block changes nothing: `blokctl upgrade` brings no new route, table or
+  the users in the app's own database. The connection `social` holds the two clients, and the way back is the app's own `BLOK_PUBLIC_URL`. A new account joins the person who has its e-mail, or makes one, by itself only when the provider answers for that
+  mailbox (Google, for `@gmail.com` and Workspace); any other proves it with a code sent there, made for that very sign-in. The runs store no value (`neverStore`), and on https the cookies of a sign-in under way have the `__Host-` prefix. A GitHub account that shares no e-mail is asked for one. An app that has the block changes nothing: `blokctl upgrade` brings no new route, table or
   error to it. See [the guide](docs/guides/social-sign-in.md).
 - **`"neverStore": true` on a workflow or a step: its values are stored nowhere (BLOK-750, ADR 0083)**: not the request, the answer, what steps return, an error's text nor
   what nodes log. State, times, sizes and error codes stay, and the caller gets everything. On a workflow, a run that a crash cuts short is not resumed (`input_not_kept`), and an

@@ -8,8 +8,9 @@ use blok_domain::{BlokError, ErrorCategory};
 use blok_registry::{
     BlockInstallManifest, BlockTemplate, BuiltinCatalogFetcher, HttpRegistryClient,
     HttpRegistryConfig, LocalDirFetcher, PackageFetcher, PackageRef, add_block, block_features,
-    builtin_block_catalog, feature_access, find_builtin_block, install_package, installed_features,
-    load_publishable_dir, remove_block, upgrade_block, with_features,
+    builtin_block_catalog, feature_access, feature_verify_allow, find_builtin_block,
+    install_package, installed_features, load_publishable_dir, remove_block, upgrade_block,
+    with_features,
 };
 
 use crate::commands::blueprint::block_adapter;
@@ -144,6 +145,7 @@ pub fn cmd_add_block_with(
     let routes = routes_to_name(project_dir, &files, access, &command)?;
     let report = add_block(project_dir, &template, adapter, force)?;
     let named = name_rule(project_dir, &routes, access)?;
+    accept_findings(project_dir, &all.slug, with)?;
     let mut access_note = add_feature_access(project_dir, &all.slug, with)?;
     let loaded = load_after_rules(project_dir, &mut access_note)?;
     let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
@@ -221,6 +223,7 @@ fn add_features(
     let routes = routes_to_name(project_dir, &files, access, &command)?;
     let report = upgrade_block(project_dir, &all.slug, &template)?;
     let named = name_rule(project_dir, &routes, access)?;
+    accept_findings(project_dir, &all.slug, &new)?;
     let mut access_note = add_feature_access(project_dir, &all.slug, &new)?;
     let loaded = load_after_rules(project_dir, &mut access_note)?;
     let _ = write_dynamic_workflow_schema(project_dir, &loaded.contracts);
@@ -250,6 +253,26 @@ fn add_features(
         &loaded.contracts,
     ));
     Ok(out)
+}
+
+/// Accepts in blok.json `verifyAllow` what `blokctl check` would say of the new features' workflows
+/// that they do on purpose.
+fn accept_findings(project_dir: &Path, slug: &str, with: &[String]) -> Result<(), BlokError> {
+    let meant = feature_verify_allow(slug, with);
+    if meant.is_empty() {
+        return Ok(());
+    }
+    let mut project = BlokProjectConfig::load(project_dir)?;
+    for (workflow, rule) in meant {
+        let rules = project
+            .verify_allow
+            .entry((*workflow).to_owned())
+            .or_default();
+        if !rules.iter().any(|r| r == rule) {
+            rules.push((*rule).to_owned());
+        }
+    }
+    project.save(project_dir)
 }
 
 /// Writes the access rules the new features' routes name into blok.json (ADR 0060), keeping a rule
