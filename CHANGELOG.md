@@ -11,6 +11,10 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.50] — 2026-12-31
+
+A security fix for apps with `@blok/auth` that let people sign up with a password.
+
 ### Upgrade
 
 - **Every app with `@blok/auth` on `--db sql`: run `blokctl upgrade`, then deploy (BLOK-755)**. An app that does not stays exposed. `@blok/auth` 3.7.1 adds no migration and no new error.
