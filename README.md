@@ -306,7 +306,7 @@ The Dockerfile builds each compiled language in its own stage and ships only the
 | `blokctl new node` / `new workflow` | Scaffold a node (contract, handler and `<name>.test.json`) or an HTTP workflow |
 | `blokctl test` | Run every node's own tests (`<name>.test.json`) in its language's worker, on a fresh database |
 | `blokctl check` / `doctor` | Check workflows against contracts; check runtimes and package integrity |
-| `blokctl dev` | Development server: routes, OpenAPI, MCP, Studio, SQLite, reload on save; `--vm` runs Node.js and Bun in a microVM |
+| `blokctl dev` | Development server: routes, OpenAPI, MCP, Studio, SQLite, reload on save; `--vm` runs every language's workers in a microVM |
 | `blokctl run <id>` | Run one node or workflow once, without a server |
 | `blokctl serve` | Production server: JWT auth, Postgres, durable workers, graceful drain |
 | `blokctl runtime list` | Show which language runtimes this machine has |
