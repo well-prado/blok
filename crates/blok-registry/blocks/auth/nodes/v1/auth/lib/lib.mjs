@@ -191,6 +191,7 @@ export const CLAIMED_JUST_NOW = "This account was just confirmed by e-mail; for 
  * person) waits, and then finds the session opened here among those to end. One already gone opens none.
  */
 export async function holdPasskey(ctx, userId, credentialId) {
+  await stillUnproven(ctx, userId); // First, as in claimEmail: two sign-ins never wait for each other.
   const { rowsAffected } = await ctx.sql(
     "UPDATE blok_auth_passkeys SET last_used_at = last_used_at WHERE credential_id = $1 AND user_id = $2",
     [String(credentialId), userId],

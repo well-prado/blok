@@ -42,7 +42,9 @@ A workflow of your own that calls these nodes passes what the block's own workfl
 | `auth/oauth-authorize@1`, `auth/oauth-device-approve@1` | `"sessionId": "${auth.claims.sid}"` | For those 20 minutes the person is sent to sign in, and signing in again does not help. |
 
 `sid` is the session an access token belongs to. The `dev:` sessions of `blokctl dev` have none: to try single sign-on
-right after an e-mail is proved, run it with `BLOK_JWT_SECRET` set.
+right after an e-mail is proved, run it with `BLOK_JWT_SECRET` set. An app that issues access tokens of its own,
+without `sid`, must not have its sign-in page send a person already signed in straight back during those 20 minutes: the
+browser would go back and forth.
 
 "Continue with Google" and "Continue with GitHub" are `--with social`: [sign in with Google and GitHub](social-sign-in.md).
 

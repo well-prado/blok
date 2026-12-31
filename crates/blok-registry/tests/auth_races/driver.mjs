@@ -185,6 +185,25 @@ async function authenticatorRace() {
   }
 }
 
+/** A passkey and the e-mail given together, as the e-mail is proved elsewhere: both steps end. */
+async function passkeyWithEmail() {
+  const input = { userId: "usr_a", email: "ana@example.com", credentialId: "pk" };
+  const end = () => claim(two);
+  for (let cut = 0, last = 1; cut <= last; cut += 1) {
+    await reset();
+    let ending;
+    const pause = async (n) => {
+      if (n === cut) ending = await startAndSettle(two, end);
+    };
+    const mine = await step(one, issue, input, { ...at(NOW), pause }).catch((err) => ({ failed: err.message, lists: cut + 1 }));
+    last = Math.max(last, mine.lists);
+    ending ??= await startAndSettle(two, end);
+    const other = await ending.promise.catch((err) => ({ failed: err.message }));
+    const ended = (mine.output || mine.error === "unknown_user") && other.output;
+    check(Boolean(ended), `a passkey with the e-mail | point ${cut}: ${mine.failed ?? mine.error ?? "ok"}, ${other.failed ?? other.error ?? "ok"}`);
+  }
+}
+
 /** What must keep working: a chain of renewals, two at once, and a stolen token's replay. */
 async function everyday(name, node, input, tokenOf, first, keeps) {
   const run = (conn, presented, seconds, pause) => step(conn, node, input(presented), { ...at(seconds), keeps, pause });
@@ -263,6 +282,7 @@ async function alreadyMissed() {
 try {
   await races();
   await authenticatorRace();
+  await passkeyWithEmail();
   await everyday("a session", refresh, (refreshToken) => ({ refreshToken }), (o) => o.refreshToken, "rt_live", REFUSED.refresh);
   await everyday("a client's token", token, (refreshToken) => oauth({ grantType: "refresh_token", refreshToken }), (o) => o.refresh_token, "ort_live", REFUSED.token);
   await alreadyMissed();
