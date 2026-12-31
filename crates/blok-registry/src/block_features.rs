@@ -401,7 +401,7 @@ mod tests {
             let file = format!("workflows/v1/auth/{name}/{name}.json");
             assert!(social.contains(&file), "{file} missing");
         }
-        assert!(feature_verify_allow("auth", &["code".to_owned()]).is_empty());
+        assert_eq!(feature_verify_allow("auth", &["code".to_owned()]), []);
         assert_eq!(installed_features("auth", &paths(&["code"])), vec!["code"]);
         let auth = find_builtin_block("auth").unwrap();
         let both = ["social".to_owned(), "tenants".to_owned()];
