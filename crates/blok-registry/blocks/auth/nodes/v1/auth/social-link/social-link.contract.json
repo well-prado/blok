@@ -1,0 +1,172 @@
+{
+  "id": "auth/social-link@1",
+  "description": "Says which user a checked Google or GitHub account is: the one it was linked to, else the user of its e-mail (a new passwordless one when nobody has it) when the provider answers for that mailbox (Google: @gmail.com, or a Workspace account, claim hd). For any other e-mail nothing is made or linked yet: confirm is email, and pendingToken holds the sign-in until the code sent there is typed (auth/social-confirm@1). confirm is address when the account brings no verified e-mail, and totp when the user has two-factor on: pendingToken then waits for auth/social-totp@1. Give claims (jwt/verify@1's) with the nonce, or profile.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "provider": {
+        "type": "string",
+        "enum": [
+          "google",
+          "github"
+        ]
+      },
+      "issuer": {
+        "type": "string"
+      },
+      "claims": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "jwt/verify@1's claims, for a provider that answers an id_token."
+      },
+      "nonce": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "profile": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "The person, when the provider answers no id_token.",
+        "properties": {
+          "sub": {
+            "type": "string"
+          },
+          "login": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The account's name at the provider, to show it to the person."
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "emailVerified": {
+            "type": "boolean"
+          },
+          "hd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "sub",
+          "login",
+          "email",
+          "emailVerified",
+          "hd"
+        ],
+        "additionalProperties": false
+      },
+      "returnTo": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 512
+      },
+      "allowSignup": {
+        "type": "boolean",
+        "description": "false: only people who already have an account come in (default true)."
+      }
+    },
+    "required": [
+      "provider",
+      "issuer"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "userId": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "email": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "created": {
+        "type": "boolean"
+      },
+      "linked": {
+        "type": "boolean",
+        "description": "true when this sign-in linked the account to the user."
+      },
+      "confirm": {
+        "enum": [
+          null,
+          "email",
+          "address",
+          "totp"
+        ]
+      },
+      "pendingToken": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "userId",
+      "email",
+      "created",
+      "linked",
+      "confirm",
+      "pendingToken"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_identity",
+    "unknown_user"
+  ],
+  "errorMeanings": {
+    "invalid_identity": "The provider's answer is not for this sign-in, or the account was linked to another user at the same moment.",
+    "unknown_user": "No user has this e-mail and allowSignup is false, or the linked user is gone."
+  },
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "auth/oidc-link@1",
+      "auth/mfa-pending@1",
+      "db/query@1",
+      "db/write@1"
+    ],
+    "why": "auth/oidc-link@1 takes the claims of an OpenID Connect provider and links at once; this one also takes GitHub's profile and an account with no e-mail, and holds the sign-in for a code sent by e-mail or for the second factor."
+  },
+  "properties": [
+    {
+      "name": "a sign-in that waits names no user and links nothing",
+      "holds": "(output.confirm == null) == (output.userId != null) && (output.confirm == null || (!output.linked && !output.created && output.pendingToken != null))"
+    },
+    {
+      "name": "GitHub's word for an e-mail never makes or links an account",
+      "holds": "input.provider != \"github\" || (!output.linked && !output.created)"
+    }
+  ]
+}

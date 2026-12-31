@@ -1,0 +1,102 @@
+{
+  "id": "auth/social-providers@1",
+  "description": "Which of Google and GitHub the app signs people in with, to draw their buttons: name, label, mode (own, or test for the platform's test sign-in) and href, the address of the button. message says in words what went wrong last time, from the error /auth/social was opened with. Never a client id or a secret.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "returnTo": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 512,
+        "description": "A path of this site to land on after sign-in; anything else is left out."
+      },
+      "error": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 64
+      }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "providers": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "own",
+                "test"
+              ]
+            },
+            "href": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "label",
+            "mode",
+            "href"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "test": {
+        "type": "boolean"
+      },
+      "message": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "providers",
+      "test",
+      "message"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [],
+  "effects": [],
+  "connections": {
+    "social": {
+      "provider": "social",
+      "optional": true
+    }
+  },
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "data/map@1"
+    ],
+    "why": "Reads the social connection, which a workflow cannot, and answers no value of it."
+  },
+  "properties": [
+    {
+      "name": "an error is said in words of ours, never in the caller's",
+      "holds": "output.message == null || !contains(output.message, \"<\")"
+    }
+  ]
+}

@@ -1,0 +1,108 @@
+{
+  "id": "auth/social-totp@1",
+  "description": "The second factor of a Google or GitHub sign-in that auth/social-link@1 or auth/social-confirm@1 held: the user's authenticator code or a recovery code links the account and opens the session auth/issue-session@1 opens. Each try spends one of five; the hold lives five minutes and opens one session.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "pendingToken": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 200,
+        "description": "The token auth/social-link@1 or auth/social-confirm@1 answered for the second factor (cookie blok_social_mfa)."
+      },
+      "totpCode": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 11,
+        "description": "The authenticator code, or one of the user's recovery codes."
+      }
+    },
+    "required": [],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "userId": {
+        "type": "string"
+      },
+      "token": {
+        "type": "string"
+      },
+      "expiresIn": {
+        "type": "integer"
+      },
+      "refreshToken": {
+        "type": "string"
+      },
+      "returnTo": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "userId",
+      "token",
+      "expiresIn",
+      "refreshToken",
+      "returnTo"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_identity",
+    "invalid_pending",
+    "invalid_totp",
+    "totp_required",
+    "unknown_user"
+  ],
+  "keepsWrites": [
+    "totp_required",
+    "invalid_totp"
+  ],
+  "errorMeanings": {
+    "invalid_identity": "The provider's answer is not for this sign-in, or the account was linked to another user at the same moment.",
+    "invalid_pending": "The held sign-in is unknown, expired, finished or waits for another code.",
+    "invalid_totp": "The totpCode is wrong or was already used (a try is spent); the sign-in stays held for its other tries.",
+    "totp_required": "No totpCode was given (a try is spent).",
+    "unknown_user": "No user has this e-mail and allowSignup is false, or the linked user is gone."
+  },
+  "effects": [
+    "db"
+  ],
+  "connections": {
+    "jwt": {
+      "provider": "jwt",
+      "optional": true
+    },
+    "totp-key": {
+      "provider": "secret",
+      "optional": true
+    }
+  },
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "auth/mfa-verify@1",
+      "auth/issue-session@1",
+      "db/write@1"
+    ],
+    "why": "auth/mfa-verify@1 opens the session and knows nothing of the account that waits; here the account is linked after the code is accepted and before the session opens, in one step."
+  },
+  "properties": [
+    {
+      "name": "a session only with a second factor",
+      "holds": "input.totpCode != null && output.expiresIn == 900 && contains(output.refreshToken, \"rt_\")"
+    }
+  ]
+}

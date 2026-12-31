@@ -53,7 +53,7 @@ once real apps used them:
   (`password_hash` = `!`, which no password verifies). It never decides *whether* the caller may sign
   in: the step before it does (a code, a link, a provider, a passkey). It is not a route by itself, and
   `blokctl check` users should see it only behind such a step.
-- Sign-in modes are opt-in at eject: `blokctl add block @blok/auth --with code,magic-link,api-keys,totp,oidc,passkeys`
+- Sign-in modes are opt-in at eject: `blokctl add block @blok/auth --with code,magic-link,api-keys,totp,oidc,social,passkeys`
   (`upgrade block` keeps the features the app already has, so an upgrade adds no route; `memory`
   refuses features). On a block already ejected, `add block --with <feature>` adds that feature's
   files by the same 3-way merge as `upgrade block`, keeping the adapter, the features and the edits

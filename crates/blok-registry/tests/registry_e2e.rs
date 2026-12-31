@@ -338,7 +338,7 @@ fn auth_upgrade_from_2_4_adds_migrations_and_issue_session_but_no_new_route() {
     .unwrap();
     assert_eq!(
         (report.from_version.as_str(), report.to_version.as_str()),
-        ("2.4.0", "3.6.1")
+        ("2.4.0", "3.7.0")
     );
     assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
     for added in [

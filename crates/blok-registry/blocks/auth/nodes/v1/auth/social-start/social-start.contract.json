@@ -1,0 +1,115 @@
+{
+  "id": "auth/social-start@1",
+  "description": "Starts a sign-in with Google or GitHub: answers the provider's address for the authorization code flow with PKCE (S256), a state and a nonce, and keeps them ten minutes for auth/social-exchange@1. The social connection holds google.clientId, google.clientSecret, github.clientId and github.clientSecret; the address to register at the provider is <this app>/auth/social/<provider>/callback. mode is test when the platform's test sign-in answers instead of a client of the app's own. Send the browser to url.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "provider": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 32,
+        "description": "google or github."
+      },
+      "returnTo": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 512,
+        "description": "A path of this site to land on after sign-in (/app); never another origin."
+      },
+      "publicUrl": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 2048,
+        "description": "This app's own address (BLOK_PUBLIC_URL). The provider sends the browser back there and nowhere else."
+      },
+      "host": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 260,
+        "description": "The request's Host header, used only without publicUrl and only when it is this computer (localhost), as under blokctl dev."
+      }
+    },
+    "required": [
+      "provider"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string"
+      },
+      "state": {
+        "type": "string"
+      },
+      "mode": {
+        "type": "string",
+        "enum": [
+          "own",
+          "test"
+        ]
+      },
+      "expiresIn": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "url",
+      "state",
+      "mode",
+      "expiresIn"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_input",
+    "social_not_configured",
+    "unknown_provider"
+  ],
+  "errorMeanings": {
+    "social_not_configured": "The app does not know its own address (BLOK_PUBLIC_URL), or an address in the social connection is not one.",
+    "unknown_provider": "The app does not sign people in with this provider: its client is not in the social connection."
+  },
+  "effects": [
+    "db"
+  ],
+  "connections": {
+    "social": {
+      "provider": "social",
+      "optional": true
+    }
+  },
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "auth/oidc-start@1",
+      "url/build@1",
+      "crypto/random@1",
+      "db/write@1"
+    ],
+    "why": "auth/oidc-start@1 needs an OpenID Connect provider and an address typed for each; GitHub's sign-in is not OpenID Connect, and here the way back comes from the app's own address."
+  },
+  "properties": [
+    {
+      "name": "the browser goes out with PKCE and the state answered",
+      "holds": "contains(output.url, \"code_challenge_method=S256\") && contains(output.url, output.state)"
+    },
+    {
+      "name": "the way back is this app's own address, whatever the Host header says",
+      "holds": "contains(output.url, \"redirect_uri=https%3A%2F%2Fapp.example%2Fauth%2Fsocial%2F\") || (input.publicUrl == null && contains(output.url, \"redirect_uri=http%3A%2F%2Flocalhost%3A3000%2Fauth%2Fsocial%2F\"))"
+    }
+  ]
+}
