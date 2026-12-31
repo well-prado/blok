@@ -6,6 +6,17 @@
 //! side, identical changes merge, and only different edits to the same base span conflict.
 //! Inserting or deleting lines therefore never shifts the rest of the file into a conflict.
 
+/// The lines around a conflict that [`merge_three_way`] leaves for the developer.
+const MARKER_YOURS: &str = "<<<<<<< yours";
+const MARKER_UPSTREAM: &str = ">>>>>>> upstream";
+
+/// Whether `content` still has a conflict that [`merge_three_way`] left in it.
+pub fn has_conflict_markers(content: &str) -> bool {
+    content
+        .lines()
+        .any(|line| line == MARKER_YOURS || line == MARKER_UPSTREAM)
+}
+
 /// Outcome of merging an ejected block file against an upstream block update.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeOutcome {
@@ -140,11 +151,11 @@ impl MergedLines {
             self.push(ours);
         } else {
             self.had_conflicts = true;
-            self.lines.push("<<<<<<< yours".to_owned());
+            self.lines.push(MARKER_YOURS.to_owned());
             self.push(ours);
             self.lines.push("=======".to_owned());
             self.push(theirs);
-            self.lines.push(">>>>>>> upstream".to_owned());
+            self.lines.push(MARKER_UPSTREAM.to_owned());
         }
     }
 }
@@ -227,6 +238,14 @@ mod tests {
         let out = merge_three_way(base, ours, theirs);
         assert!(!out.had_conflicts, "unexpected conflict:\n{}", out.content);
         out.content
+    }
+
+    #[test]
+    fn conflict_markers_are_found_until_resolved() {
+        let merged = merge_three_way("a\nb\nc\n", "a\nX\nc\n", "a\nZ\nc\n");
+        assert!(merged.had_conflicts && has_conflict_markers(&merged.content));
+        assert!(!has_conflict_markers("a\nX\nc\n"));
+        assert!(!has_conflict_markers("say(\"<<<<<<< yours\")\n=======\n"));
     }
 
     #[test]

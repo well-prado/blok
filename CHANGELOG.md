@@ -11,6 +11,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Added
+
+- **`blokctl doctor` warns when an official block lacks a security fix (BLOK-756)**: which block, what was fixed and in which version, and the command to run. When you changed files of that block it says that it
+  cannot be sure, and which files to look at. It also names the files an upgrade left with a conflict, where a fix may not be in yet. The warnings show when `doctor` fails for another reason too, and never
+  make it fail. It asks no server: it knows the fixes released up to the version of the `blokctl` you run. See [the guide](docs/guides/catalog.md#security-fixes).
+
 ## [3.0.0-beta.50] — 2026-12-31
 
 A security fix for apps with `@blok/auth` that let people sign up with a password.
