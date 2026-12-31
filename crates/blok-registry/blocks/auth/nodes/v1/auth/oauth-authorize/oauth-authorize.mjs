@@ -4,7 +4,7 @@
 // with a single-use 60-second code (PKCE S256 required, `plain` refused), the same URI with an
 // OAuth error, or this app's sign-in page when nobody is signed in. It never makes a user: only a
 // person already signed in to this app gets a code.
-import { fail, isLocalPath, nowSeconds, sha256, userById } from "../lib/lib.mjs";
+import { claimedJustNow, fail, isLocalPath, nowSeconds, sha256, userById } from "../lib/lib.mjs";
 import { CODE_TTL_SECONDS, clientById, isPkceText, knownScopes, newCode, oauthConfig } from "../lib/oauth.mjs";
 
 /** A path of this site to send a visitor who must sign in (/login), never another origin. */
@@ -47,12 +47,13 @@ export default async function execute(input, ctx) {
   }
   const scopes = knownScopes(input.scope);
   const prompts = String(input.prompt ?? "").split(/\s+/).filter(Boolean);
+  const now = nowSeconds(ctx);
   const user = input.subject ? await userById(ctx, String(input.subject)) : null;
-  if (!user) {
+  // A session from before the person proved the e-mail is over, though its access token still works.
+  if (!user || (await claimedJustNow(ctx, user.id, now, input.sessionId))) {
     if (prompts.includes("none")) return back({ error: "login_required" });
     return { location: `${loginPath}?returnTo=${encodeURIComponent(authorizeAgain(input))}`, outcome: "login" };
   }
-  const now = nowSeconds(ctx);
   const code = newCode();
   await ctx.sql(
     "INSERT INTO blok_oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, nonce, scope, auth_time, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",

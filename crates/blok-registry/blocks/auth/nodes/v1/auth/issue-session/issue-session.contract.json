@@ -23,6 +23,10 @@
           "null"
         ],
         "description": "The authenticator code, or one of the user's recovery codes, for a user with TOTP on."
+      },
+      "credentialId": {
+        "type": ["string", "null"],
+        "description": "${verified.credentialId} of auth/passkey-verify@1, when a passkey proved who the user is: no session opens if that passkey was deleted since (unknown_user)."
       }
     },
     "additionalProperties": false
@@ -59,7 +63,7 @@
   ],
   "errorMeanings": {
     "invalid_input": "Neither userId nor a valid email was given, or userId is empty.",
-    "unknown_user": "No user has that id or e-mail (and createIfMissing was not set), or the id and e-mail name different users.",
+    "unknown_user": "No user has that id or e-mail (and createIfMissing was not set), the id and e-mail name different users, or the user no longer has the passkey credentialId.",
     "totp_required": "The user has TOTP on and no totpCode was given.",
     "invalid_totp": "The totpCode is wrong or was already used."
   },

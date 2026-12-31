@@ -80,6 +80,7 @@
         "codeChallengeMethod": "${request.query.code_challenge_method}",
         "prompt": "${request.query.prompt}",
         "subject": "${auth.subject}",
+        "sessionId": "${auth.claims.sid}",
         "loginPath": "/login"
       },
       "connect": {

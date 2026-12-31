@@ -2,7 +2,7 @@
 // A person signed in to this app looks up a device's user code (decision null) and approves or
 // denies it. An approval from another network than the device's must be confirmed
 // (`other_network` until confirmOtherNetwork is true): the device-code phishing pattern.
-import { fail, nowSeconds } from "../lib/lib.mjs";
+import { claimedJustNow, fail, nowSeconds } from "../lib/lib.mjs";
 import { clientById, normalizeUserCode, oauthConfig } from "../lib/oauth.mjs";
 
 export default async function execute(input, ctx) {
@@ -24,6 +24,10 @@ export default async function execute(input, ctx) {
   if (input.decision !== "approve" && input.decision !== "deny") fail("invalid_input", "decision is approve or deny.");
   if (input.decision === "approve" && otherNetwork && input.confirmOtherNetwork !== true) {
     fail("other_network", "This code was asked for from another network: approve only a device you are using now.");
+  }
+  // A session from before the person proved the e-mail is over, though its access token still works.
+  if (input.decision === "approve" && (await claimedJustNow(ctx, String(input.subject), now, input.sessionId))) {
+    fail("unauthenticated", "This account was just confirmed by e-mail; sign in again to approve a device.");
   }
   const status = input.decision === "approve" ? "approved" : "denied";
   const { rowsAffected } = await ctx.sql(

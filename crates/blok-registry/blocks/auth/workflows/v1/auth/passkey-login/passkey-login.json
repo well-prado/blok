@@ -92,7 +92,8 @@
       "node": "auth/issue-session@1",
       "if": "${mfa.required} == false",
       "inputs": {
-        "userId": "${verified.userId}"
+        "userId": "${verified.userId}",
+        "credentialId": "${verified.credentialId}"
       },
       "connect": {
         "jwt": "jwt",

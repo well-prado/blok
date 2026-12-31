@@ -51,5 +51,5 @@ export default async function execute(input, ctx) {
     }
     fail("invalid_refresh_token", "Sign in again.");
   }
-  return { userId: user.id, token: accessToken(ctx, user, now), expiresIn: ACCESS_TTL_SECONDS, refreshToken };
+  return { userId: user.id, token: accessToken(ctx, user, now, old.family_id), expiresIn: ACCESS_TTL_SECONDS, refreshToken };
 }
