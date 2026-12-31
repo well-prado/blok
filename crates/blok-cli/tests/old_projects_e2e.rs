@@ -176,7 +176,9 @@ async fn runs_as_it_is(dir: &Path, probes: &[Probe]) -> Result<(), String> {
 /// `blokctl upgrade` moves it to this release with no conflict, and it still runs.
 async fn upgrades_cleanly(dir: &Path, probes: &[Probe]) -> Result<(), String> {
     let out = blokctl(dir, &["upgrade", "--no-self", "--skip-connectors"])?;
-    if out.contains("CONFLICT") {
+    // A release note (`    - [Upgrade] ..`) may quote the word: only what the upgrade itself says counts.
+    let conflict = |line: &str| line.contains("CONFLICT") && !line.starts_with("    - [");
+    if out.lines().any(conflict) {
         return Err(format!("`blokctl upgrade` left conflicts:\n{out}"));
     }
     let config: Value =
