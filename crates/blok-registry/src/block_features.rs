@@ -449,7 +449,7 @@ mod tests {
             .map(|f| f.name.to_owned())
             .collect();
         assert_eq!(
-            paths(&[]).len() + 10 + 10 + 13 + 16 + 18 + 21 + 46 + 38,
+            paths(&[]).len() + 10 + 10 + 13 + 16 + 18 + 21 + 46 + 39,
             paths(&all.iter().map(String::as_str).collect::<Vec<_>>()).len()
         );
     }
