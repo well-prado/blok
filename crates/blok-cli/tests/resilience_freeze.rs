@@ -329,3 +329,37 @@ async fn a_run_another_replica_took_meanwhile_is_left_to_it() {
     let (_, taken, _) = frozen_mid_run("freeze-taken", true).await;
     assert_eq!(taken, 2);
 }
+
+/// BLOK-765: a pause longer than a short lease, and too short for the process to notice it was
+/// away. Three runs, each at another moment of its lease, go on where they were.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "about 15 seconds: scripts/resilience/run.sh freeze short_pause"]
+async fn a_short_pause_past_a_short_lease_stops_no_run() {
+    let pg = Pg::init("freeze-short");
+    let db = Db::connect(&pg.url).await;
+    db.create_charges().await;
+    let dir = resilience_common::project("freeze-short", &[]).await;
+    let env = [("BLOK_RUN_LEASE_MS", "3000")];
+    let app = Replica::start_with(&dir, &pg.url, PORTS[0], &env).await;
+    let mut runs = Vec::new();
+    for order in ["a", "b", "c"] {
+        let base = app.base.clone();
+        runs.push(tokio::spawn(async move { pay(&base, order, 6_000).await }));
+        assert_eq!(db.wait_for(CHARGED, &[json!(order)], 1, 10).await, 1);
+        tokio::time::sleep(Duration::from_millis(330)).await;
+    }
+    signal(&app, "-STOP");
+    tokio::time::sleep(Duration::from_millis(2_700)).await;
+    signal(&app, "-CONT");
+    for run in runs {
+        let answer = run.await.unwrap();
+        assert_eq!(answer.status, 200, "{answer:?}\n{}", app.log());
+    }
+    for order in ["a", "b", "c"] {
+        assert_eq!(charges(&db, order).await, once(), "{order}\n{}", app.log());
+    }
+    let taken = "SELECT MAX(generation) AS n FROM blok_runs";
+    assert_eq!(db.count(taken, vec![]).await, 1, "{}", app.log());
+    let twice = started_twice(&db).await;
+    assert!(twice.is_empty(), "{twice:?}");
+}
