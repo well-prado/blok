@@ -11,6 +11,14 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.51] — 2027-01-01
+
+Sign in with Apple, queries that say which columns are never null, a `doctor` that warns about missing security fixes, and stops that reach workflows called by another.
+
+### Upgrade
+
+- **Nothing to do by hand.** No migration and no new error. In an app with `@blok/auth --with social`, `blokctl upgrade` adds the route `POST /auth/social/apple/callback`; the Apple button shows only once you add its key.
+
 ### Added
 
 - **A query says which of its columns are never null (BLOK-747)**: `-- blok:not-null subscriber, total` in the comments at the top of `queries/<name>.sql`, for what the
