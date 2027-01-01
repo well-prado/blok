@@ -757,6 +757,9 @@ mod tests {
         /// What `finished_steps` answers, and how many times each was asked.
         finished: Vec<(String, Value)>,
         asked: Mutex<(u32, Vec<String>)>,
+        /// How many renewals go unanswered before `taken` answers; none answers without it.
+        busy: Mutex<u32>,
+        taken: Option<bool>,
     }
 
     #[async_trait]
@@ -764,9 +767,18 @@ mod tests {
         async fn start_run(&self, record: &RunRecord) -> Result<RunLease, BlokError> {
             Ok(record.lease.clone())
         }
-        /// A store that stops answering renewals.
+        /// A store that is too busy to answer renewals.
         async fn renew_lease(&self, _: &Fence, _: u64) -> Result<bool, BlokError> {
-            std::future::pending().await
+            let answer = {
+                let mut busy = self.busy.lock().unwrap();
+                let answer = self.taken.filter(|_| *busy == 0);
+                *busy = busy.saturating_sub(1);
+                answer
+            };
+            match answer {
+                Some(taken) => Ok(!taken),
+                None => std::future::pending().await,
+            }
         }
         async fn get_run(&self, _: &str) -> Result<Option<RunRecord>, BlokError> {
             Ok(None)
@@ -1004,8 +1016,9 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_run_whose_renewals_go_unanswered_stops_before_its_lease_expires() {
+    /// A run of one step that takes a second, under a lease of 300 ms: how it ended, how long it
+    /// took, and whether its step finished.
+    async fn slow_run(store: Writes) -> (Result<Value, BlokError>, Duration, bool) {
         use blok_domain::{JsonSchema, NodeContract};
         let empty = || JsonSchema::object(std::collections::BTreeMap::new(), vec![]);
         let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1022,7 +1035,7 @@ mod tests {
         let (engine, _) = crate::EngineBuilder::new()
             .node(Arc::new(slow))
             .workflow("t/run@1", wf)
-            .journal(Arc::new(Writes::default()))
+            .journal(Arc::new(store))
             .run_lease_ms(300)
             .build()
             .unwrap();
@@ -1035,6 +1048,29 @@ mod tests {
             .call_with_options("t/run@1", json!({}), options)
             .await;
         let took = start.elapsed();
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let finished = finished.load(std::sync::atomic::Ordering::SeqCst);
+        (out, took, finished)
+    }
+
+    /// BLOK-765: past the stop margin the journal is asked once more, and its answer decides.
+    #[tokio::test]
+    async fn a_run_whose_store_was_busy_past_the_margin_goes_on_unless_it_was_taken() {
+        let busy = |taken| Writes {
+            busy: Mutex::new(1),
+            taken: Some(taken),
+            ..Writes::default()
+        };
+        let (out, _, finished) = slow_run(busy(false)).await;
+        assert!(out.is_ok() && finished, "{out:?}");
+        let (out, _, finished) = slow_run(busy(true)).await;
+        assert_eq!(out.unwrap_err().code, crate::ports::CODE_RUN_RETRYING);
+        assert!(!finished, "another worker has the run");
+    }
+
+    #[tokio::test]
+    async fn a_run_whose_renewals_go_unanswered_stops_before_its_lease_expires() {
+        let (out, took, finished) = slow_run(Writes::default()).await;
         // The caller hears the run stopped without ending: it will still finish (ADR 0027).
         let err = out.unwrap_err();
         assert_eq!(err.code, crate::ports::CODE_RUN_RETRYING);
@@ -1043,12 +1079,8 @@ mod tests {
             details,
             Some(json!({ "runId": "r", "cause": CODE_LEASE_LOST }))
         );
-        // The stop margin is a sixth of the lease: it stops at 250 ms of 300.
+        // The stop margin is a sixth of the lease, half of it for the last try: 275 ms of 300.
         assert!(took < Duration::from_millis(300), "stopped after {took:?}");
-        tokio::time::sleep(Duration::from_millis(900)).await;
-        assert!(
-            !finished.load(std::sync::atomic::Ordering::SeqCst),
-            "the step was cancelled"
-        );
+        assert!(!finished, "the step was cancelled");
     }
 }

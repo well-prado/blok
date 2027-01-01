@@ -702,7 +702,7 @@ pub struct Engine {
     /// The owner this engine writes on the runs it holds.
     worker: String,
     run_lease_ms: u64,
-    /// The runs under way here, whose leases a thaw renews before anything is claimed.
+    /// The runs under way here, none of which this engine may claim.
     holding: HeldRuns,
     /// Turns true once this process is told to stop ([`Engine::stopping`]).
     stopping: tokio::sync::watch::Sender<bool>,
@@ -726,26 +726,42 @@ pub struct Engine {
     pauses: Option<Arc<pause::Pauses>>,
 }
 
-/// The fences of the runs an engine runs now, and the thaw their leases were last renewed after.
+/// The fences of the runs an engine runs now, and until when each one's lease lasts.
 #[derive(Default)]
 struct HeldRuns {
-    runs: std::sync::Mutex<BTreeMap<String, Fence>>,
-    renewed_at_thaw: tokio::sync::Mutex<u64>,
+    runs: std::sync::Mutex<BTreeMap<String, (Fence, u64)>>,
 }
 
 impl HeldRuns {
-    fn runs(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Fence>> {
+    fn runs(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, (Fence, u64)>> {
         self.runs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn hold(&self, fence: &Fence) -> HeldRun<'_> {
-        self.runs().insert(fence.run_id.clone(), fence.clone());
+    fn hold(&self, fence: &Fence, until_ms: u64) -> HeldRun<'_> {
+        let held = (fence.clone(), until_ms);
+        self.runs().insert(fence.run_id.clone(), held);
         HeldRun {
             held: self,
             fence: fence.clone(),
         }
+    }
+
+    /// Notes that the journal renewed `fence`'s lease.
+    fn renewed(&self, fence: &Fence, until_ms: u64) {
+        if let Some((held, until)) = self.runs().get_mut(&fence.run_id)
+            && held.generation == fence.generation
+        {
+            *until = until_ms;
+        }
+    }
+
+    /// The runs whose lease ends by `at_ms`.
+    fn ending_by(&self, at_ms: u64) -> Vec<Fence> {
+        let runs = self.runs();
+        let ending = runs.values().filter(|(_, until)| *until <= at_ms);
+        ending.map(|(fence, _)| fence.clone()).collect()
     }
 }
 
@@ -757,7 +773,7 @@ struct HeldRun<'a> {
 impl Drop for HeldRun<'_> {
     fn drop(&mut self) {
         let mut runs = self.held.runs();
-        let mine = |held: &Fence| held.generation == self.fence.generation;
+        let mine = |(held, _): &(Fence, u64)| held.generation == self.fence.generation;
         if runs.get(&self.fence.run_id).is_some_and(mine) {
             runs.remove(&self.fence.run_id);
         }
@@ -1545,30 +1561,35 @@ impl Engine {
         let Some(journal) = &self.journal else {
             return Ok(Vec::new());
         };
-        self.renew_after_thaw(journal).await?;
+        // Read first: what runs here is renewed past this moment, so the claim cannot take it.
         let now = self.clock.now_ms();
+        self.renew_held(journal, now).await?;
         journal
             .claim_runs(&self.worker, now, self.run_lease_ms, limit)
             .await
     }
 
-    /// After a freeze every lease held here may have run out by the clock while its run is still
-    /// under way: they are renewed before this process claims, or it would take its own runs and
-    /// start their steps a second time (BLOK-241). One another replica took meanwhile stays its:
-    /// the renewal is refused and that run's watchdog stops it.
-    async fn renew_after_thaw(&self, journal: &DeferredJournal) -> Result<(), BlokError> {
-        let thaws = crate::freeze().thaws();
-        let mut renewed = self.holding.renewed_at_thaw.lock().await;
-        if *renewed == thaws {
-            return Ok(());
+    /// A lease held here runs out by the clock while its run is still under way when the process
+    /// was paused or starved, the computer slept, or the database was too busy to renew it. It is
+    /// renewed before this process claims, or it would take its own runs and start their steps a
+    /// second time (BLOK-241, BLOK-765). One another replica took meanwhile stays its: the renewal
+    /// is refused and that run's watchdog stops it.
+    async fn renew_held(&self, journal: &DeferredJournal, now: u64) -> Result<(), BlokError> {
+        let soon = now.saturating_add(self.run_lease_ms / 6);
+        for fence in self.holding.ending_by(soon) {
+            self.renew(journal, &fence).await?;
         }
-        let held: Vec<Fence> = self.holding.runs().values().cloned().collect();
-        for fence in &held {
-            let until = self.clock.now_ms().saturating_add(self.run_lease_ms);
-            journal.renew_lease(fence, until).await?;
-        }
-        *renewed = thaws;
         Ok(())
+    }
+
+    /// Renews a lease held here for its whole length; false when another worker has the run.
+    async fn renew(&self, journal: &DeferredJournal, fence: &Fence) -> Result<bool, BlokError> {
+        let until = self.clock.now_ms().saturating_add(self.run_lease_ms);
+        let kept = journal.renew_lease(fence, until).await?;
+        if kept {
+            self.holding.renewed(fence, until);
+        }
+        Ok(kept)
     }
 
     /// Runs a claimed run to its end or its next suspension, fenced by the claim's generation.
@@ -2006,7 +2027,7 @@ impl Engine {
 
     /// Runs `work` while renewing the run's lease every third of it, so no worker claims a live
     /// run. The watchdog cancels `work` (drops it) with `lease_lost` when a renewal is refused,
-    /// or when the lease gets within the stop margin of expiry with no renewal landed.
+    /// or when none is answered by the end of the lease.
     async fn keep_lease(
         &self,
         options: &CallOptions,
@@ -2016,7 +2037,8 @@ impl Engine {
         else {
             return work.await;
         };
-        let _held = self.holding.hold(fence);
+        let until = self.clock.now_ms().saturating_add(self.run_lease_ms);
+        let _held = self.holding.hold(fence, until);
         let flag = options.cancel_seen.as_ref();
         let _told = flag.map(|flag| crate::stops().hold(&fence.run_id, flag));
         tokio::select! {
@@ -2026,9 +2048,11 @@ impl Engine {
     }
 
     /// Renews `fence`'s lease until it is lost; returns the `lease_lost` that stops the run.
-    /// The stop margin is a sixth of the lease (5 s of the default 30 s, ADR 0022). A thaw renews
-    /// at once, even past that margin: the lease may have run out while the process was frozen, and
-    /// only the journal knows whether another worker took the run (its generation moved) or not.
+    /// The stop margin is a sixth of the lease (5 s of the default 30 s, ADR 0022). Past it the
+    /// journal is asked one last time: the process may have been starved or asleep, or the database
+    /// busy, and only the journal knows whether another worker took the run (its generation moved)
+    /// or not (BLOK-765). With no answer the run stops, before its lease ends when it still can. A
+    /// thaw renews at once, and gives the database time to answer again.
     async fn watchdog(
         &self,
         journal: &DeferredJournal,
@@ -2038,6 +2062,7 @@ impl Engine {
         use tokio::time::{Duration, Instant};
         let lease_ms = self.run_lease_ms.max(1);
         let lease = Duration::from_millis(lease_ms);
+        let margin = Duration::from_millis(lease_ms / 6);
         let held = Duration::from_millis(lease_ms - lease_ms / 6);
         let mut stop_at = Instant::now() + held;
         let mut phase = crate::freeze().watch();
@@ -2052,22 +2077,29 @@ impl Engine {
                 thaws = seen;
                 stop_at = Instant::now() + held;
             }
-            if Instant::now() >= stop_at {
-                break;
-            }
             let sent = Instant::now();
-            let until = self.clock.now_ms().saturating_add(self.run_lease_ms);
-            match tokio::time::timeout_at(stop_at, journal.renew_lease(fence, until)).await {
+            let last = sent >= stop_at;
+            let in_time = stop_at + margin / 2;
+            let answer_by = match last {
+                false => stop_at,
+                true if sent < in_time => in_time,
+                true => sent + margin,
+            };
+            match tokio::time::timeout_at(answer_by, self.renew(journal, fence)).await {
                 Ok(Ok(true)) => {
                     stop_at = sent + held;
                     let look = self.see_cancel(journal, fence, options);
                     let _ = tokio::time::timeout_at(stop_at, look).await;
                 }
-                Ok(Ok(false)) | Err(_) => break,
+                Ok(Ok(false)) => break,
+                Err(_) => {}
                 Ok(Err(err)) => self.log.error(&format!(
                     "journal renew_lease({}) failed: {}",
                     fence.run_id, err.message
                 )),
+            }
+            if last && Instant::now() >= stop_at {
+                break;
             }
         }
         self.log
