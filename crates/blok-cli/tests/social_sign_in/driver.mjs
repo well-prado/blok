@@ -50,6 +50,8 @@ function sql(text) {
   if (PG) return execFileSync("psql", [PG, "-qAtc", text]).toString().trim();
   const db = new DatabaseSync(join(dir, ".blok/dev.sqlite"));
   try {
+    // The app under test writes to this file at the same time: wait for it, as the app itself does.
+    db.exec("PRAGMA busy_timeout = 5000");
     return db.prepare(text).all().map((row) => Object.values(row).join("|")).join("\n");
   } finally {
     db.close();
