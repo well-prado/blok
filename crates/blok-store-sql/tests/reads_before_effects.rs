@@ -56,6 +56,8 @@ struct Course {
     dies_at: Option<usize>,
     /// The step before which somebody stops the run.
     stops_at: Option<String>,
+    /// Steps under way that may fail, and that one beside them lets end first.
+    may_fail: usize,
     /// What this process read, or found stored.
     seen: BTreeMap<String, Value>,
     /// What was read before an effect began.
@@ -80,6 +82,19 @@ impl World {
         if dies {
             self.died.notify_one();
             std::future::pending::<()>().await;
+        }
+    }
+
+    /// Waits until each step under way that may fail has ended, however slow the machine is, and
+    /// then a little more: the engine keeps a failure once its layers have handed it on.
+    async fn others_ended(&self) {
+        let under_way = || self.course.lock().unwrap().may_fail > 0;
+        loop {
+            let waited = under_way();
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            if !waited && !under_way() {
+                return;
+            }
         }
     }
 
@@ -129,10 +144,15 @@ impl StepLayer for Around {
             let store = &self.0.store;
             store.cancel_run(&target, &cancel, false).await.unwrap();
         }
+        let mixed = req.contract.id == "w/mixed@1";
+        let may_fail = req.contract.id == "w/need@1" || (mixed && req.input["n"] == 2);
+        if may_fail {
+            self.0.course.lock().unwrap().may_fail += 1;
+        }
         self.0.point().await;
-        if req.contract.id == "w/mixed@1" && req.input["n"] != 2 {
+        if mixed && !may_fail {
             // Starts once the item beside it failed.
-            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            self.0.others_ended().await;
         }
         let ran = next.run(req).await;
         if let (true, Ok(outcome)) = (reads, &ran) {
@@ -144,6 +164,9 @@ impl StepLayer for Around {
             && failure.error.code == "few"
         {
             self.0.read(step, &json!("few"));
+        }
+        if may_fail {
+            self.0.course.lock().unwrap().may_fail -= 1;
         }
         ran
     }
@@ -213,7 +236,7 @@ impl NodeHandler for Part {
                 return Ok(json!({ "ids": ids, "count": ids.len() }));
             }
             "w/slow@1" => {
-                tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                self.1.others_ended().await;
                 return Ok(json!({}));
             }
             "w/shaky@1" => {
@@ -644,7 +667,11 @@ impl Bench {
         let status = 'ended: {
             for turn in 0..60 {
                 // What the last process read and no effect came after died with it.
-                self.world.course.lock().unwrap().seen.clear();
+                {
+                    let mut course = self.world.course.lock().unwrap();
+                    course.seen.clear();
+                    course.may_fail = 0;
+                }
                 if turn == 0 || queued {
                     let options = CallOptions {
                         run_id: Some(run.to_owned()),
