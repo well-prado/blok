@@ -752,7 +752,24 @@ fn finish_counted(
     if let Some(cors) = &binding.cors {
         cors::stamp(cors, headers, &mut ans);
     }
+    keep_private(binding, &mut ans);
     ans
+}
+
+/// Keeps the answer of a route with `auth`, or one that sets a cookie, out of every cache on the
+/// way, which could hand one person's answer to the next (BLOK-762). What the route says stays.
+fn keep_private(binding: &HttpBinding, ans: &mut HttpAnswer) {
+    let has = |name: &str| {
+        ans.headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case(name))
+    };
+    let signs_in = matches!(&binding.auth, Some(auth) if auth.mode != AuthMode::Public);
+    if (signs_in || has("set-cookie")) && !has("cache-control") {
+        let value = "private, no-store";
+        ans.headers
+            .push(("cache-control".to_owned(), value.to_owned()));
+    }
 }
 
 /// `ans` as the route's `errorBody` writes it, when it is an error of the host's; the workflow's own

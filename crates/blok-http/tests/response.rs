@@ -83,6 +83,8 @@ async fn the_http_answer_carries_the_runs_headers_and_cookies() {
         headers,
         vec![
             ("Location".to_owned(), "/users/u1".to_owned()),
+            // No cache may keep the session (BLOK-762).
+            ("cache-control".to_owned(), "private, no-store".to_owned()),
             (
                 "set-cookie".to_owned(),
                 "sid=t.1-x; Path=/; Max-Age=3600; HttpOnly; Secure; SameSite=Lax".to_owned()

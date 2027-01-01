@@ -11,6 +11,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **Answers to people who signed in stay out of caches (BLOK-762)**: a route with `auth` (`required` or `optional`) answers with `Cache-Control: private, no-store`, errors and pages too, and so does any answer that sets
+  a cookie. They said nothing before, and a CDN or proxy set to keep them could give one person's answer to another. A `Cache-Control` of the route, or of blok.json `defaults.response.headers`, stays as you wrote it.
+  If you count on a browser or a CDN keeping such an answer, say so in the route. See [the guide](docs/guides/auth.md#caches-between-you-and-the-caller).
+
 ### Fixed
 
 - **A run that is still alive goes on after its database was too busy to answer, or its process was starved (BLOK-765)**: past the margin of its lease, the run asks the journal once more and stops only

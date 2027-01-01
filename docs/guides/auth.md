@@ -346,6 +346,19 @@ your cookies (403 `cross_origin_request`), because anybody's page can send one. 
   yours, such as `/saml/done?code=...`. There the cookie you set when the sign-in began is back: open the session only when
   the code belongs to it.
 
+### Caches between you and the caller
+
+Every answer of a route with `"mode": "required"` or `"optional"`, its errors and pages too, leaves with
+`Cache-Control: private, no-store`, so that no CDN or proxy keeps one person's answer and gives it to another. So does any
+answer that sets a cookie. To let the person's own browser keep an answer, say it in the route, and BLOK leaves it as it is:
+
+```json
+"response": { "headers": { "Cache-Control": "private, max-age=60" } }
+```
+
+Never write `public` or `s-maxage` there. A `Cache-Control` in blok.json `"defaults": { "response": { "headers": {..} } }`
+counts as said by every route, these included.
+
 ## Pitfalls
 
 - **Never read `${auth.*}` on a public route.** `blokctl check` stops it; set the
