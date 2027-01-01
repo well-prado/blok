@@ -11,6 +11,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Changed
+
+- **Answers to people who signed in stay out of caches (BLOK-762)**: a route with `auth` (`required` or `optional`) answers with `Cache-Control: private, no-store`, errors and pages too, and so does any answer that sets
+  a cookie. They said nothing before, and a CDN or proxy set to keep them could give one person's answer to another. A `Cache-Control` of the route, or of blok.json `defaults.response.headers`, stays as you wrote it.
+  If you count on a browser or a CDN keeping such an answer, say so in the route. See [the guide](docs/guides/auth.md#caches-between-you-and-the-caller).
+
 ### Fixed
 
 - **A sign-in no longer promises a code nobody sends (BLOK-766)**: in an app whose `auth/deliver-code` has no step that sends, a sign-in with GitHub, Google or Apple that needs a code goes back to `/auth/social` and says
