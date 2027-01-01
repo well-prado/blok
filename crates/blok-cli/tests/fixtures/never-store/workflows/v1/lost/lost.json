@@ -1,0 +1,57 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "lost",
+  "description": "The lost route of the neverStore tests.",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/lost",
+      "auth": {
+        "mode": "public"
+      },
+      "errors": {
+        "output_not_kept": 500
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "fetch",
+      "node": "content/fetch@1",
+      "inputs": {
+        "ref": "${request.body.ref}"
+      },
+      "neverStore": true
+    },
+    {
+      "name": "made",
+      "node": "content/send@1",
+      "inputs": {
+        "id": "made",
+        "text": "${fetch.text}"
+      },
+      "neverStore": true
+    },
+    {
+      "name": "slow",
+      "node": "content/send@1",
+      "inputs": {
+        "id": "slow",
+        "text": "x",
+        "ms": "${request.body.ms}"
+      }
+    },
+    {
+      "name": "needs",
+      "node": "content/send@1",
+      "inputs": {
+        "id": "needs",
+        "text": "${made.text}"
+      },
+      "neverStore": true
+    }
+  ],
+  "result": {
+    "ok": true
+  }
+}

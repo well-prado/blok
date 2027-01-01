@@ -29,10 +29,24 @@ adds sign-in by e-mailed code, magic link, API keys or an authenticator app
 
 A sign-up with a password proves nothing about the e-mail, so anyone can open an account with somebody else's.
 The first time the e-mail is proved (a code, a link, a provider), the block ends the password, the sessions, the API
-keys and the passkeys that were there before, and for 15 minutes the account takes no new API key, passkey or second
+keys and the passkeys that were there before, and for 20 minutes the account takes no new API key, passkey or second
 factor. An account with two-factor sign-in on is left as it is. So give `auth/issue-session@1` an `email` only when
 the workflow proved it, and a `userId` otherwise. If your sign-up proves the e-mail in a flow of its own, delete the
 user's row of `blok_auth_unproven_emails` there, and the password stays.
+
+A workflow of your own that calls these nodes passes what the block's own workflows pass:
+
+| Node | Input | Without it |
+|---|---|---|
+| `auth/issue-session@1`, after `auth/passkey-verify@1` | `"credentialId": "${verified.credentialId}"` | The sign-in does not check that the person still has the passkey: always pass it. |
+| `auth/oauth-authorize@1`, `auth/oauth-device-approve@1` | `"sessionId": "${auth.claims.sid}"` | For those 20 minutes the person is sent to sign in, and signing in again does not help. |
+
+`sid` is the session an access token belongs to. The `dev:` sessions of `blokctl dev` have none: to try single sign-on
+right after an e-mail is proved, run it with `BLOK_JWT_SECRET` set. An app that issues access tokens of its own,
+without `sid`, must not have its sign-in page send a person already signed in straight back during those 20 minutes: the
+browser would go back and forth.
+
+"Continue with Google" and "Continue with GitHub" are `--with social`: [sign in with Google and GitHub](social-sign-in.md).
 
 An e-mail is one account in the whole app. When the app serves many shops or resellers, each with its own
 people, add `--with tenants`: [users per tenant](auth-tenants.md).
@@ -276,6 +290,20 @@ A sign-in page that renews and goes back anyway cannot go on for ever: after 5 t
 10 seconds of the last, the page answers 401 `sign_in_loop` with a link to the sign-in page (your
 `inertia.errorPage` gets the path as `login`). The server's log says why each kind of session was
 refused, at most once a minute, and never shows the token.
+
+### Sign a person out everywhere
+
+A session is a family of refresh tokens in `blok_auth_refresh_tokens`. To end every session of a person, mark their
+tokens, in a query run by `db/write@1`:
+
+```sql
+UPDATE blok_auth_refresh_tokens SET revoked_at = :now WHERE user_id = :user AND revoked_at IS NULL
+```
+
+Add `AND family_id = :session` to end one session. Never end a session by `token_hash` alone: that is one token of it, not
+the session. When the password changes, change `password_hash` first and then end the sessions, in the same `transaction`
+block. Keep `@blok/auth` at 3.6.1 or newer. The 15-minute access tokens already given out work until they expire, unless
+you revoke them:
 
 ### Revoke a token before it expires
 

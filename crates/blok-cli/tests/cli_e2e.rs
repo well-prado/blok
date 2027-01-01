@@ -733,6 +733,7 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
             retries: None,
             deadline: None,
             off: false,
+            never_store: false,
             on_error: None,
             catch: None,
             undo: None,
@@ -742,6 +743,8 @@ async fn production_s10_env_secrets_and_background_queue_workers_work_end_to_end
         response: None,
         tags: std::collections::BTreeMap::new(),
         timeout: None,
+        never_store: false,
+        continuous: false,
     };
     let mem = Arc::new(MemoryStore::new());
     let (engine, _) = EngineBuilder::new()
@@ -2119,7 +2122,7 @@ async fn upgrade_block_moves_a_pre_adr_0020_sql_block_to_the_project_database() 
         .await
         .unwrap();
     assert!(
-        out.contains("(1.0.0 -> 3.6.0)") && out.contains(" 0 conflict(s)"),
+        out.contains("(1.0.0 -> 3.7.1)") && out.contains(" 0 conflict(s)"),
         "{out}"
     );
     assert!(out.contains("are not copied"), "{out}");

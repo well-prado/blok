@@ -1,0 +1,48 @@
+{
+  "id": "content/refuse@1",
+  "description": "Fails with the content in its message and its details; how depends on the input.",
+  "effects": [
+    "mail"
+  ],
+  "errors": [
+    "refused",
+    "away"
+  ],
+  "reuse": {
+    "checked": [
+      "data/map@1"
+    ],
+    "why": "A test fixture that carries content no table may hold."
+  },
+  "retryable": [
+    "away"
+  ],
+  "input": {
+    "type": "object",
+    "properties": {
+      "text": {
+        "type": "string"
+      },
+      "how": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "text",
+      "how"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "ok": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "ok"
+    ],
+    "additionalProperties": false
+  }
+}

@@ -67,6 +67,11 @@
         "title": "Auth"
       },
       {
+        "href": "/docs/guides-social-sign-in",
+        "slug": "guides-social-sign-in",
+        "title": "Sign in with Google and GitHub"
+      },
+      {
         "href": "/docs/guides-auth-tenants",
         "slug": "guides-auth-tenants",
         "title": "Users per tenant"
@@ -180,6 +185,11 @@
         "href": "/docs/guides-pausing",
         "slug": "guides-pausing",
         "title": "Pausing a workflow, and turning a step off"
+      },
+      {
+        "href": "/docs/guides-storing-nothing",
+        "slug": "guides-storing-nothing",
+        "title": "Content BLOK must not store, and reads that never stop"
       },
       {
         "href": "/docs/guides-running-again",

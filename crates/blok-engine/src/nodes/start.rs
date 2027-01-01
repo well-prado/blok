@@ -7,10 +7,13 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use blok_domain::error::CODE_OUTPUT_NOT_KEPT;
+use blok_domain::never_store::is_never_stored;
 use blok_domain::{BlokError, ErrorCategory, NodeContract};
 use serde_json::{Value, json};
 
 use super::SystemDeps;
+use super::workflow_describe::Cards;
 use crate::context::NodeContext;
 use crate::ports::{
     CODE_RUN_KEY_BUSY, Clock, NodeHandler, RunJournal, RunLease, RunRecord, RunStatus,
@@ -67,6 +70,7 @@ pub(crate) fn handler(deps: &SystemDeps) -> Option<Arc<dyn NodeHandler>> {
         contract: contract(),
         journal,
         clock: Arc::clone(&deps.clock),
+        cards: Arc::clone(&deps.cards),
     }))
 }
 
@@ -74,6 +78,7 @@ struct StartNode {
     contract: NodeContract,
     journal: Arc<dyn RunJournal>,
     clock: Arc<dyn Clock>,
+    cards: Arc<Cards>,
 }
 
 /// What the step asked for.
@@ -110,6 +115,15 @@ impl NodeHandler for StartNode {
             return Err(BlokError::invalid_input(msg, ID));
         };
         let ask = Ask::read(&input);
+        if self.cards.never_stores(&ask.workflow) {
+            let message = format!(
+                "{} has \"neverStore\", and a child run starts from its stored request. Run it as a step, or put \"neverStore\" on its steps.",
+                ask.workflow
+            );
+            // An error the contract always had: a new one would stop every app whose route maps the
+            // errors of this node, whether or not it uses `neverStore` (ADR 0083).
+            return Err(BlokError::invalid_input(message, ID));
+        }
         let child_id = format!("{parent}:{step}");
         let child = match self.journal.get_run(&child_id).await? {
             Some(child) => child,
@@ -185,6 +199,16 @@ impl StartNode {
     /// The child's result once it ended, else the parent's suspension until it does.
     fn outcome(&self, parent: &str, step: &str, child: RunRecord) -> Result<Value, BlokError> {
         match child.status {
+            RunStatus::Completed if child.output.as_ref().is_some_and(is_never_stored) => {
+                let why = "completed, and its answer reads a step with \"neverStore\", so it was not stored";
+                Err(child_lost(&child.run_id, why))
+            }
+            RunStatus::Failed | RunStatus::Compensated | RunStatus::Stuck
+                if child.error.as_deref().is_some_and(lost_a_value) =>
+            {
+                let why = child.error.unwrap_or_default();
+                Err(child_lost(&child.run_id, &format!("ended with {why}")))
+            }
             RunStatus::Completed => Ok(json!({
                 "runId": child.run_id,
                 "status": "completed",
@@ -220,6 +244,18 @@ impl StartNode {
             }
         }
     }
+}
+
+/// Whether a run's stored error is that it lost a value it needed.
+fn lost_a_value(error: &str) -> bool {
+    error.starts_with(&format!("[{CODE_OUTPUT_NOT_KEPT}] (engine)"))
+}
+
+/// A child that lost a value, as its parent's step fails: no `catch` takes it there either.
+fn child_lost(run_id: &str, why: &str) -> BlokError {
+    let message = format!("Child run \"{run_id}\" {why}");
+    let category = ErrorCategory::Conflict;
+    BlokError::new(CODE_OUTPUT_NOT_KEPT, message, "engine", category).with_retryable(false)
 }
 
 /// The signal a child run's end sends its parent.

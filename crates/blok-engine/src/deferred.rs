@@ -2,10 +2,10 @@
 //!
 //! A node whose contract declares `effects: []` can run again on replay without harm, so its
 //! result waits in memory and is written with the run's next durable write: a step with effects,
-//! an undo record, a wait's wakeup or the run's end. The waiting results go first, so a step with
-//! effects is never stored before the effect-free results it used, and a replay after a crash
-//! never pairs a cached effect with an input computed again. Results nothing durable used yet are
-//! lost in a crash and computed again on replay.
+//! an undo record, a wait's wakeup or the run's end. A step with effects writes them as it starts,
+//! before it acts: it may change what they read, and a replay after a crash that read it again would
+//! go another way (BLOK-751). Results nothing durable used yet are lost in a crash and computed again
+//! on replay.
 //!
 //! Every write retries with jittered backoff until it lands or the run's lease is lost (ADR 0022).
 
@@ -19,15 +19,29 @@ use blok_domain::{BlokError, CODE_LEASE_LOST, FailureKind};
 use serde_json::Value;
 
 use crate::ports::{
-    BlockJournal, FailureEnd, Fence, NotedFailure, RunEvent, RunFailure, RunJournal, RunLease,
-    RunRecord, RunStatus, RunValues, Signal, SignalTarget, UndoEntry, jitter_permille,
+    BlockJournal, FAILED_FOR_GOOD, FailureEnd, Fence, NotedFailure, RunEvent, RunFailure,
+    RunJournal, RunLease, RunRecord, RunStatus, RunValues, Signal, SignalTarget, UndoEntry,
+    jitter_permille,
 };
+use crate::reads;
 use crate::redact::Redactor;
 
 type Pending = HashMap<String, Deferred>;
 
 /// How much of a resumed run's finished steps is read at once and kept until the replay asks.
 const REPLAY_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Where an execution is with what earlier generations of its run finished.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Before {
+    /// There was none.
+    #[default]
+    Nothing,
+    Unread,
+    Reading,
+    /// Read, with every failure that stands: one that is not in `finished` is not stored.
+    Read,
+}
 
 /// One run's deferred steps. Executions of the same run at once share it: any of them writes all.
 #[derive(Default)]
@@ -40,16 +54,19 @@ struct Deferred {
     last_seq: u64,
     /// A value this execution stored hides something (BLOK-310).
     secret: bool,
+    /// The key of the digests of what the run read (`reads.rs`), once it has any.
+    read_key: Option<String>,
     /// `(seq, step_key, output)`, oldest first.
     steps: Vec<(u64, String, Value)>,
     /// Step key to the seq of its oldest entry in `steps`, so a lookup is not a scan: an `each`
     /// asks for every item's step, which made a long one quadratic (BLOK-171).
     first: HashMap<String, u64>,
-    /// A later generation holds the run and has not read what the earlier ones finished.
-    unread: bool,
+    before: Before,
     /// Finished steps read at once when the run resumed, which the replay did not ask for yet
     /// (BLOK-744). A stored step never changes while its run is open.
     finished: HashMap<String, Value>,
+    /// Held by the branch that stores what waits before its step acts.
+    settling: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Deferred {
@@ -67,6 +84,8 @@ pub(crate) struct DeferredJournal {
     /// How long a write keeps retrying: past a whole lease, another worker may hold the run.
     patience: Duration,
     redactor: Arc<Redactor>,
+    /// The installation's part of the key of those digests; empty without one.
+    secret: String,
 }
 
 /// A run that defers while this lives; dropping it forgets what was never written.
@@ -128,7 +147,76 @@ impl DeferredJournal {
             pending: Arc::new(Mutex::new(HashMap::new())),
             patience,
             redactor,
+            secret: String::new(),
         }
+    }
+
+    pub(crate) fn with_secret(mut self, secret: String) -> Self {
+        self.secret = secret;
+        self
+    }
+
+    /// Whether the step `step_key`, whose output is not stored, read what it had read before in
+    /// this run; the first time, keeps a digest of it for the run's next durable write.
+    pub(crate) async fn reads_the_same(
+        &self,
+        fence: &Fence,
+        step_key: &str,
+        output: &Value,
+    ) -> Result<bool, BlokError> {
+        let run_key = self.run_read_key(fence).await?;
+        let now = Value::String(reads::digest(output, &run_key, &self.secret));
+        let key = reads::read_key(step_key);
+        if let Some(before) = self.done_step(fence, &key).await? {
+            return Ok(before == now);
+        }
+        self.defer_step(fence, &key, &now).await?;
+        Ok(true)
+    }
+
+    /// Whether the step `step_key` read something before in this run.
+    pub(crate) async fn has_read(&self, fence: &Fence, step_key: &str) -> Result<bool, BlokError> {
+        let before = self.done_step(fence, &reads::read_key(step_key)).await?;
+        Ok(before.is_some())
+    }
+
+    async fn run_read_key(&self, fence: &Fence) -> Result<String, BlokError> {
+        let known = |journal: &Self| {
+            let runs = lock(&journal.pending);
+            runs.get(&fence.run_id).and_then(|run| run.read_key.clone())
+        };
+        if let Some(key) = known(self) {
+            return Ok(key);
+        }
+        let stored = self.done_step(fence, reads::RUN_KEY).await?;
+        let (key, new) = match stored {
+            Some(Value::String(key)) => (key, false),
+            _ => (reads::new_key()?, true),
+        };
+        // Two steps side by side: the first one's key is the run's.
+        let (key, mine) = match lock(&self.pending).get_mut(&fence.run_id) {
+            Some(run) => {
+                let mine = run.read_key.is_none();
+                (run.read_key.get_or_insert(key).clone(), mine)
+            }
+            None => (key, true),
+        };
+        if new && mine {
+            self.defer_step(fence, reads::RUN_KEY, &Value::String(key.clone()))
+                .await?;
+        }
+        Ok(key)
+    }
+
+    /// Whether it kept one that the database alone tells what it is of: no secret joins its key.
+    pub(crate) fn has_open_reads(&self, run_id: &str) -> bool {
+        self.secret.is_empty() && self.has_reads(run_id)
+    }
+
+    /// Whether this execution kept a digest, which the end of the run erases.
+    pub(crate) fn has_reads(&self, run_id: &str) -> bool {
+        let runs = lock(&self.pending);
+        runs.get(run_id).is_some_and(|run| run.read_key.is_some())
     }
 
     /// Remembers that the run stores something the redactor hides, if `value` does: only such a
@@ -165,7 +253,9 @@ impl DeferredJournal {
         let run_id = fence.run_id.as_str();
         let mut pending = lock(&self.pending);
         let run = pending.entry(run_id.to_owned()).or_default();
-        run.unread |= run.executions == 0 && fence.generation > 1;
+        if run.executions == 0 && fence.generation > 1 {
+            run.before = Before::Unread;
+        }
         run.executions += 1;
         run.shared |= run.executions > 1;
         Tracked {
@@ -196,15 +286,48 @@ impl DeferredJournal {
     /// query each made a wake cost more the older the run was (BLOK-744). Steps asked for
     /// meanwhile go to the store by themselves.
     async fn read_finished(&self, run_id: &str) -> Result<(), BlokError> {
-        let unread = |run: &mut Deferred| std::mem::take(&mut run.unread);
-        if !lock(&self.pending).get_mut(run_id).is_some_and(unread) {
-            return Ok(());
+        match lock(&self.pending).get_mut(run_id) {
+            Some(run) if run.before == Before::Unread => run.before = Before::Reading,
+            _ => return Ok(()),
         }
         let steps = self.inner.finished_steps(run_id, REPLAY_BYTES).await?;
         if let Some(run) = lock(&self.pending).get_mut(run_id) {
             run.finished = steps.into_iter().collect();
+            run.before = Before::Read;
         }
         Ok(())
+    }
+
+    /// Keeps that `key` failed for good, with the run's next durable write: that of whatever the run
+    /// does because of it (BLOK-752). A run that ends first does not store it.
+    pub(crate) async fn keep_failure(
+        &self,
+        fence: &Fence,
+        key: &str,
+        error: &Value,
+    ) -> Result<(), BlokError> {
+        self.defer_step(fence, &format!("{key}{FAILED_FOR_GOOD}"), error)
+            .await
+    }
+
+    /// The error by which `key` failed for good before. All of them come with the steps a resumed
+    /// run reads at once, so a step that did not fail costs no query.
+    pub(crate) async fn known_failure(
+        &self,
+        fence: &Fence,
+        key: &str,
+    ) -> Result<Option<Value>, BlokError> {
+        let run_id = fence.run_id.as_str();
+        let key = format!("{key}{FAILED_FOR_GOOD}");
+        self.read_finished(run_id).await?;
+        if let Some(run) = lock(&self.pending).get(run_id)
+            && !run.shared
+            && (run.before == Before::Read || fence.generation == 1)
+        {
+            let known = run.get(&key).or_else(|| run.finished.get(&key));
+            return Ok(known.cloned());
+        }
+        self.inner.get_step(run_id, &key).await
     }
 
     /// Records that a step with effects starts, after the deferred results it may have used.
@@ -216,6 +339,28 @@ impl DeferredJournal {
         .await?;
         self.written(&event.run_id, upto);
         Ok(())
+    }
+
+    /// Stores the results that wait, until none does: branches beside may finish more meanwhile.
+    /// One branch at a time, so that two do not write the same ones.
+    pub(crate) async fn settle(&self, fence: &Fence) -> Result<(), BlokError> {
+        let turn = |run: &Deferred| Arc::clone(&run.settling);
+        let Some(turn) = lock(&self.pending).get(&fence.run_id).map(turn) else {
+            return Ok(());
+        };
+        while self.defers(&fence.run_id) {
+            let _mine = turn.lock().await;
+            if self.defers(&fence.run_id) {
+                self.flush(fence).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether results of the run wait for its next durable write.
+    pub(crate) fn defers(&self, run_id: &str) -> bool {
+        let runs = lock(&self.pending);
+        runs.get(run_id).is_some_and(|run| !run.steps.is_empty())
     }
 
     /// Keeps an effect-free step's result for the run's next durable write. A run nobody tracks
@@ -405,7 +550,8 @@ impl RunJournal for DeferredJournal {
         for value in steps.iter().map(|(_, value)| value).chain(output) {
             self.note(&fence.run_id, value);
         }
-        let (upto, steps) = self.with_pending(&fence.run_id, steps);
+        let (upto, mut steps) = self.with_pending(&fence.run_id, steps);
+        steps.retain(|(key, _)| !key.ends_with(FAILED_FOR_GOOD));
         retried(&fence.run_id, self.patience, || {
             self.inner
                 .complete_run_with_steps(fence, &steps, status, output, error, updated_at_ms)
@@ -712,6 +858,35 @@ mod tests {
         journal.defer_step(&r, "d", &json!(4)).await.unwrap();
         let writes = writes.steps.lock().unwrap().clone();
         assert_eq!(writes, vec![vec!["a", "b", "c"], vec!["d"]]);
+    }
+
+    #[tokio::test]
+    async fn what_waits_is_stored_with_a_start_or_before_the_step_acts() {
+        let writes = Arc::new(Writes::default());
+        let store = Arc::clone(&writes) as Arc<dyn RunJournal>;
+        let journal = DeferredJournal::new(store, Duration::from_secs(1), Arc::default());
+        let r = fence("r");
+        let _tracked = journal.track(&r);
+        let started = RunEvent {
+            run_id: r.run_id.clone(),
+            generation: r.generation,
+            step_key: "pay".to_owned(),
+            kind: crate::ports::RunEventKind::Started,
+            at_ms: 1,
+            detail: None,
+        };
+        journal.defer_step(&r, "a", &json!(1)).await.unwrap();
+        journal.start_step(&started, true).await.unwrap();
+        assert!(!journal.defers("r"));
+        journal.settle(&r).await.unwrap();
+        journal.defer_step(&r, "b", &json!(2)).await.unwrap();
+        journal.settle(&r).await.unwrap();
+        let writes = writes.steps.lock().unwrap().clone();
+        assert_eq!(
+            writes,
+            vec![vec!["a"], vec!["b"]],
+            "nothing waits, nothing is written"
+        );
     }
 
     #[tokio::test]

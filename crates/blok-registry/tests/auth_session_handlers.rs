@@ -34,8 +34,12 @@ if (adapter !== "memory") {
     if (/^\s*select/i.test(text)) return { rows: stmt.all(...params), rowsAffected: 0 };
     return { rows: [], rowsAffected: Number(stmt.run(...params).changes) };
   };
-  const sql = async (text, params) =>
-    Array.isArray(text) ? text.map((s) => run(s.sql, s.params)) : run(text, params);
+  const guarded = ({ sql, params, expect }) => {
+    const out = run(sql, params);
+    if (expect && out.rowsAffected !== expect.rows) throw Object.assign(new Error("expect"), { code: "sql_expect_failed" });
+    return out;
+  };
+  const sql = async (text, params) => (Array.isArray(text) ? text.map(guarded) : run(text, params));
   ctx = { connections: { jwt }, sql };
   // The block's migrations, as `serve`/`dev` apply them at boot: handlers run no DDL (ADR 0044).
   for (const m of ["blok_auth", "blok_auth_3", "blok_auth_3_1", "blok_auth_3_2", "blok_auth_3_3", "blok_auth_3_4", "blok_auth_3_5"]) raw().exec(readFileSync(`${dir}/migrations/${m}.sql`, "utf8"));

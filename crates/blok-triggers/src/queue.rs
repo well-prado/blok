@@ -409,7 +409,7 @@ impl QueueWorker {
     /// the tries are not spent while the service is still down or refuses (BLOK-262).
     async fn give_back(&self, item: &DispatchItem, error: &BlokError) -> Result<(), BlokError> {
         let at = self.next_try(item, error);
-        let detail = serde_json::json!({ "code": error.code, "message": error.message });
+        let detail = serde_json::json!({ "code": error.code, "message": error.told() });
         self.dispatch
             .retry_later(&item.id, &self.worker_id, at, &detail)
             .await?;
@@ -436,7 +436,7 @@ impl QueueWorker {
         error: BlokError,
     ) -> Result<QueueJobOutcome, BlokError> {
         let now = self.clock.now_ms();
-        let detail = serde_json::json!({ "code": error.code, "message": error.message });
+        let detail = serde_json::json!({ "code": error.code, "message": error.told() });
         let max = item.max_attempts.unwrap_or(self.max_attempts).max(1);
         if error.retryable && item.attempts < max {
             let at = self.next_try(&item, &error);

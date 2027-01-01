@@ -13,20 +13,94 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
-- **`blokctl check` warns about a field of a row that may not be there (BLOK-745)**: `${user.rows.0.email}` fails the run with `workflow_ref` the first time the query finds
-  nobody, and nothing said so before. Prove the row is there with an `if` or a `fail` (`${user.rows.0} == null`), or set `"expect": 1` on the step. A total, a `SELECT` with
-  no `FROM` and an `INSERT` of written values always return a row, and `${claim.rowsAffected} == 1` proves it too.
 - **A query says which of its columns are never null (BLOK-747)**: `-- blok:not-null subscriber, total` in the comments at the top of `queries/<name>.sql`, for what the
   database cannot know, such as the `jsonb` answer of a SQL function. `blokctl check` then gives no `Null JSON` warning for them, types them so in `.blok/queries.d.ts` and
   `.blok/queries.json`, and refuses a name the query does not return. `blokctl test` fails a case in which one is null.
 
+## [3.0.0-beta.50] — 2026-12-31
+
+A security fix for apps with `@blok/auth` that let people sign up with a password.
+
+### Upgrade
+
+- **Every app with `@blok/auth` on `--db sql`: run `blokctl upgrade`, then deploy (BLOK-755)**. An app that does not stays exposed. `@blok/auth` 3.7.1 adds no migration and no new error.
+- **If the upgrade lists a `CONFLICT` in a file of `auth`**, the fix is in only once you resolve it.
+- **A workflow of your own that calls the block's nodes must pass the new inputs** ([the guide](docs/guides/auth.md#what-you-get)):
+  - `auth/issue-session@1` after `auth/passkey-verify@1`: `"credentialId": "${verified.credentialId}"`. Nothing breaks without it, but that sign-in does not get the fix.
+  - `auth/oauth-authorize@1` and `auth/oauth-device-approve@1`: `"sessionId": "${auth.claims.sid}"`. Without it, a person who has just proved the e-mail of an account opened with a password
+    is sent to sign in for 20 minutes, even after signing in again. Nobody else notices.
+- **People signed in before the deploy** stay signed in. One who proved their e-mail in the 20 minutes before it may be asked to sign in once more for single sign-on.
+
+### Security
+
+- **Access from before a person proved their e-mail could outlive it (BLOK-755)**, in apps with `@blok/auth` up to 3.7.0 that let people sign up with a password and use the OpenID Connect
+  provider or passkeys. `@blok/auth` 3.7.1 fixes it. The person who proved the e-mail goes on using single sign-on at once.
+
 ### Changed
 
+- **Access tokens of `@blok/auth` carry `sid`**, the session they belong to (`${auth.claims.sid}`), on `--db sql`.
+- **After an e-mail is proved, new API keys, passkeys and second factors wait 20 minutes**, where it was 15.
+
+## [3.0.0-beta.49] — 2026-12-31
+
+Sign in with Google and GitHub, workflows that store no value, and runs that keep what they read and how a step failed. Apps with `@blok/auth` have a security fix to take.
+
+### Upgrade
+
+- **Every app with `@blok/auth`: run `blokctl upgrade`, then deploy (BLOK-753)**. An app that does not stays exposed. 3.6.1 adds no migration of its own.
+- **If you changed `refresh.mjs`, the upgrade may list `CONFLICT nodes/v1/auth/refresh/refresh.mjs`**: the fix is in only once you resolve it, so keep the block's version and put your change
+  back on it. The same goes for `lib/lib.mjs` and `lib/oauth.mjs`. `auth/refresh@1` no longer calls `openSession` of `lib.mjs`.
+- **An app that ends sessions with SQL of its own**: follow [the guide](docs/guides/auth.md#sign-a-person-out-everywhere).
+
+### Security
+
+- **Signing out everywhere could leave a session alive (BLOK-753)**, in apps with `@blok/auth` up to 3.6.0 on Postgres or with `--db memory`. `@blok/auth` 3.6.1 fixes it, also for the
+  tokens the OpenID Connect provider gives to clients.
+
+### Added
+
+- **Sign in with Google and GitHub: `blokctl add block @blok/auth --db sql --with social` (CLOUD-661)**, in `@blok/auth` 3.7.0. A page with the buttons at `/auth/social`, PKCE, `state` and `nonce`, the session in the `blok_session` cookie, and
+  the users in the app's own database. The connection `social` holds the two clients, and the way back is the app's own `BLOK_PUBLIC_URL`. A new account joins the person who has its e-mail, or makes one, by itself only when the provider answers for that
+  mailbox (Google, for `@gmail.com` and Workspace); any other proves it with a code sent there, made for that very sign-in. The runs store no value (`neverStore`), and on https the cookies of a sign-in under way have the `__Host-` prefix. A GitHub account that shares no e-mail is asked for one. An app that has the block changes nothing: `blokctl upgrade` brings no new route, table or
+  error to it. See [the guide](docs/guides/social-sign-in.md).
+- **`"neverStore": true` on a workflow or a step: its values are stored nowhere (BLOK-750, ADR 0083)**: not the request, the answer, what steps return, an error's text nor
+  what nodes log. State, times, sizes and error codes stay, and the caller gets everything. On a workflow, a run that a crash cuts short is not resumed (`input_not_kept`), and an
+  `Idempotency-Key` sent again gets 409 `answer_not_stored`; on a step, the run stays durable, and once a value is gone, or read again and changed, any step or `wait` that has not ended and needs it fails with `output_not_kept`, a check with no effects too, and no `catch` takes it. On a step it is **experimental**: its rules may still change. The recommended ways are the whole workflow and `continuous`. `blokctl check` refuses what needs the values (`wait`, `undo`, a queue) and
+  warns where a copy may stay (`stored-copy`) or a crash leaves a run half done (`not-resumed`). See [the guide](docs/guides/storing-nothing.md).
+- **`"continuous": true` for a polled route or a busy cron (BLOK-750)**: its runs keep no journal, and the passes that change nothing or fail alike have one history row a
+  minute, not one each. A pass that a crash cuts short is not resumed: the next request or tick is a new one. `blokctl check` names the step that would make every pass a durable run. `/metrics` still counts them all.
+- **`blokctl check` warns about a field of a row that may not be there (BLOK-745)**: `${user.rows.0.email}` fails the run with `workflow_ref` the first time the query finds
+  nobody, and nothing said so before. Prove the row is there with an `if` or a `fail` (`${user.rows.0} == null`), or set `"expect": 1` on the step. A total, a `SELECT` with
+  no `FROM` and an `INSERT` of written values always return a row, and `${claim.rowsAffected} == 1` proves it too.
+
+### Changed
+
+- **The authoring rules ask for TypeScript in new nodes (BLOK-754)**: the `AGENTS.md` and `CLAUDE.md` that `blokctl init` writes, and the `blok-builder` skill, say so. Nodes in `.mjs` work as before.
 - **A run that wakes reads the steps it finished in one query (BLOK-744)**: it read them one by one, so each wake of an old run cost more than the one before. With 2,000
   finished steps on Postgres, 27 ms where it took 601 ms.
+- **A step that failed for good is not tried again by accident (BLOK-752)**: some runs got a second chance they did not ask for, and now end as failed.
+  - The `onError` of the step meets a passing error (its alert service is away): only the `onError` is tried again. Before, the failed step was too, and the run could end `completed`.
+  - One branch failed for good and another is tried again: only the other is. Before, both were.
+  - An `undo` failed for good and the process died: the run ends `stuck`, as it does without the crash. Before, the undo was tried once more.
+
+  For more tries, have the node list the error in `retryable` and set `"retries"` on the step. A run that ended `failed` or `stuck` goes on by hand (`POST /__blok/api/runs/<id>/resume`), and that tries the
+  step again; one that was undone (`compensated`) runs again as a new run (`blokctl rerun`). While a run is open, the text and details of such an error are stored with it, as those a `catch` takes are; a step with `neverStore` keeps only the code, the node and how long to wait.
+- **`blokctl serve` lets browsers keep an Expo web build for a year (BLOK-748)**: its files carry a whole digest (`entry-60f8a7d9fb5a2879efcecd7d8e67199b.js`) and were asked for
+  again on each use, waking an app that sleeps.
+- **A short hash is believed only when it surely is one (BLOK-748)**: the files Vite's `.vite/manifest.json` lists under a hashed name, or, without a manifest, a file in
+  `assets/` whose name ends in 8 characters that read like no word, size or date. Before, `assets/user-Settings.js` and `assets/hero-1280x720.png` were kept for a year too.
+  An error for a hashed name (404, 416) answers `no-store`. `blokctl dev` answers as before.
 
 ### Fixed
 
+- **What a run read is stored before a step acts outside (BLOK-751)**: a step that acts outside (a call, a mail, a payment) started before what the run had read was stored. When
+  the process died during such a step, the run read again, could find what the step itself had changed, take the other side of an `if` or miss an item of an `each`, and still end `completed`.
+  What it read is now stored as the step starts, in the same commit, and stays the same when the run goes on. A run that was undoing when its process died also goes on undoing, where
+  it could end `completed` half undone.
+- **A failure that led to something stands (BLOK-752)**: a step failed for good, its `onError` sent an alert, and the process died. The run that went on tried the step again, and when that went
+  well it did the steps after it and ended `completed`, with the alert sent. With a `wait` in the `onError` this happened with no crash at all. The failure is now stored with whatever the run does
+  because of it, in the same commit, and holds while the run is open: for a step that reads or acts, an item of an `each`, a `transaction` block, a called workflow and a `wait` that ran out. A try
+  that is not the last is not kept, and going on with a run that ended `failed` tries its failed steps again, as before.
 - **A release tries the push of its image again when the registry refuses it (BLOK-746)**.
 
 ## [3.0.0-beta.48] — 2026-12-28

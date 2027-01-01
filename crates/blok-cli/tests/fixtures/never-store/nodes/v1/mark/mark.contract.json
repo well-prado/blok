@@ -1,0 +1,38 @@
+{
+  "id": "content/mark@1",
+  "description": "Marks an order as sent, all but the one that stays.",
+  "effects": [
+    "db"
+  ],
+  "errors": [],
+  "reuse": {
+    "checked": [
+      "db/query@1"
+    ],
+    "why": "A test fixture: what a run reads twice."
+  },
+  "input": {
+    "type": "object",
+    "properties": {
+      "id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "ok": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "ok"
+    ],
+    "additionalProperties": false
+  }
+}

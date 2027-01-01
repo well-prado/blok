@@ -1,0 +1,29 @@
+{
+  "$schema": "../../../.blok/project-workflow.schema.json",
+  "name": "ships",
+  "description": "The ships workflow of the neverStore tests.",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/ships/:id",
+      "auth": {
+        "mode": "public"
+      }
+    }
+  },
+  "steps": [
+    {
+      "name": "job",
+      "node": "queue/enqueue@1",
+      "inputs": {
+        "queue": "ships",
+        "payload": {
+          "id": "${request.params.id}"
+        }
+      }
+    }
+  ],
+  "result": {
+    "ok": true
+  }
+}

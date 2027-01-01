@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use blok_domain::never_store::never_stored;
 use blok_domain::{
     BlokError, CODE_LEASE_LOST, DB_READ, DB_TOUCH, ErrorCategory, NodeContract, UnitKind,
 };
@@ -17,7 +18,7 @@ use serde_json::Value;
 
 use crate::context::CallOptions;
 use crate::deferred::DeferredJournal;
-use crate::layers::{Next, StepCall, StepFailure, StepLayer, StepOutcome};
+use crate::layers::{Next, StepCall, StepFailure, StepLayer, StepOutcome, step_has_input};
 use crate::made_up::{MadeUp, changes};
 use crate::nodes::write;
 use crate::ports::{
@@ -125,6 +126,25 @@ fn step_key(options: &CallOptions) -> Option<String> {
         Some(prefix) => format!("{prefix}:{key}"),
         None => key.clone(),
     })
+}
+
+/// A step's output as its journal row holds it.
+fn stored(output: &Value, never: bool) -> Value {
+    if never {
+        never_stored(output)
+    } else {
+        output.clone()
+    }
+}
+
+/// A step's error as its journal row holds it.
+fn stored_error(error: &BlokError, never: bool) -> Value {
+    let error = if never {
+        error.clone().into_private().to_store()
+    } else {
+        error.to_store()
+    };
+    serde_json::to_value(error).unwrap_or(Value::Null)
 }
 
 fn failure(error: BlokError) -> StepFailure {
@@ -274,6 +294,8 @@ impl TxStepLayer {
         req: StepCall,
         next: Next<'_>,
     ) -> Result<StepOutcome, StepFailure> {
+        step_has_input(&req.options)?;
+        let never = req.options.never_store;
         let contract = req.handler.contract();
         let changes = contract.kind == UnitKind::Node && contract.changes_state();
         let event = |kind, detail| RunEvent {
@@ -289,7 +311,7 @@ impl TxStepLayer {
         }
         match next.run(req).await {
             Ok(outcome) => {
-                open.hold_step(key, outcome.output.clone());
+                open.hold_step(key, stored(&outcome.output, never));
                 Ok(outcome)
             }
             Err(failed) => {
@@ -298,7 +320,7 @@ impl TxStepLayer {
                         let code = Some(failed.error.code.clone());
                         open.hold_event(event(RunEventKind::Failed, code));
                     }
-                    let error = serde_json::to_value(&failed.error).unwrap_or(Value::Null);
+                    let error = stored_error(&failed.error, never);
                     open.hold_step(format!("{key}{FAILED}"), error);
                 }
                 Err(failed)
@@ -413,6 +435,8 @@ impl TxStepLayer {
         if let Some(done) = done_before(journal, &fence, &key, &req).await? {
             return Ok(done);
         }
+        step_has_input(&req.options)?;
+        let never = req.options.never_store;
         let event = |kind, detail| RunEvent {
             run_id: fence.run_id.clone(),
             generation: fence.generation,
@@ -428,13 +452,14 @@ impl TxStepLayer {
             .start_step(&event(RunEventKind::Started, None), !only_db)
             .await
             .map_err(failure)?;
+        journal.settle(&fence).await.map_err(failure)?;
         let tx = db.begin().await.map_err(failure)?;
         let block = TxBlock::open(Arc::clone(&tx));
         req.options.transaction = Some(block.clone());
         match next.run(req).await {
             Ok(outcome) => {
                 let held = BlockJournal {
-                    marker: (key.clone(), outcome.output.clone()),
+                    marker: (key.clone(), stored(&outcome.output, never)),
                     ..BlockJournal::default()
                 };
                 commit_alone(journal, &tx, &fence, &held)
@@ -449,7 +474,7 @@ impl TxStepLayer {
             Err(failed) if keeps_writes(handler.contract(), &failed.error) => {
                 let detail = Some(failed.error.code.clone());
                 let event = event(RunEventKind::Failed, detail);
-                Err(commit_refusal(journal, (&tx, &block), &fence, event, failed).await)
+                Err(commit_refusal(journal, (&tx, &block), &fence, (event, never), failed).await)
             }
             Err(failed) => {
                 // A rollback that fails still ends: the connection rolls back when dropped.
@@ -505,10 +530,10 @@ async fn commit_refusal(
     journal: &DeferredJournal,
     (tx, block): (&Arc<dyn SqlTransaction>, &TxBlock),
     fence: &Fence,
-    event: RunEvent,
+    (event, never): (RunEvent, bool),
     failed: StepFailure,
 ) -> StepFailure {
-    let error = serde_json::to_value(&failed.error).unwrap_or(Value::Null);
+    let error = stored_error(&failed.error, never);
     let held = BlockJournal {
         marker: (format!("{}{FAILED}", event.step_key), error),
         events: vec![event],

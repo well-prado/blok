@@ -18,6 +18,16 @@ pub(crate) fn is_set() -> bool {
     std::env::var(KEY).is_ok_and(|value| !value.trim().is_empty())
 }
 
+/// The installation's part of the key under which a run knows again what it read with `neverStore`
+/// (ADR 0083): the first secret there is that every replica shares, and the database does not hold.
+pub(crate) fn digest_secret(env: &dyn Fn(&str) -> Option<String>) -> String {
+    let names = [KEY, "BLOK_SECRETS_KEY", "BLOK_JWT_SECRET"];
+    let mut found = names.iter().filter_map(|name| env(name));
+    found
+        .find(|value| !value.trim().is_empty())
+        .unwrap_or_default()
+}
+
 fn from_env(env: &dyn Fn(&str) -> Option<String>) -> Result<Option<JournalSeal>, BlokError> {
     let set = |name: &str| env(name).filter(|value| !value.trim().is_empty());
     let previous = set(PREVIOUS).unwrap_or_default();

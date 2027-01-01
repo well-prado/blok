@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in</title>
+<style>
+:root { color-scheme: light dark; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 16px/1.5 system-ui, sans-serif; background: light-dark(#fafafa, #0a0a0a); color: light-dark(#171717, #ededed); }
+main { width: min(22rem, calc(100vw - 2rem)); }
+h1 { font-size: 1.5rem; margin: 0 0 1.25rem; }
+a { display: block; margin-top: .75rem; padding: .7rem 1rem; border: 1px solid light-dark(#d4d4d4, #404040); border-radius: .5rem; background: light-dark(#fff, #171717); color: inherit; font-weight: 500; text-align: center; text-decoration: none; }
+a:hover, a:focus-visible { border-color: currentColor; }
+p { margin: 0 0 1rem; font-size: .9rem; }
+.error { color: light-dark(#b91c1c, #fca5a5); }
+.test { margin: 1.5rem 0 0; color: light-dark(#92400e, #fcd34d); }
+</style>
+</head>
+<body>
+<main>
+<h1>Sign in</h1>
+{{#message}}<p class="error" role="alert">{{message}}</p>{{/message}}
+{{#providers}}<a href="{{href}}">Continue with {{label}}</a>
+{{/providers}}
+{{^providers}}<p>No provider is on yet: give this app its Google or GitHub client.</p>{{/providers}}
+{{#test}}<p class="test">Test sign-in: the next screen shows the name BLOK Cloud. The owner of this app still has to connect its own Google or GitHub.</p>{{/test}}
+</main>
+</body>
+</html>

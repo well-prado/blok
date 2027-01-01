@@ -12,6 +12,7 @@ the others can be read in any order.
 | [Ready parts](catalog.md) | Built-in nodes, blocks, connectors, recipes and blueprints: finding one, adding it, upgrading it. |
 | [Testing an app](testing.md) | `blokctl test` for nodes and routes, rules checked on generated inputs, crashes on purpose, CI. |
 | [Auth](auth.md) | `@blok/auth`: sign-up, login, tokens, protecting routes with `auth`, dev vs production tokens. |
+| [Sign in with Google and GitHub](social-sign-in.md) | `@blok/auth --with social`: the buttons, the clients to make, and what happens when two accounts share an e-mail. |
 | [Users per tenant](auth-tenants.md) | `@blok/auth --with tenants`: the same e-mail in two shops, resellers or companies is two accounts. |
 | [The project database](database.md) | Migrations, `queries/` with `db/query@1` and `db/write@1`, `ctx.sql` in a node, `transaction` blocks. |
 | [A modular project](modular-projects.md) | The rules an example app follows, the commands that check them, and how to compare a port with its original. |
@@ -44,6 +45,7 @@ the others can be read in any order.
 | [Once per published version](releases.md) | `release` trigger: one run for each version, for a sync or a backfill. |
 | [When a run fails](failed-runs.md) | `runs` trigger: one workflow hears of every run that failed, for a mail, a message or a ticket. |
 | [Pausing a workflow](pausing.md) | A workflow starts nothing until you resume it, on every replica; and `"off": true`, which turns one step off. |
+| [Content BLOK must not store](storing-nothing.md) | `"neverStore": true`: a run or a step whose values are in no table, trace or log, and what a crash then costs; `"continuous": true`: polled routes and busy crons that leave no run each. |
 | [Stopping a run](stopping-runs.md) | `run/cancel@1`, `blokctl cancel` and the API: a run stops, undoes its steps and ends `cancelled`. |
 | [Time limits](time-limits.md) | `timeout` on a workflow: how long a whole run may take, with or without its waits, and what happens then. |
 | [Asking a person](approvals.md) | `@blok/approvals`: a step that waits for somebody to approve, write or fill a form, with a time limit. |

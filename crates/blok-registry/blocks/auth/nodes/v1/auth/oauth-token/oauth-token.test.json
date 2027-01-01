@@ -503,6 +503,76 @@
       "expect": {
         "error": "oauth_not_configured"
       }
+    },
+    {
+      "name": "a session already ended is refused, even with a token the end had missed",
+      "input": {
+        "grantType": "refresh_token",
+        "refreshToken": "ort_missed",
+        "clientId": "web"
+      },
+      "setup": [
+        {
+          "sql": "INSERT INTO blok_oauth_refresh_tokens (token_hash, family_id, client_id, user_id, scope, auth_time, code_hash, expires_at, used_at, revoked_at, created_at) VALUES ('9b91ef00713f91f242b6ce765ac3b4c4ff56706eff656b0872e50d49042109da', 'fam3', 'web', 'usr_ana', 'openid', 0, NULL, 4102444800, 1, 1, 0), ('14e464378cf5f711000ae061d4505b31158d5d79c58113939ab4ed91247b9ab4', 'fam3', 'web', 'usr_ana', 'openid', 0, NULL, 4102444800, NULL, NULL, 0)"
+        }
+      ],
+      "expect": {
+        "error": "invalid_grant"
+      }
+    },
+    {
+      "name": "a renewed token still belongs to its code",
+      "input": {
+        "grantType": "refresh_token",
+        "refreshToken": "ort_of_code",
+        "clientId": "web"
+      },
+      "setup": [
+        {
+          "sql": "INSERT INTO blok_oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge, scope, auth_time, expires_at, used_at, created_at) VALUES ('31b393e3381e7423c8b252a9f782ce4054d5c0b949e900d02418dbbd460c9502', 'web', 'usr_ana', 'https://app.example/cb', 'x', 'openid', 0, 4102444800, 1, 0)"
+        },
+        {
+          "sql": "INSERT INTO blok_oauth_refresh_tokens (token_hash, family_id, client_id, user_id, scope, auth_time, code_hash, expires_at, used_at, revoked_at, created_at) VALUES ('9b4a39aee1d20796958a7839642361b792e6d7e903681da94923375a44712d9e', 'fam4', 'web', 'usr_ana', 'openid', 0, '31b393e3381e7423c8b252a9f782ce4054d5c0b949e900d02418dbbd460c9502', 4102444800, NULL, NULL, 0)"
+        }
+      ],
+      "expect": {
+        "output": {
+          "scope": "openid"
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_refresh_tokens WHERE code_hash = '31b393e3381e7423c8b252a9f782ce4054d5c0b949e900d02418dbbd460c9502' AND used_at IS NULL AND revoked_at IS NULL",
+            "rows": [
+              {
+                "n": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a code used again ends the session it gave, renewed since",
+      "input": {
+        "grantType": "authorization_code",
+        "code": "ac_renewed",
+        "redirectUri": "https://app.example/cb",
+        "codeVerifier": "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
+        "clientId": "web"
+      },
+      "expect": {
+        "error": "invalid_grant",
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_refresh_tokens WHERE family_id = 'fam4' AND used_at IS NULL AND revoked_at IS NULL",
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }

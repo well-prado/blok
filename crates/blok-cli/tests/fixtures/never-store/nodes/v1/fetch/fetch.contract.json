@@ -1,0 +1,38 @@
+{
+  "id": "content/fetch@1",
+  "description": "Makes the content a reference names: what it returns is not in its input.",
+  "effects": [
+    "db.read"
+  ],
+  "errors": [],
+  "reuse": {
+    "checked": [
+      "data/map@1"
+    ],
+    "why": "A test fixture that carries content no table may hold."
+  },
+  "input": {
+    "type": "object",
+    "properties": {
+      "ref": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "ref"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "text": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "additionalProperties": false
+  }
+}

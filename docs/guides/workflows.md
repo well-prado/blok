@@ -303,18 +303,26 @@ In this order:
    address must not refund it. `${noReceipt.code}` is the error, and null when there was none.
 4. **Otherwise the run fails**: the finished steps are undone and the caller gets the error.
 
+A step that failed for good is not tried again in that run, not even when its `onError`, or a branch beside it, meets a passing
+error and is. For more tries, list the error in the node's `retryable` and raise `"retries"`. A run that ended `failed` or `stuck` can
+[go on by hand](running-again.md), and then its failed step is tried again; one whose steps were undone runs again as a new run. Until the run ends, BLOK stores the text and details of the
+error; with [`neverStore`](storing-nothing.md) on the step it stores neither.
+
 ## Take a step back
 
 `"undo"` holds the entries that take a step back. When a later step fails for good, BLOK runs them, last step first. In the
 example a refused card gives the stock back and cancels the order. The undo also runs when the run is
-[stopped](stopping-runs.md) or passes its [time limit](time-limits.md), and goes on after a crash.
+[stopped](stopping-runs.md) or passes its [time limit](time-limits.md), and goes on after a crash. An undo that fails for good
+leaves the run `stuck`, for a person to look at.
 
 Give every step that acts outside the database an undo, or put it after the steps that can fail, as the charge is here.
 `blokctl check` warns (`no-undo`) when neither is so.
 
 BLOK keeps the progress of a run like this one in the database, so a process that dies leaves nothing half done: another one
-goes on from the last finished step. That costs a few writes, so a workflow that only reads runs without it. There is nothing
-to turn on: the `effects` of its nodes decide ([concepts](../concepts.md)).
+goes on from the last finished step. What a step read before another acted outside is kept too, and is not read again. So is a
+step that failed for good: if the process dies while its `onError` runs, the run goes on with that `onError` and fails. All this
+costs a few writes, so a workflow that only reads runs without it. There is nothing to turn on: the `effects` of its nodes decide
+([concepts](../concepts.md)).
 
 ## Use a workflow as a step
 

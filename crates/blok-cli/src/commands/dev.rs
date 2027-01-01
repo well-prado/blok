@@ -1042,7 +1042,7 @@ fn spawn_cron(
             let work = freeze().background().await;
             match cron.tick(clock.now_ms()).await {
                 Ok(outcomes) => outcomes.iter().for_each(log_cron_failure),
-                Err(err) => eprintln!("[blok-worker] cron tick error: {}", err.message),
+                Err(err) => eprintln!("[blok-worker] cron tick error: {}", err.told()),
             }
             drop(work);
             tokio::select! {
@@ -1090,7 +1090,8 @@ fn log_cron_failure(outcome: &CronTickOutcome) {
     {
         eprintln!(
             "[blok-worker] cron {workflow_id} (tick {fire_at_ms}) failed with \"{}\": {}",
-            err.code, err.message
+            err.code,
+            err.told()
         );
     }
 }
@@ -1109,7 +1110,8 @@ fn job_failure(queue: &str, outcome: &QueueJobOutcome) -> Option<String> {
     };
     Some(format!(
         "[blok-worker] queue {queue}: job {job_id} {end} with \"{}\": {}",
-        error.code, error.message
+        error.code,
+        error.told()
     ))
 }
 
@@ -1212,7 +1214,7 @@ impl QueueSlot {
                     matches!(outcome, QueueJobOutcome::Retried { .. })
                 }
                 Err(err) => {
-                    eprintln!("[blok-worker] queue job error: {}", err.message);
+                    eprintln!("[blok-worker] queue job error: {}", err.told());
                     true
                 }
             };

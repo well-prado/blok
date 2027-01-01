@@ -184,7 +184,8 @@ fn records<'a>(facts: &Facts<'a>) -> BTreeMap<&'a str, Record<'a>> {
         }
         match key.strip_suffix(CAUGHT) {
             Some(step) => found.entry(step).or_default().caught = true,
-            None if key.ends_with(COMMITTED) || key.ends_with(CHILD) => {}
+            // Any other `~` is how the run went at a condition or a list (ADR 0083).
+            None if key.contains('~') || key.ends_with(COMMITTED) || key.ends_with(CHILD) => {}
             None => found.entry(key).or_default().output = Some(output),
         }
     }
@@ -608,6 +609,10 @@ pub(super) fn of_values(
     pick: impl Fn(&StepValues) -> Option<&Value>,
 ) -> Value {
     match values {
+        Some(StepValues {
+            not_stored: Some(sizes),
+            ..
+        }) => json!({ "kept": false, "why": "never_store", "sizes": sizes }),
         Some(values) => match pick(values) {
             None if values.too_large => json!({ "kept": false, "why": "too_large" }),
             value => kept(value.cloned()),

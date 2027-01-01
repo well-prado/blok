@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, HashSet};
 use async_trait::async_trait;
 use blok_domain::{BlokError, FailureKind};
 use blok_engine::{
-    CancelledRun, FailureEnd, Fence, NotedFailure, OverdueDeadline, RetryOf, RunAbandon, RunCancel,
-    RunEvent, RunEventKind, RunFacts, RunFailure, RunJournal, RunLease, RunRecord, RunStatus,
-    RunValues, Signal, SignalTarget, UndoEntry, jitter_permille, run_key_busy,
+    CancelledRun, FAILED_FOR_GOOD, FailureEnd, Fence, NotedFailure, OverdueDeadline, RetryOf,
+    RunAbandon, RunCancel, RunEvent, RunEventKind, RunFacts, RunFailure, RunJournal, RunLease,
+    RunRecord, RunStatus, RunValues, Signal, SignalTarget, UndoEntry, jitter_permille,
+    run_key_busy,
 };
 use serde_json::Value;
 use sqlx::AssertSqlSafe;
@@ -142,7 +143,7 @@ impl RunJournal for SqlStore {
             error,
             updated_at_ms,
         };
-        finish_run(&mut *self.conn().await?, fence, &end).await
+        finish_run(&mut *self.conn().await?, fence, &end, self.is_postgres).await
     }
 
     async fn complete_run_with_steps(
@@ -171,7 +172,7 @@ impl RunJournal for SqlStore {
         for chunk in rows.chunks(STEP_ROWS) {
             insert_steps(&mut conn, fence, chunk, None, self.is_postgres).await?;
         }
-        finish_run(&mut conn, fence, &end).await
+        finish_run(&mut conn, fence, &end, self.is_postgres).await
     }
 
     async fn get_step(&self, run_id: &str, step_key: &str) -> Result<Option<Value>, BlokError> {
@@ -620,11 +621,21 @@ impl RunJournal for SqlStore {
             let flush = if flush { "NULL" } else { self.no_flush() };
             return insert_start(&mut conn, event, &rows, flush).await;
         }
+        if rows.is_empty() {
+            return insert_event(&mut conn, event, self.is_postgres, true).await;
+        }
+        // One commit for all of it, which on SQLite is most of the cost.
+        let mut tx = begin_write(&mut conn, self.is_postgres)
+            .await
+            .map_err(|e| map_sql_err("start_step.begin", &e))?;
         let fence = event_fence(event);
         for chunk in rows.chunks(STEP_ROWS) {
-            insert_steps(&mut conn, &fence, chunk, None, self.is_postgres).await?;
+            insert_steps(&mut tx, &fence, chunk, None, self.is_postgres).await?;
         }
-        insert_event(&mut conn, event, self.is_postgres, true).await
+        insert_event(&mut tx, event, self.is_postgres, true).await?;
+        tx.commit()
+            .await
+            .map_err(|e| map_sql_err("start_step.commit", &e))
     }
 
     async fn list_events(&self, run_id: &str) -> Result<Vec<RunEvent>, BlokError> {
@@ -1177,24 +1188,61 @@ pub(crate) struct RunEnd<'a> {
     updated_at_ms: u64,
 }
 
+/// Records the run's end. One that is not `completed` takes its failures along (`FAILED_FOR_GOOD`).
 async fn finish_run(
     conn: &mut AnyConnection,
     fence: &Fence,
     end: &RunEnd<'_>,
+    postgres: bool,
 ) -> Result<(), BlokError> {
-    let done = sqlx::query(AssertSqlSafe(format!(
+    let update = format!(
         "UPDATE blok_runs SET {} WHERE run_id = $5 AND generation = $6",
         end_columns(1)
-    )))
-    .bind(end.status.as_str())
-    .bind(end.output.as_deref())
-    .bind(end.error)
-    .bind(to_i64(end.updated_at_ms))
-    .bind(&fence.run_id)
-    .bind(to_i64(fence.generation))
-    .execute(&mut *conn)
-    .await
-    .map_err(|e| map_sql_err("complete_run", &e))?;
+    );
+    if end.status == RunStatus::Completed {
+        return write_end(conn, fence, end, update).await;
+    }
+    if postgres {
+        let forget = forget_failures("$5", "$6");
+        let both = format!("WITH failed AS ({forget}) {update}");
+        return write_end(conn, fence, end, both).await;
+    }
+    let fail = |e: sqlx::Error| map_sql_err("complete_run", &e);
+    let mut tx = begin_write(conn, false).await.map_err(fail)?;
+    sqlx::query(AssertSqlSafe(forget_failures("$1", "$2")))
+        .bind(&fence.run_id)
+        .bind(to_i64(fence.generation))
+        .execute(&mut *tx)
+        .await
+        .map_err(fail)?;
+    write_end(&mut tx, fence, end, update).await?;
+    tx.commit().await.map_err(fail)
+}
+
+/// Whoever starts a failed run again has its failed steps tried again.
+fn forget_failures(run: &str, generation: &str) -> String {
+    format!(
+        "DELETE FROM blok_run_steps WHERE run_id = {run} AND step_key LIKE '%{FAILED_FOR_GOOD}'
+         AND EXISTS (SELECT 1 FROM blok_runs WHERE run_id = {run} AND generation = {generation})"
+    )
+}
+
+async fn write_end(
+    conn: &mut AnyConnection,
+    fence: &Fence,
+    end: &RunEnd<'_>,
+    sql: String,
+) -> Result<(), BlokError> {
+    let done = sqlx::query(AssertSqlSafe(sql))
+        .bind(end.status.as_str())
+        .bind(end.output.as_deref())
+        .bind(end.error)
+        .bind(to_i64(end.updated_at_ms))
+        .bind(&fence.run_id)
+        .bind(to_i64(fence.generation))
+        .execute(&mut *conn)
+        .await
+        .map_err(|e| map_sql_err("complete_run", &e))?;
     fenced(done.rows_affected(), fence)
 }
 
@@ -1254,11 +1302,17 @@ pub(crate) async fn insert_steps(
     let p = 2 * rows.len() + 4;
     let sql = match end {
         None => insert,
-        Some(_) => format!(
-            "WITH steps AS ({insert})
-             UPDATE blok_runs SET {} WHERE run_id = $1 AND generation = $2",
-            end_columns(p)
-        ),
+        Some(end) => {
+            let forget = match end.status {
+                RunStatus::Completed => String::new(),
+                _ => format!(", failed AS ({})", forget_failures("$1", "$2")),
+            };
+            format!(
+                "WITH steps AS ({insert}){forget}
+                 UPDATE blok_runs SET {} WHERE run_id = $1 AND generation = $2",
+                end_columns(p)
+            )
+        }
     };
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

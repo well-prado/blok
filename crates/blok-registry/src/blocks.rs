@@ -22,7 +22,7 @@ use crate::layer2::{BlockFile, BlockTemplate};
 /// Built-in modular block catalog (14 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
-        auth_block_template("3.6.0"),
+        auth_block_template("3.7.1"),
         billing_block_template("3.0.1"),
         notifications_block_template("4.0.2"),
         storage_block_template("1.2.1"),
@@ -132,7 +132,7 @@ macro_rules! auth_files {
 
 /// What `@blok/auth` ejects with the `sql` and `drizzle` adapters: rows in the project database
 /// (`ctx.sql`), tables from its migrations. The optional modes' files are listed in
-/// `block_features` (`--with code,magic-link,api-keys,totp,oidc,passkeys,provider,tenants`).
+/// `block_features` (`--with code,magic-link,api-keys,totp,oidc,social,passkeys,provider,tenants`).
 const AUTH_FILES: &[(&str, &str)] = auth_files![
     "migrations/blok_auth.sql",
     "migrations/blok_auth_3.sql",
@@ -302,6 +302,45 @@ const AUTH_FILES: &[(&str, &str)] = auth_files![
     "workflows/v1/auth/oauth-revoke/oauth-revoke.json",
     "workflows/v1/auth/oauth-client-add/oauth-client-add.json",
     "workflows/v1/auth/oauth-rotate-keys/oauth-rotate-keys.json",
+    // --with social (Google and GitHub, CLOUD-661)
+    "migrations/blok_auth_social.sql",
+    "nodes/v1/auth/lib/social.mjs",
+    "nodes/v1/auth/social-start/social-start.contract.json",
+    "nodes/v1/auth/social-start/social-start.mjs",
+    "nodes/v1/auth/social-start/social-start.test.json",
+    "nodes/v1/auth/social-exchange/social-exchange.contract.json",
+    "nodes/v1/auth/social-exchange/social-exchange.mjs",
+    "nodes/v1/auth/social-exchange/social-exchange.test.json",
+    "nodes/v1/auth/social-link/social-link.contract.json",
+    "nodes/v1/auth/social-link/social-link.mjs",
+    "nodes/v1/auth/social-link/social-link.test.json",
+    "nodes/v1/auth/social-pending/social-pending.contract.json",
+    "nodes/v1/auth/social-pending/social-pending.mjs",
+    "nodes/v1/auth/social-pending/social-pending.test.json",
+    "nodes/v1/auth/social-confirm/social-confirm.contract.json",
+    "nodes/v1/auth/social-confirm/social-confirm.mjs",
+    "nodes/v1/auth/social-confirm/social-confirm.test.json",
+    "nodes/v1/auth/social-totp/social-totp.contract.json",
+    "nodes/v1/auth/social-totp/social-totp.mjs",
+    "nodes/v1/auth/social-totp/social-totp.test.json",
+    "nodes/v1/auth/social-cookie/social-cookie.contract.json",
+    "nodes/v1/auth/social-cookie/social-cookie.mjs",
+    "nodes/v1/auth/social-cookie/social-cookie.test.json",
+    "nodes/v1/auth/social-go/social-go.contract.json",
+    "nodes/v1/auth/social-go/social-go.mjs",
+    "nodes/v1/auth/social-go/social-go.test.json",
+    "nodes/v1/auth/social-providers/social-providers.contract.json",
+    "nodes/v1/auth/social-providers/social-providers.mjs",
+    "nodes/v1/auth/social-providers/social-providers.test.json",
+    "workflows/v1/auth/social-page/social-page.json",
+    "workflows/v1/auth/social-start/social-start.json",
+    "workflows/v1/auth/social-callback/social-callback.json",
+    "workflows/v1/auth/social-email/social-email.json",
+    "workflows/v1/auth/social-code-page/social-code-page.json",
+    "workflows/v1/auth/social-confirm/social-confirm.json",
+    "workflows/v1/auth/social-totp/social-totp.json",
+    "templates/auth/social.html",
+    "templates/auth/social-code.html",
     // --with tenants (each tenant has its own users); its other files are AUTH_TENANT_FILES
     "migrations/blok_auth_tenants.sql",
     "migrations/blok_auth_tenants_unique.postgres.sql",
@@ -456,7 +495,7 @@ fn auth_block_template(version: &str) -> BlockTemplate {
             "@blok/auth",
             "auth",
             version,
-            "Authentication modular block: login, refresh, /auth/me and auth/issue-session@1; --with code,magic-link,api-keys,totp,oidc,passkeys adds those sign-in modes; --with provider makes the app an OpenID Connect provider for other apps (SSO); --with tenants gives each tenant (reseller, store, company) its own users.",
+            "Authentication modular block: login, refresh, /auth/me and auth/issue-session@1; --with code,magic-link,api-keys,totp,oidc,social,passkeys adds those sign-in modes (social: Google and GitHub); --with provider makes the app an OpenID Connect provider for other apps (SSO); --with tenants gives each tenant (reseller, store, company) its own users.",
         ),
         &["memory", "sql", "drizzle"],
         AUTH_FILES,
@@ -1493,15 +1532,16 @@ mod tests {
     }
 
     /// Every block with every adapter it supports, with every optional feature that adapter takes
-    /// (`provider` and `tenants` never go together, so `auth` comes once with each).
+    /// (`tenants` goes with neither `provider` nor `social`, so `auth` comes once without it and once
+    /// without them).
     fn variants() -> Vec<(BlockTemplate, String)> {
         let mut out = Vec::new();
         for block in builtin_block_catalog() {
             for adapter in &block.supported_adapters {
-                for without in ["tenants", "provider"] {
+                for without in [&["tenants"][..], &["provider", "social"]] {
                     let all: Vec<String> = crate::block_features::block_features(&block.slug)
                         .iter()
-                        .filter(|f| adapter != "memory" && f.name != without)
+                        .filter(|f| adapter != "memory" && !without.contains(&f.name))
                         .map(|f| f.name.to_owned())
                         .collect();
                     let selected =
@@ -1625,13 +1665,13 @@ mod tests {
                 }
             }
         }
-        // sql + drizzle: auth 34 nodes x2 (10 of them the OpenID Connect provider's), and the other
-        // 24 again x2 with tenants; sql: billing, webhooks; notifications 5 nodes;
+        // sql + drizzle: auth 40 nodes x2 (10 of them the OpenID Connect provider's, 6 of social), and
+        // the other 24 again x2 with tenants; sql: billing, webhooks; notifications 5 nodes;
         // sql + nats: queue x2; sql + drizzle: teams x2; ledger 5 nodes x2; audit 5 nodes x2;
         // flags 3 nodes x2; privacy 3 nodes x2; approvals 5 nodes x2; agent 9 nodes x12.
         assert_eq!(
             host_sql_variants,
-            68 + 48 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6 + 10 + 108
+            80 + 48 + 2 + 5 + 2 + 2 + 10 + 10 + 6 + 6 + 10 + 108
         );
     }
 
@@ -2178,7 +2218,7 @@ mod tests {
         assert!(!report.added.iter().any(|p| p.contains("request-code")));
         assert_eq!(
             (report.from_version.as_str(), report.to_version.as_str()),
-            ("1.0.0", "3.6.0")
+            ("1.0.0", "3.7.1")
         );
         assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
         let merged = std::fs::read_to_string(&login).unwrap();

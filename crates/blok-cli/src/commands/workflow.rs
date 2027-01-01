@@ -106,6 +106,9 @@ pub(crate) async fn check_project(
     report.problems.extend(problems);
     report
         .problems
+        .extend(continuous_problems(&loaded, &contracts));
+    report
+        .problems
         .extend(blok_engine::nodes::check_named_files(
             &loaded.workflows,
             &loaded.queries,
@@ -393,6 +396,16 @@ fn verify_report(project_dir: &Path, loaded: &LoadedProject, report: &mut Report
         found.len()
     );
     report.findings(mode == IsolationMode::Strict, &head, found);
+}
+
+/// Workflows with `continuous` whose passes BLOK would journal (ADR 0083).
+fn continuous_problems(
+    loaded: &LoadedProject,
+    contracts: &BTreeMap<String, NodeContract>,
+) -> Vec<Problem> {
+    let native = blok_engine::system_contracts();
+    let native = native.into_iter().map(|contract| contract.id).collect();
+    blok_engine::continuous_problems(&loaded.workflows, contracts, &native)
 }
 
 /// Tags no run will ever keep, because they show what the project hides (BLOK-423).

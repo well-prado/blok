@@ -23,7 +23,8 @@ pub mod merge;
 pub mod released;
 
 pub use block_features::{
-    BlockFeature, block_features, feature_access, installed_features, with_features,
+    BlockFeature, block_features, feature_access, feature_verify_allow, installed_features,
+    with_features,
 };
 pub use blocks::{builtin_block_catalog, find_builtin_block};
 pub use http_client::{

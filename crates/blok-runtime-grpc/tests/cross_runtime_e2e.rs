@@ -407,6 +407,7 @@ async fn unified_workflow_chains_native_rust_wasi_sandbox_and_grpc_with_blob_cla
                 retries: None,
                 deadline: None,
                 off: false,
+                never_store: false,
                 on_error: None,
                 catch: None,
                 undo: None,
@@ -426,6 +427,7 @@ async fn unified_workflow_chains_native_rust_wasi_sandbox_and_grpc_with_blob_cla
                 retries: None,
                 deadline: None,
                 off: false,
+                never_store: false,
                 on_error: None,
                 catch: None,
                 undo: None,
@@ -449,6 +451,7 @@ async fn unified_workflow_chains_native_rust_wasi_sandbox_and_grpc_with_blob_cla
                 retries: None,
                 deadline: None,
                 off: false,
+                never_store: false,
                 on_error: None,
                 catch: None,
                 undo: None,
@@ -464,6 +467,8 @@ async fn unified_workflow_chains_native_rust_wasi_sandbox_and_grpc_with_blob_cla
         response: None,
         tags: std::collections::BTreeMap::new(),
         timeout: None,
+        never_store: false,
+        continuous: false,
     };
 
     let mut builder = EngineBuilder::new()

@@ -17,7 +17,7 @@ fn files(tenants: bool) -> Vec<BlockFile> {
     let with: Vec<String> = block_features("auth")
         .iter()
         .map(|f| f.name)
-        .filter(|name| *name != "provider" && (tenants || *name != "tenants"))
+        .filter(|name| !["provider", "social"].contains(name) && (tenants || *name != "tenants"))
         .map(str::to_owned)
         .collect();
     with_features(&auth, "sql", &with).unwrap().files_for("sql")

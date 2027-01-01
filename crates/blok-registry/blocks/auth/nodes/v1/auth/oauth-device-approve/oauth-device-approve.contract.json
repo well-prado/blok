@@ -19,6 +19,14 @@
         "maxLength": 128,
         "description": "${auth.subject}"
       },
+      "sessionId": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 512,
+        "description": "${auth.claims.sid}: their session. For 20 minutes after an account opened with a password has its e-mail proved, only a session opened since then approves; any other caller, and one with no sessionId, gets unauthenticated."
+      },
       "ip": {
         "type": [
           "string",

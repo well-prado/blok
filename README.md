@@ -10,7 +10,7 @@
   <a href="https://discord.gg/uFs9bYwfM9"><img src="https://img.shields.io/discord/1317176082268426240?label=discord" alt="Discord"></a>
 </div>
 
-> **Beta.** BLOK 3 is in beta (`3.0.0-beta.48`). Until 1.0, contracts, workflows and commands may still change.
+> **Beta.** BLOK 3 is in beta (`3.0.0-beta.50`). Until 1.0, contracts, workflows and commands may still change.
 
 ## About BLOK
 
@@ -35,7 +35,7 @@ On macOS and Linux (x64 and arm64), the install script picks the right binary an
 curl -fsSL https://raw.githubusercontent.com/well-prado/blok/main/install.sh | sh
 ```
 
-It installs `blokctl` in `~/.local/bin`. Set `BLOK_INSTALL_DIR` to pick another folder, or `BLOK_VERSION=v3.0.0-beta.48` to pin a release. You can also use Homebrew:
+It installs `blokctl` in `~/.local/bin`. Set `BLOK_INSTALL_DIR` to pick another folder, or `BLOK_VERSION=v3.0.0-beta.50` to pin a release. You can also use Homebrew:
 
 ```bash
 brew install well-prado/tap/blokctl
@@ -306,7 +306,7 @@ The Dockerfile builds each compiled language in its own stage and ships only the
 | `blokctl new node` / `new workflow` | Scaffold a node (contract, handler and `<name>.test.json`) or an HTTP workflow |
 | `blokctl test` | Run every node's own tests (`<name>.test.json`) in its language's worker, on a fresh database |
 | `blokctl check` / `doctor` | Check workflows against contracts; check runtimes and package integrity |
-| `blokctl dev` | Development server: routes, OpenAPI, MCP, Studio, SQLite, reload on save; `--vm` runs Node.js and Bun in a microVM |
+| `blokctl dev` | Development server: routes, OpenAPI, MCP, Studio, SQLite, reload on save; `--vm` runs every language's workers in a microVM |
 | `blokctl run <id>` | Run one node or workflow once, without a server |
 | `blokctl serve` | Production server: JWT auth, Postgres, durable workers, graceful drain |
 | `blokctl runtime list` | Show which language runtimes this machine has |

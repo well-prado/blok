@@ -363,6 +363,49 @@ other's answer. The block keeps its own row as the truth: the signal only wakes 
 - **A run stopped during its last step no longer completes.** That step may have ended early because of it, and half a result would have looked whole. It is undone and ends `cancelled`.
 - **A step that throws after the request** ends the run as `cancelled`, with no retry and no `onError`: whatever it says, it gave up because of the request.
 
+*What a run read is stored before it acts outside (BLOK-751, 2026-12-30):* the results of steps without effects wait for the run's next durable write. The `started` event of a
+step with outside effects was written without them, and only its end took them along. A run read an order as `new`, called a service that made it `old`, and its process died before the
+answer: the replay read `old`, skipped the `if` for a new order and ended `completed`.
+
+- **They land with `started`.** On Postgres in the same statement, on SQLite in the same transaction, as a step that writes the project database already did (BLOK-218). The step's end then has
+  fewer rows to write, so a run makes as many commits as before.
+- **Branches beside count too.** Asking the secrets, the budgets and the idempotency store takes a while after `started`. What a branch finishes reading meanwhile is stored by the last layer
+  before the handler, on every try (`settle.rs`). That is a write more, only when there is such a read. Branches take turns, so two do not write the same reads.
+- **Undos.** An undo is a step like any other, so it stores what waits as it starts. A read that failed leaves no result to store, so a run that began to undo never completes on a
+  replay, even when that read goes well now: it goes on undoing. Before, it could end `completed` half undone.
+  The same holds for a run stopped with `run_never_ended` after all its steps were done, its process having died each time before it could end: it could still end `completed`, and is now
+  undone and ends `compensated`, as BLOK-250 meant.
+- **What it does not promise.** A read that ends in one branch while an effect of another is already under way may come before or after it, as always, and a crash may read it again.
+  The writes of a `transaction` block, or of a step that writes the project database, show when they commit; a read that ends beside them before that commit is such a read.
+  On SQLite a power cut, unlike a crash of the process, may still take the last commits (`synchronous = NORMAL`).
+- No column and no format changes, so runs of the version before resume, and an older version resumes the runs of this one, with the old gap. A run whose process died in that gap before the
+  upgrade has lost what it read.
+- `crates/blok-store-sql/tests/reads_before_effects.rs` draws workflows and kills each at every point, on SQLite and Postgres. The cost is in
+  [docs/benchmarks/engine-durable.md](../benchmarks/engine-durable.md).
+
+*A failure that led to something stands (BLOK-752, 2026-12-30):* a step that failed for good left nothing in the journal but, for one with effects, a `failed` event no replay read. Its `onError`
+sent an alert and the process died: the replay tried the step again, which went well, and the run ended `completed`. A `wait` in the `onError` did the same without a crash.
+
+- **What is stored.** The error, under the step's key and `~failed`, once `will_retry` says no try is left. An error that suspends, cancels or times out the run is never stored, nor one of a run
+  that only undoes. An item of an `each` with `concurrency`, a `transaction` block (as a whole: it rolled back) and an `event` wait that ran out have a row of their own, since a branch beside
+  them may act by then.
+- **When.** It waits in memory like the result of a read and lands with the run's next durable write: the `started` of the effect it led to, a wake-up, a release. No commit is added. A run that
+  ends first does not store it.
+- **On a replay** the step does not run. The replay walks the workflow it called only to find its undos, as a run that unwinds does, then goes on with the `onError` and fails with the same error, no
+  longer retryable. In an `each` whose item failed, the items that had begun beside it go on, as they would have without the crash, and no other starts.
+- **No query more.** `finished_steps` answers every `~failed` row whatever its limit, so a step that did not fail is known without asking. Only the
+  replay of an `each` whose item failed asks once more, for the run's events, to know which items had begun.
+- **Only while the run is open.** An end that is not `completed` deletes the rows in its own commit. Going on with a failed or stuck run (`/resume`, a dead letter put back) tries its failed steps again.
+- **What the row holds.** What a `catch` stores: the whole error, text and details included, until the run ends. Of a step with `neverStore` only the code, node and times. A workflow with
+  `neverStore` is not resumed and stores none.
+- **What changes without a crash.** The `onError` meets a passing error: the next attempt goes on with the `onError` alone, where it also tried the failed step again and could end `completed`. One
+  branch failed for good and another is retried: the first is not tried again with it, and the run ends with its error. A `wait` in the `onError` no longer has the step tried again as the run wakes.
+- **Undos.** An undo that failed for good is not tried again by a crash: the run ends `stuck`, as without the crash.
+- **For a second chance** on purpose: `"retries"` on the step, for an error its node lists in `retryable`, or `/resume` of the run that ended `failed` or `stuck`.
+- **Versions.** No column changes. An older version does not know the rows and tries the step again, as before; runs it stored have none. If an older version also ends such a run, its rows stay, and
+  going on with that run by hand on this version fails with the old error; `rerun` it instead.
+- The crashes are in `crates/blok-store-sql/tests/reads_before_effects.rs`, the rest in `failures_stand.rs`.
+
 ## Not decided here
 
 - Whether `blok_run_events` replaces `blok_trace_spans` for Studio's timeline, or only feeds it.

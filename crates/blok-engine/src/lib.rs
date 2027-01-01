@@ -22,6 +22,7 @@ pub mod pieces;
 mod plan;
 pub mod ports;
 pub mod queries;
+mod reads;
 pub mod redact;
 pub mod releases;
 mod request_parts;
@@ -34,6 +35,7 @@ pub use connection_health::{ConnectionHealth, Refusal, Spent};
 pub use run_trace::fresh_id;
 pub mod runtime;
 mod sealed;
+mod settle;
 mod stdlib;
 mod stop;
 pub use stop::{StopFlag, Stops, stops};
@@ -69,7 +71,7 @@ pub use engine::{
     Trial, Tried, TryAsk, is_try, placeholders,
 };
 pub use freeze::{BEAT_EVERY, Freeze, Phase, Work, freeze};
-pub use kept_values::{KeepValues, StepValues};
+pub use kept_values::{KeepValues, StepValues, ValueSizes};
 pub use kv::{
     CODE_KV_INVALID, CODE_KV_NOT_A_NUMBER, CODE_KV_UNAVAILABLE, KV_EFFECT, KV_MAX_KEY_BYTES,
     KV_MAX_PUBLISH_BYTES, KV_MAX_VALUE_BYTES, KvCapabilityLayer, KvDeliver, KvOp, KvStore,
@@ -83,15 +85,15 @@ pub use made_up::MadeUp;
 pub use nodes::contracts as system_contracts;
 pub use nodes::system_node_tests;
 pub use pieces::{CODE_CLIENT_CLOSED, PieceWriter, Pieces, StreamOut};
-pub use plan::{RunPlan, journaled};
+pub use plan::{RunPlan, continuous_problems, journaled};
 pub use ports::{
     BlockJournal, CODE_EXTERNAL_SPANS_UNSUPPORTED, CODE_RUN_KEY_BUSY, CODE_RUN_NEVER_ENDED,
     CODE_RUN_NOT_FOUND, CODE_RUN_RETRYING, CODE_SQL_BUSY, CODE_SQL_CONSTRAINT_FAILED,
     CODE_SQL_EXPECT_FAILED, CODE_SQL_INVALID_VALUE, CODE_WAIT_TIMEOUT, CODE_WRITE_OUTCOME_UNKNOWN,
     CancelledRun, Clock, ConcurrencyLeaseStore, DURATION_BOUNDS_MS, DeadLetter, DeadReason,
-    DispatchItem, DispatchStatus, DispatchStore, ExternalSpan, ExternalSql, FailureEnd, Fence,
-    FixedClock, HttpCall, HttpClient, HttpFault, HttpReply, IdempotencyStore, Logger,
-    MemorySecretStore, MetadataRecord, NextAttempt, NodeHandler, NoopLogger, NoopSpanSink,
+    DispatchItem, DispatchStatus, DispatchStore, ExternalSpan, ExternalSql, FAILED_FOR_GOOD,
+    FailureEnd, Fence, FixedClock, HttpCall, HttpClient, HttpFault, HttpReply, IdempotencyStore,
+    Logger, MemorySecretStore, MetadataRecord, NextAttempt, NodeHandler, NoopLogger, NoopSpanSink,
     NotedFailure, OverdueDeadline, QueueStats, RUN_LEASE_MS, RUN_MAX_ATTEMPTS, RetryOf, RunAbandon,
     RunCancel, RunEvent, RunEventKind, RunFailure, RunJournal, RunLease, RunRecord, RunStatus,
     RunValues, SecretReader, SecretStore, Signal, SignalTarget, SpanSink, SqlExpect, SqlGateway,

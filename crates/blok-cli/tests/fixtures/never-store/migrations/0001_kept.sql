@@ -1,0 +1,1 @@
+CREATE TABLE sizes (id TEXT NOT NULL, bytes BIGINT NOT NULL);

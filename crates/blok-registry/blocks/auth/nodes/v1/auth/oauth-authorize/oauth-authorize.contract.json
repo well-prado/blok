@@ -75,6 +75,14 @@
         "maxLength": 128,
         "description": "${auth.subject}: the person signed in to this app, or null."
       },
+      "sessionId": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 512,
+        "description": "${auth.claims.sid}: their session. For 20 minutes after an account opened with a password has its e-mail proved, only a session opened since then gets a code; any other caller, and one with no sessionId, signs in again."
+      },
       "authTime": {
         "type": [
           "integer",

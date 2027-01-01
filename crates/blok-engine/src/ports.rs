@@ -419,6 +419,10 @@ pub struct RunLease {
     pub next_at_ms: Option<u64>,
 }
 
+/// Appended to the journal key of what failed for good (a step, an item, a block, a wait), for its
+/// error: it stands while the run is open (BLOK-752). No step name holds a `~`.
+pub const FAILED_FOR_GOOD: &str = "~failed";
+
 /// ADR 0022 default length of a run's lease; the holder renews it every third.
 pub const RUN_LEASE_MS: u64 = 30_000;
 
@@ -753,7 +757,7 @@ pub trait RunJournal: Send + Sync {
         updated_at_ms: u64,
     ) -> Result<(), BlokError>;
     async fn get_step(&self, run_id: &str, step_key: &str) -> Result<Option<Value>, BlokError>;
-    /// The steps the run finished, as many as fit in `max_bytes`, the oldest first where the store knows their age: what a resumed run
+    /// The failures that stand (`FAILED_FOR_GOOD`), all of them, and the steps the run finished, as many as fit in `max_bytes`, the oldest first where the store knows their age: what a resumed run
     /// reads at once instead of one by one. One missing here is asked for with `get_step`, so a
     /// store without a cheap way may answer none.
     async fn finished_steps(
@@ -776,7 +780,9 @@ pub trait RunJournal: Send + Sync {
         }
         Ok(())
     }
-    /// The run's last steps, then its end (on Postgres, one statement).
+    /// The run's last steps, then its end (on Postgres, one statement). As `complete_run` does, an
+    /// end that is not `Completed` takes the run's `FAILED_FOR_GOOD` rows with it, in one commit: a
+    /// run started again tries those steps again.
     async fn complete_run_with_steps(
         &self,
         fence: &Fence,

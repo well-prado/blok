@@ -235,6 +235,67 @@
           "outcome": "login"
         }
       }
+    },
+    {
+      "name": "a session from before the e-mail was proved signs in again",
+      "setup": [
+        {
+          "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ('usr_eva', 'eva@example.com', '!', 'sql', '2026-01-01T00:00:00Z')"
+        },
+        {
+          "sql": "INSERT INTO blok_auth_unproven_emails (user_id, created_at, claimed_at) VALUES ('usr_eva', 1, 1767225600)"
+        },
+        {
+          "sql": "INSERT INTO blok_auth_refresh_tokens (token_hash, family_id, user_id, expires_at, revoked_at, created_at) VALUES ('rt_before', 'fam_before', 'usr_eva', 4102444800, 1767225600, 1), ('rt_after', 'fam_after', 'usr_eva', 4102444800, NULL, 1767225600)"
+        }
+      ],
+      "input": {
+        "responseType": "code",
+        "clientId": "web",
+        "redirectUri": "https://app.example/cb",
+        "scope": "openid email",
+        "state": "s1",
+        "nonce": "n2",
+        "codeChallenge": "7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM",
+        "codeChallengeMethod": "S256",
+        "subject": "usr_eva",
+        "sessionId": "fam_before"
+      },
+      "expect": {
+        "output": {
+          "outcome": "login"
+        },
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_oauth_codes WHERE user_id = 'usr_eva'",
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the session that proved the e-mail gets a code at once",
+      "input": {
+        "responseType": "code",
+        "clientId": "web",
+        "redirectUri": "https://app.example/cb",
+        "scope": "openid email",
+        "state": "s1",
+        "nonce": "n2",
+        "codeChallenge": "7w_YNF9DSfIdPf_pRjSq646_kPr-2-o9NAl16JGghdM",
+        "codeChallengeMethod": "S256",
+        "subject": "usr_eva",
+        "sessionId": "fam_after"
+      },
+      "expect": {
+        "output": {
+          "outcome": "code"
+        }
+      }
     }
   ]
 }

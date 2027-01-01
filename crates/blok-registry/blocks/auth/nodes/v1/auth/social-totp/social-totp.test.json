@@ -1,0 +1,479 @@
+{
+  "node": "auth/social-totp@1",
+  "now": "2026-01-01T00:00:00Z",
+  "setup": [
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ($1, $2, $3, '{{ADAPTER}}', '2026-01-01T00:00:00Z')",
+      "params": [
+        "usr_tina",
+        "tina@example.com",
+        "!"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ($1, $2, $3, '{{ADAPTER}}', '2026-01-01T00:00:00Z')",
+      "params": [
+        "usr_tom",
+        "tom@example.com",
+        "!"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ($1, $2, $3, '{{ADAPTER}}', '2026-01-01T00:00:00Z')",
+      "params": [
+        "usr_ann",
+        "ann@example.com",
+        "!"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ($1, $2, $3, '{{ADAPTER}}', '2026-01-01T00:00:00Z')",
+      "params": [
+        "usr_off",
+        "off@example.com",
+        "!"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ($1, $2, $3, '{{ADAPTER}}', '2026-01-01T00:00:00Z')",
+      "params": [
+        "usr_max",
+        "max@example.com",
+        "!"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_users (id, email, password_hash, adapter, created_at) VALUES ($1, $2, $3, '{{ADAPTER}}', '2026-01-01T00:00:00Z')",
+      "params": [
+        "usr_gen",
+        "gen@example.com",
+        "!"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_totp (user_id, secret, confirmed_at, created_at) VALUES ($1, $2, 1, 1)",
+      "params": [
+        "usr_tina",
+        "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_totp (user_id, secret, confirmed_at, created_at) VALUES ($1, $2, 1, 1)",
+      "params": [
+        "usr_tom",
+        "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_totp (user_id, secret, confirmed_at, created_at) VALUES ($1, $2, 1, 1)",
+      "params": [
+        "usr_ann",
+        "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_totp (user_id, secret, confirmed_at, created_at) VALUES ($1, $2, 1, 1)",
+      "params": [
+        "usr_max",
+        "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_totp (user_id, secret, confirmed_at, created_at) VALUES ($1, $2, 1, 1)",
+      "params": [
+        "usr_gen",
+        "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_mfa_pending (token_hash, user_id, attempts, expires_at, created_at) VALUES ($1, $2, $3, $4, 1)",
+      "params": [
+        "9d29c8ca62d5453f2204e87ebfb7764ec6c1bea9434b1edfa6ae4bc6e7b24923",
+        "usr_tina",
+        0,
+        1767225900
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_social_pending (token_hash, provider, issuer, subject, account, email, email_fixed, challenge_id, user_id, mfa_hash, return_to, expires_at, used_at, created_at) VALUES ($1, 'github', $2, $3, $4, $5, $6, $7, $8, $9, '/app', $10, $11, 1767225000)",
+      "params": [
+        "35d769bf407a394246055421f1ba1f1828e10633da35e59ec52fc8a22968ec9b",
+        "https://github.com",
+        "1",
+        "u1",
+        "x@example.com",
+        1,
+        null,
+        "usr_tina",
+        "9d29c8ca62d5453f2204e87ebfb7764ec6c1bea9434b1edfa6ae4bc6e7b24923",
+        1767226200,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_mfa_pending (token_hash, user_id, attempts, expires_at, created_at) VALUES ($1, $2, $3, $4, 1)",
+      "params": [
+        "5241f8bb4f7fab29595c90278736fcfa6a379a5b1ed0f3cf7347a3df0700b23b",
+        "usr_tom",
+        0,
+        1767225900
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_social_pending (token_hash, provider, issuer, subject, account, email, email_fixed, challenge_id, user_id, mfa_hash, return_to, expires_at, used_at, created_at) VALUES ($1, 'github', $2, $3, $4, $5, $6, $7, $8, $9, '/app', $10, $11, 1767225000)",
+      "params": [
+        "e596dfb5d54de587c9d201caac869cc0ab71ce7d3ee4a8d5ba1c3b2c906217de",
+        "https://github.com",
+        "2",
+        "u2",
+        "x@example.com",
+        1,
+        null,
+        "usr_tom",
+        "5241f8bb4f7fab29595c90278736fcfa6a379a5b1ed0f3cf7347a3df0700b23b",
+        1767226200,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_mfa_pending (token_hash, user_id, attempts, expires_at, created_at) VALUES ($1, $2, $3, $4, 1)",
+      "params": [
+        "f70ff2ae757d62ca51bbed16bc4d4f469b0da1b17543b39633b0616df27f1a24",
+        "usr_off",
+        0,
+        1767225900
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_social_pending (token_hash, provider, issuer, subject, account, email, email_fixed, challenge_id, user_id, mfa_hash, return_to, expires_at, used_at, created_at) VALUES ($1, 'github', $2, $3, $4, $5, $6, $7, $8, $9, '/app', $10, $11, 1767225000)",
+      "params": [
+        "30cbec2be5659e0241422ee5bbbfce8a47b58f244032b705988ddeaac29fb645",
+        "https://github.com",
+        "3",
+        "u3",
+        "x@example.com",
+        1,
+        null,
+        "usr_off",
+        "f70ff2ae757d62ca51bbed16bc4d4f469b0da1b17543b39633b0616df27f1a24",
+        1767226200,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_mfa_pending (token_hash, user_id, attempts, expires_at, created_at) VALUES ($1, $2, $3, $4, 1)",
+      "params": [
+        "1a9a793f34f0464af8b78b63cf540795eea6f52b50a0b05462c304498d3cccd2",
+        "usr_max",
+        5,
+        1767225900
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_social_pending (token_hash, provider, issuer, subject, account, email, email_fixed, challenge_id, user_id, mfa_hash, return_to, expires_at, used_at, created_at) VALUES ($1, 'github', $2, $3, $4, $5, $6, $7, $8, $9, '/app', $10, $11, 1767225000)",
+      "params": [
+        "3805a5158d67f650d8f443162f8c9956793abcb054458d338e818f45f3ab5503",
+        "https://github.com",
+        "4",
+        "u4",
+        "x@example.com",
+        1,
+        null,
+        "usr_max",
+        "1a9a793f34f0464af8b78b63cf540795eea6f52b50a0b05462c304498d3cccd2",
+        1767226200,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_mfa_pending (token_hash, user_id, attempts, expires_at, created_at) VALUES ($1, $2, $3, $4, 1)",
+      "params": [
+        "b0ebb7594c767501a0407bbd53b54c79405ba5cf8eface1557c01ecceab0a154",
+        "usr_max",
+        0,
+        1767225599
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_social_pending (token_hash, provider, issuer, subject, account, email, email_fixed, challenge_id, user_id, mfa_hash, return_to, expires_at, used_at, created_at) VALUES ($1, 'github', $2, $3, $4, $5, $6, $7, $8, $9, '/app', $10, $11, 1767225000)",
+      "params": [
+        "ea310a1268359ef94af06d8f79208cbd0044c41a4bc72b9b8d6daacafad0dcb1",
+        "https://github.com",
+        "5",
+        "u5",
+        "x@example.com",
+        1,
+        null,
+        "usr_max",
+        "b0ebb7594c767501a0407bbd53b54c79405ba5cf8eface1557c01ecceab0a154",
+        1767226200,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_mfa_pending (token_hash, user_id, attempts, expires_at, created_at) VALUES ($1, $2, $3, $4, 1)",
+      "params": [
+        "df40e53972eb3aa491f0b8b79e3218b42e9e3ba5d0676b2c3f8932fbfa761e6a",
+        "usr_max",
+        0,
+        1767225900
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_social_pending (token_hash, provider, issuer, subject, account, email, email_fixed, challenge_id, user_id, mfa_hash, return_to, expires_at, used_at, created_at) VALUES ($1, 'github', $2, $3, $4, $5, $6, $7, $8, $9, '/app', $10, $11, 1767225000)",
+      "params": [
+        "3fddaa584d90bfccb40bfb1e8264a881ab72daa61447f946845bc734a3e6e8df",
+        "https://github.com",
+        "6",
+        "u6",
+        "x@example.com",
+        1,
+        null,
+        "usr_ann",
+        "df40e53972eb3aa491f0b8b79e3218b42e9e3ba5d0676b2c3f8932fbfa761e6a",
+        1767226200,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_mfa_pending (token_hash, user_id, attempts, expires_at, created_at) VALUES ($1, $2, $3, $4, 1)",
+      "params": [
+        "33ba1d9931968fdebf38c171dd07aba8d0a2e42ae5b8c06207c240d72ef35250",
+        "usr_ann",
+        0,
+        1767225900
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_mfa_pending (token_hash, user_id, attempts, expires_at, created_at) VALUES ($1, $2, $3, $4, 1)",
+      "params": [
+        "7bcb208b1f0b116cf47019d66c80cce4b84c095db148d50c1cbdf58340b43e1c",
+        "usr_gen",
+        0,
+        1767225900
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_social_pending (token_hash, provider, issuer, subject, account, email, email_fixed, challenge_id, user_id, mfa_hash, return_to, expires_at, used_at, created_at) VALUES ($1, 'github', $2, $3, $4, $5, $6, $7, $8, $9, '/app', $10, $11, 1767225000)",
+      "params": [
+        "43b7e3810c820a13b9eb0a8b7d7b49345074a100af14174f719618f470545434",
+        "https://github.com",
+        "7",
+        "u7",
+        "x@example.com",
+        1,
+        null,
+        "usr_gen",
+        "7bcb208b1f0b116cf47019d66c80cce4b84c095db148d50c1cbdf58340b43e1c",
+        1767226200,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_identities (issuer, subject, user_id, email, created_at) VALUES ($1, '2', 'usr_ann', 'ann@example.com', 1)",
+      "params": [
+        "https://github.com"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "name": "a wrong code spends a try and links nothing",
+      "input": {
+        "pendingToken": "mfa_tina",
+        "totpCode": "000000"
+      },
+      "expect": {
+        "error": "invalid_totp",
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_identities WHERE subject = $1",
+            "params": [
+              "1"
+            ],
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          },
+          {
+            "sql": "SELECT attempts FROM blok_auth_mfa_pending WHERE user_id = 'usr_tina'",
+            "rows": [
+              {
+                "attempts": 1
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "no code is asked for",
+      "input": {
+        "pendingToken": "mfa_tina"
+      },
+      "expect": {
+        "error": "totp_required",
+        "sql": [
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_identities WHERE subject = $1",
+            "params": [
+              "1"
+            ],
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "the right code links the account and opens the session",
+      "input": {
+        "pendingToken": "mfa_tina",
+        "totpCode": "452777"
+      },
+      "expect": {
+        "output": {
+          "userId": "usr_tina",
+          "expiresIn": 900,
+          "returnTo": "/app"
+        },
+        "sql": [
+          {
+            "sql": "SELECT user_id FROM blok_auth_identities WHERE subject = '1'",
+            "rows": [
+              {
+                "user_id": "usr_tina"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "it opens one session",
+      "input": {
+        "pendingToken": "mfa_tina",
+        "totpCode": "978927"
+      },
+      "expect": {
+        "error": "invalid_pending"
+      }
+    },
+    {
+      "name": "an account linked to somebody else meanwhile stays theirs",
+      "input": {
+        "pendingToken": "mfa_tom",
+        "totpCode": "452777"
+      },
+      "expect": {
+        "error": "invalid_identity",
+        "sql": [
+          {
+            "sql": "SELECT user_id FROM blok_auth_identities WHERE subject = '2'",
+            "rows": [
+              {
+                "user_id": "usr_ann"
+              }
+            ]
+          },
+          {
+            "sql": "SELECT COUNT(*) AS n FROM blok_auth_refresh_tokens WHERE user_id = 'usr_tom'",
+            "rows": [
+              {
+                "n": 0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a hold two-factor turned off since",
+      "input": {
+        "pendingToken": "mfa_off",
+        "totpCode": "452777"
+      },
+      "expect": {
+        "error": "invalid_pending"
+      }
+    },
+    {
+      "name": "a hold out of tries",
+      "input": {
+        "pendingToken": "mfa_max",
+        "totpCode": "452777"
+      },
+      "expect": {
+        "error": "invalid_pending"
+      }
+    },
+    {
+      "name": "a hold expired",
+      "input": {
+        "pendingToken": "mfa_old",
+        "totpCode": "452777"
+      },
+      "expect": {
+        "error": "invalid_pending"
+      }
+    },
+    {
+      "name": "a hold of two users",
+      "input": {
+        "pendingToken": "mfa_mixed",
+        "totpCode": "452777"
+      },
+      "expect": {
+        "error": "invalid_pending"
+      }
+    },
+    {
+      "name": "a hold of another way to sign in",
+      "input": {
+        "pendingToken": "mfa_elsewhere",
+        "totpCode": "452777"
+      },
+      "expect": {
+        "error": "invalid_pending"
+      }
+    },
+    {
+      "name": "a hold not given",
+      "input": {
+        "pendingToken": null,
+        "totpCode": "452777"
+      },
+      "expect": {
+        "error": "invalid_pending"
+      }
+    }
+  ],
+  "generate": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "pendingToken",
+      "totpCode"
+    ],
+    "properties": {
+      "pendingToken": {
+        "enum": [
+          "mfa_gen",
+          "mfa_off",
+          "mfa_none"
+        ]
+      },
+      "totpCode": {
+        "enum": [
+          "452777",
+          "978927"
+        ]
+      }
+    }
+  }
+}

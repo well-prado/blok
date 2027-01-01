@@ -1,0 +1,111 @@
+{
+  "id": "auth/social-confirm@1",
+  "description": "Ends a held Google or GitHub sign-in once auth/verify-code@1 proved its e-mail with the code made for it: spends the hold once and links the account to the user of that e-mail, or to a new passwordless one. Answers userId for auth/issue-session@1; for a user with two-factor on it links nothing yet and answers mfaToken for auth/social-totp@1 instead.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "pendingToken": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 200,
+        "description": "The token auth/social-link@1 answered (cookie blok_social_pending)."
+      },
+      "email": {
+        "type": "string",
+        "description": "The e-mail auth/verify-code@1 answered; it must be the held sign-in's own."
+      },
+      "challengeId": {
+        "type": "string",
+        "description": "The challengeId auth/verify-code@1 answered; it must be the held sign-in's own."
+      },
+      "allowSignup": {
+        "type": "boolean",
+        "description": "false: only people who already have an account come in (default true)."
+      }
+    },
+    "required": [
+      "email",
+      "challengeId"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "userId": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "email": {
+        "type": "string"
+      },
+      "created": {
+        "type": "boolean"
+      },
+      "provider": {
+        "type": "string"
+      },
+      "returnTo": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "mfaToken": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "userId",
+      "email",
+      "created",
+      "provider",
+      "returnTo",
+      "mfaToken"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_identity",
+    "invalid_pending",
+    "unknown_user"
+  ],
+  "errorMeanings": {
+    "invalid_identity": "The provider's answer is not for this sign-in, or the account was linked to another user at the same moment.",
+    "invalid_pending": "The held sign-in is unknown, expired, finished or waits for another code.",
+    "unknown_user": "No user has this e-mail and allowSignup is false, or the linked user is gone."
+  },
+  "effects": [
+    "db"
+  ],
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "auth/issue-session@1",
+      "auth/mfa-pending@1",
+      "db/write@1"
+    ],
+    "why": "Spends the hold and links the account in one guarded step, only for the e-mail and the code that proved it, and only after the second factor."
+  },
+  "properties": [
+    {
+      "name": "the user is the one of the proved e-mail",
+      "holds": "output.email == input.email"
+    },
+    {
+      "name": "either a user or a second factor to give",
+      "holds": "(output.userId == null) == (output.mfaToken != null)"
+    }
+  ]
+}

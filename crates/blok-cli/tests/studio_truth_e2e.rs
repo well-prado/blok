@@ -273,7 +273,7 @@ fn status_of(row: &Value) -> &str {
 
 /// The rows of the engine's own that are no step of the workflow.
 fn is_a_step(key: &str) -> bool {
-    !["~caught", ":timed-out", "__committed", ".child"]
+    !["~caught", "~failed", ":timed-out", "__committed", ".child"]
         .iter()
         .any(|mark| key.ends_with(mark))
 }

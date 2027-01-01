@@ -1,0 +1,205 @@
+{
+  "id": "auth/social-exchange@1",
+  "description": "Finishes Google's or GitHub's redirect back (code, state): checks the state auth/social-start@1 kept for this provider is live, trades the code with the PKCE verifier and spends the state once. Google: answers idToken and Google's public keys, for jwt/verify@1 (issuer, audience = clientId). GitHub, and the platform's test sign-in: answers profile, the person's number and their main verified e-mail; GitHub's token never leaves this step. Follow with auth/social-link@1.",
+  "input": {
+    "type": "object",
+    "properties": {
+      "provider": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 32,
+        "description": "google or github."
+      },
+      "code": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 4096
+      },
+      "state": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 256
+      },
+      "error": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 256,
+        "description": "The provider's error parameter, when the person said no."
+      },
+      "publicUrl": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 2048,
+        "description": "This app's own address (BLOK_PUBLIC_URL). The provider sends the browser back there and nowhere else."
+      },
+      "host": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 260,
+        "description": "The request's Host header, used only without publicUrl and only when it is this computer (localhost), as under blokctl dev."
+      }
+    },
+    "required": [
+      "provider"
+    ],
+    "additionalProperties": false
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "provider": {
+        "type": "string"
+      },
+      "mode": {
+        "type": "string",
+        "enum": [
+          "own",
+          "test"
+        ]
+      },
+      "issuer": {
+        "type": "string"
+      },
+      "clientId": {
+        "type": "string"
+      },
+      "nonce": {
+        "type": "string"
+      },
+      "idToken": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "jwks": {
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "profile": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "description": "The person, when the provider answers no id_token.",
+        "properties": {
+          "sub": {
+            "type": "string"
+          },
+          "login": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The account's name at the provider, to show it to the person."
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "emailVerified": {
+            "type": "boolean"
+          },
+          "hd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "sub",
+          "login",
+          "email",
+          "emailVerified",
+          "hd"
+        ],
+        "additionalProperties": false
+      },
+      "returnTo": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "provider",
+      "mode",
+      "issuer",
+      "clientId",
+      "nonce",
+      "idToken",
+      "jwks",
+      "profile",
+      "returnTo"
+    ],
+    "additionalProperties": false
+  },
+  "errors": [
+    "invalid_state",
+    "social_not_configured",
+    "social_refused",
+    "social_unreachable",
+    "unknown_provider"
+  ],
+  "retryable": [
+    "social_unreachable"
+  ],
+  "errorMeanings": {
+    "invalid_state": "No live sign-in with this provider has this state (unknown, expired or used).",
+    "social_not_configured": "The app does not know its own address (BLOK_PUBLIC_URL), or an address in the social connection is not one.",
+    "social_refused": "The person or the provider said no, or the answer was not for this sign-in.",
+    "social_unreachable": "The provider did not answer; the state stays live for another try.",
+    "unknown_provider": "The app does not sign people in with this provider: its client is not in the social connection."
+  },
+  "effects": [
+    "db",
+    "http.read"
+  ],
+  "connections": {
+    "social": {
+      "provider": "social",
+      "optional": true
+    }
+  },
+  "uses": {
+    "modules": [
+      "auth/lib@1"
+    ]
+  },
+  "reuse": {
+    "checked": [
+      "auth/oidc-exchange@1",
+      "http/request@1",
+      "jwt/verify@1"
+    ],
+    "why": "Spends the state only once the provider took the code, reads GitHub's profile and e-mail in the same step so its token is never a step's output, and leaves checking Google's token to jwt/verify@1."
+  },
+  "properties": [
+    {
+      "name": "only a live sign-in with this very provider gives an output",
+      "holds": "contains(input.state, \"live-\") && contains(input.state, output.provider)"
+    },
+    {
+      "name": "either a token to check or a profile, never both",
+      "holds": "(output.idToken == null) != (output.profile == null)"
+    }
+  ]
+}

@@ -1,0 +1,96 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "auth/social-start",
+  "description": "Sends the browser to Google or GitHub (GET /auth/social/google/start, /auth/social/github/start; authorization code with PKCE). ?returnTo=/path is where the person lands after signing in.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "GET",
+      "path": "/auth/social/:provider/start",
+      "rateLimit": {
+        "limit": 30,
+        "per": "1m",
+        "by": "ip"
+      },
+      "query": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "returnTo": {
+            "type": "string",
+            "maxLength": 512
+          }
+        }
+      },
+      "errors": {
+        "invalid_input": 400,
+        "unknown_provider": 404,
+        "social_not_configured": 500
+      },
+      "errorBody": {
+        "codes": {
+          "invalid_input": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=invalid_input"
+            }
+          },
+          "unknown_provider": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=unknown_provider"
+            }
+          },
+          "social_not_configured": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=social_not_configured"
+            }
+          }
+        }
+      }
+    }
+  },
+  "neverStore": true,
+  "steps": [
+    {
+      "name": "start",
+      "node": "auth/social-start@1",
+      "inputs": {
+        "provider": "${request.params.provider}",
+        "returnTo": "${request.query.returnTo}",
+        "publicUrl": "${env.BLOK_PUBLIC_URL}",
+        "host": "${request.headers.host}"
+      },
+      "connect": {
+        "social": "social"
+      }
+    },
+    {
+      "name": "next",
+      "node": "auth/social-go@1",
+      "inputs": {
+        "path": null,
+        "state": "${start.state}",
+        "publicUrl": "${env.BLOK_PUBLIC_URL}",
+        "host": "${request.headers.host}"
+      }
+    }
+  ],
+  "result": {
+    "mode": "${start.mode}"
+  },
+  "response": {
+    "location": "${start.url}",
+    "cookies": {
+      "__Host-blok_social_state": {
+        "value": "${next.host.state}",
+        "maxAge": 600
+      },
+      "blok_social_state": {
+        "value": "${next.plain.state}",
+        "maxAge": 600
+      }
+    }
+  }
+}

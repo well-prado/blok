@@ -94,6 +94,22 @@ const AUTH_FEATURES: &[BlockFeature] = &[
         ],
     },
     BlockFeature {
+        name: "social",
+        description: "sign-in with Google and GitHub, side by side: GET /auth/social (a page with their buttons), GET /auth/social/<google|github>/start and /callback, a code by e-mail when the provider does not answer for the address (connection social; not together with tenants)",
+        paths: &[
+            "migrations/blok_auth_social",
+            "nodes/v1/auth/lib/social.mjs",
+            "nodes/v1/auth/social-",
+            "workflows/v1/auth/social-",
+            "templates/auth/social",
+            // The code that proves an e-mail, shared with code: its delivery is the app's.
+            "nodes/v1/auth/request-code/",
+            "nodes/v1/auth/verify-code/",
+            "workflows/v1/auth/deliver-code/",
+            "templates/auth/login-code.txt",
+        ],
+    },
+    BlockFeature {
         name: "passkeys",
         description: "passkeys (WebAuthn): POST /auth/passkeys/register/options, POST /auth/passkeys/register, POST /auth/passkeys/login/options, POST /auth/passkeys/login (POST /auth/mfa/verify for a user with TOTP on), GET /auth/passkeys, DELETE /auth/passkeys/:credentialId",
         paths: &[
@@ -121,7 +137,7 @@ const AUTH_FEATURES: &[BlockFeature] = &[
     },
     BlockFeature {
         name: "tenants",
-        description: "each tenant (a reseller, a store, a company) has users of its own: the same e-mail in two of them is two accounts, and a session, code, link or key of one opens nothing in another; the tenant is the site that was called (table blok_auth_tenant_hosts), checked by the access rules it adds to blok.json, which every route of the app then names (docs/guides/auth-tenants.md); not together with provider",
+        description: "each tenant (a reseller, a store, a company) has users of its own: the same e-mail in two of them is two accounts, and a session, code, link or key of one opens nothing in another; the tenant is the site that was called (table blok_auth_tenant_hosts), checked by the access rules it adds to blok.json, which every route of the app then names (docs/guides/auth-tenants.md); not together with provider or social",
         paths: &["migrations/blok_auth_tenants", "queries/auth/tenant"],
     },
 ];
@@ -132,6 +148,24 @@ const AUTH_TENANT_ACCESS: &str = include_str!("../blocks/auth/tenants/access.jso
 /// The blok.json `access` rules the features `with` of the block `slug` need, as a JSON object.
 pub fn feature_access(slug: &str, with: &[String]) -> Option<&'static str> {
     (slug == "auth" && with.iter().any(|w| w == "tenants")).then_some(AUTH_TENANT_ACCESS)
+}
+
+/// The workflows of the features `with` whose finding of `blokctl check` is meant, with its rule: they
+/// go in blok.json `verifyAllow`. The sign-in with Google or GitHub stores none of its values, so one
+/// a crash cuts short is not resumed: the person presses the button again.
+pub fn feature_verify_allow(
+    slug: &str,
+    with: &[String],
+) -> &'static [(&'static str, &'static str)] {
+    if slug == "auth" && with.iter().any(|w| w == "social") {
+        &[
+            ("workflows/auth/social-callback@1", "not-resumed"),
+            ("workflows/auth/social-confirm@1", "not-resumed"),
+            ("workflows/auth/social-email@1", "not-resumed"),
+        ]
+    } else {
+        &[]
+    }
 }
 
 const AUDIT_FEATURES: &[BlockFeature] = &[BlockFeature {
@@ -227,6 +261,12 @@ fn refuse_together(template: &BlockTemplate, with: &[String]) -> Result<(), Blok
             "registry.layer2",
         ));
     }
+    if template.slug == "auth" && has("social") && has("tenants") {
+        return Err(BlokError::invalid_input(
+            "@blok/auth takes --with social or --with tenants, not both yet: a Google or GitHub account would be one user in the whole app. With tenants, use --with oidc.",
+            "registry.layer2",
+        ));
+    }
     Ok(())
 }
 
@@ -250,7 +290,7 @@ pub fn installed_features<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{block_features, installed_features, with_features};
+    use super::{block_features, feature_verify_allow, installed_features, with_features};
     use crate::blocks::find_builtin_block;
 
     fn paths(with: &[&str]) -> Vec<String> {
@@ -331,6 +371,44 @@ mod tests {
     }
 
     #[test]
+    fn social_brings_its_routes_and_the_code_it_sends_only_when_asked() {
+        let base = paths(&["code", "oidc", "totp"]);
+        assert!(!base.iter().any(|p| p.contains("social")));
+        let social = paths(&["social"]);
+        for needed in [
+            "migrations/blok_auth_social.sql",
+            "nodes/v1/auth/lib/social.mjs",
+            "nodes/v1/auth/social-link/social-link.mjs",
+            "nodes/v1/auth/request-code/request-code.mjs",
+            "nodes/v1/auth/verify-code/verify-code.mjs",
+            "workflows/v1/auth/deliver-code/deliver-code.json",
+            "workflows/v1/auth/social-callback/social-callback.json",
+            "templates/auth/login-code.txt",
+            "templates/auth/social.html",
+            "templates/auth/social-code.html",
+            "nodes/v1/auth/social-totp/social-totp.mjs",
+        ] {
+            assert!(social.iter().any(|p| p == needed), "{needed} missing");
+        }
+        // The routes of login by code are that feature's own, and an upgrade does not add them.
+        assert!(!social.iter().any(|p| p.contains("code-request")));
+        assert_eq!(installed_features("auth", &social), vec!["social"]);
+        // What `check` says of its workflows is accepted, and each of them is there.
+        for (workflow, _) in feature_verify_allow("auth", &["social".to_owned()]) {
+            let name = workflow
+                .trim_start_matches("workflows/auth/")
+                .trim_end_matches("@1");
+            let file = format!("workflows/v1/auth/{name}/{name}.json");
+            assert!(social.contains(&file), "{file} missing");
+        }
+        assert_eq!(feature_verify_allow("auth", &["code".to_owned()]), []);
+        assert_eq!(installed_features("auth", &paths(&["code"])), vec!["code"]);
+        let auth = find_builtin_block("auth").unwrap();
+        let both = ["social".to_owned(), "tenants".to_owned()];
+        assert!(with_features(&auth, "sql", &both).is_err());
+    }
+
+    #[test]
     fn the_provider_routes_eject_only_with_the_provider_feature() {
         let base = paths(&["oidc"]);
         assert!(!base.iter().any(|p| p.contains("oauth")));
@@ -370,7 +448,7 @@ mod tests {
             .map(|f| f.name.to_owned())
             .collect();
         assert_eq!(
-            paths(&[]).len() + 10 + 10 + 13 + 16 + 18 + 21 + 46,
+            paths(&[]).len() + 10 + 10 + 13 + 16 + 18 + 21 + 46 + 38,
             paths(&all.iter().map(String::as_str).collect::<Vec<_>>()).len()
         );
     }

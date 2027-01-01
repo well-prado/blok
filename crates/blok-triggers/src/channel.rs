@@ -241,7 +241,9 @@ impl ChannelWorker {
     fn log(&self, what: &str, err: &BlokError) {
         eprintln!(
             "[blok-worker] channel trigger of {}: {what} failed with \"{}\": {}",
-            self.workflow_id, err.code, err.message
+            self.workflow_id,
+            err.code,
+            err.told()
         );
     }
 }

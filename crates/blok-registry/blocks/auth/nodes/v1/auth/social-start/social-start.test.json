@@ -1,0 +1,240 @@
+{
+  "node": "auth/social-start@1",
+  "now": "2026-01-01T00:00:00Z",
+  "connections": {
+    "social": {
+      "google.clientId": "client-g",
+      "google.clientSecret": "secret-g",
+      "github.clientId": "client-h",
+      "github.clientSecret": "secret-h"
+    }
+  },
+  "generate": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "provider"
+    ],
+    "properties": {
+      "provider": {
+        "enum": [
+          "google",
+          "github",
+          "apple",
+          null
+        ]
+      },
+      "returnTo": {
+        "enum": [
+          null,
+          "/",
+          "/app?tab=1",
+          "//evil.example/x",
+          "https://evil.example/",
+          "/\\evil.example"
+        ]
+      },
+      "publicUrl": {
+        "enum": [
+          "https://app.example",
+          "https://app.example/",
+          null
+        ]
+      },
+      "host": {
+        "enum": [
+          "localhost:3000",
+          "evil.example",
+          null
+        ]
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "google: its own address, with PKCE",
+      "input": {
+        "provider": "google",
+        "returnTo": "/app",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "output": {
+          "mode": "own",
+          "expiresIn": 600
+        },
+        "sql": [
+          {
+            "sql": "SELECT issuer, provider, return_to FROM blok_auth_oidc_states",
+            "rows": [
+              {
+                "issuer": "https://accounts.google.com",
+                "provider": "social:google",
+                "return_to": "/app"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a returnTo of another site is refused: \"https://evil.example/\"",
+      "input": {
+        "provider": "google",
+        "returnTo": "https://evil.example/",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "a returnTo of another site is refused: \"//evil.example\"",
+      "input": {
+        "provider": "google",
+        "returnTo": "//evil.example",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "a returnTo of another site is refused: \"/\\\\evil.example\"",
+      "input": {
+        "provider": "google",
+        "returnTo": "/\\evil.example",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "a returnTo of another site is refused: \"/\\t/evil.example\"",
+      "input": {
+        "provider": "google",
+        "returnTo": "/\t/evil.example",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "error": "invalid_input"
+      }
+    },
+    {
+      "name": "without its own address, another site's Host header is not believed",
+      "input": {
+        "provider": "google",
+        "host": "evil.example"
+      },
+      "expect": {
+        "error": "social_not_configured"
+      }
+    },
+    {
+      "name": "nor one that only looks like this computer",
+      "input": {
+        "provider": "google",
+        "host": "localhost.evil.example"
+      },
+      "expect": {
+        "error": "social_not_configured"
+      }
+    },
+    {
+      "name": "this computer's address works, as under blokctl dev",
+      "input": {
+        "provider": "github",
+        "host": "localhost:3000"
+      },
+      "expect": {
+        "output": {
+          "mode": "own"
+        }
+      }
+    },
+    {
+      "name": "a provider with no client is unknown",
+      "input": {
+        "provider": "github",
+        "publicUrl": "https://app.example"
+      },
+      "connections": {
+        "social": {
+          "google.clientId": "g",
+          "google.clientSecret": "s"
+        }
+      },
+      "expect": {
+        "error": "unknown_provider"
+      }
+    },
+    {
+      "name": "a client with no secret is no client",
+      "input": {
+        "provider": "google",
+        "publicUrl": "https://app.example"
+      },
+      "connections": {
+        "social": {
+          "google.clientId": "g"
+        }
+      },
+      "expect": {
+        "error": "unknown_provider"
+      }
+    },
+    {
+      "name": "a name of JavaScript's own is no provider",
+      "input": {
+        "provider": "constructor",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "error": "unknown_provider"
+      }
+    },
+    {
+      "name": "BLOK Cloud's test sign-in answers for a provider with no client of the app's own",
+      "input": {
+        "provider": "github",
+        "publicUrl": "https://app.example"
+      },
+      "connections": {
+        "social": {
+          "test.url": "https://test.example",
+          "test.clientId": "env-1",
+          "test.clientSecret": "s",
+          "test.providers": "google github"
+        }
+      },
+      "expect": {
+        "output": {
+          "mode": "test"
+        }
+      }
+    },
+    {
+      "name": "the app's own client wins over the test sign-in",
+      "input": {
+        "provider": "google",
+        "publicUrl": "https://app.example"
+      },
+      "connections": {
+        "social": {
+          "google.clientId": "g",
+          "google.clientSecret": "s",
+          "test.url": "https://test.example",
+          "test.clientId": "env-1",
+          "test.clientSecret": "s",
+          "test.providers": "google"
+        }
+      },
+      "expect": {
+        "output": {
+          "mode": "own"
+        }
+      }
+    }
+  ]
+}
