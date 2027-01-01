@@ -140,7 +140,12 @@ pub enum Command {
         #[command(subcommand)]
         action: BlueprintsAction,
     },
-    /// Check host runtimes, blok.lock SRI integrity, and static workflow contracts.
+    /// Check host runtimes, blok.lock SRI integrity, static workflow contracts and security fixes
+    /// of official blocks.
+    ///
+    /// It warns, without failing, about an installed `@blok/*` block that lacks a security fix or
+    /// whose upgrade was left with a conflict. It asks no server: it knows the fixes released up
+    /// to this blokctl's own version.
     Doctor {
         /// Run only the reuse lint: custom nodes that look like a built-in node, an `@blok/*`
         /// block or a catalog connector, and how many steps run ready-made nodes. Fails while a
@@ -1625,10 +1630,16 @@ async fn dispatch_doctor(
             "cli.doctor",
         ))
     } else {
-        let report = cmd_doctor(dir, probe)?;
-        let sessions = commands::engine_loader::session_key_warning(dir).await?;
-        Ok(format!("{report}{sessions}"))
+        let found = diagnose(dir, probe).await;
+        commands::security_fixes::add_to(found, &commands::security_fixes::pending(dir))
     }
+}
+
+/// The report of a plain `doctor`.
+async fn diagnose(dir: &Path, probe: &dyn HostBinaryProbe) -> Result<String, BlokError> {
+    let report = cmd_doctor(dir, probe)?;
+    let sessions = commands::engine_loader::session_key_warning(dir).await?;
+    Ok(format!("{report}{sessions}"))
 }
 
 #[cfg(unix)]

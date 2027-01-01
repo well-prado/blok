@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 use blok_domain::{BlokError, ErrorCategory};
 use blok_registry::{
-    BlockInstallManifest, block_is_current, find_builtin_block, installed_features, with_features,
+    BlockInstallManifest, BlockTemplate, block_is_current, find_builtin_block, installed_features,
+    with_features,
 };
 use serde_json::Value;
 
@@ -334,27 +335,41 @@ fn broke_check(out: &str, breaking: &str) -> BlokError {
     )
 }
 
-/// Every ejected `@blok/*` block whose files differ from this release's (catalog connectors
-/// are tracked in `blocks/` too, but upgraded from the catalog), and how many files are left
-/// with a conflict. A conflict in one block never stops the others.
-fn upgrade_blocks(project_dir: &Path, apply: bool) -> Result<(String, usize), BlokError> {
+/// The `blocks/*.block.json` of a project, in order.
+pub(crate) fn block_manifests(project_dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(project_dir.join("blocks")) else {
-        return Ok((String::new(), 0));
+        return Vec::new();
     };
     let mut manifests: Vec<PathBuf> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.to_string_lossy().ends_with(".block.json"))
         .collect();
     manifests.sort();
+    manifests
+}
+
+/// What this release would eject for an installed official block, with only the optional
+/// features the project already has (ADR 0044); `None` for a block that is not official.
+pub(crate) fn release_template(
+    manifest: &BlockInstallManifest,
+) -> Result<Option<BlockTemplate>, BlokError> {
+    let Some(template) = find_builtin_block(&manifest.name) else {
+        return Ok(None);
+    };
+    let features = installed_features(&template.slug, manifest.files.keys());
+    with_features(&template, &manifest.adapter, &features).map(Some)
+}
+
+/// Every ejected `@blok/*` block whose files differ from this release's (catalog connectors
+/// are tracked in `blocks/` too, but upgraded from the catalog), and how many files are left
+/// with a conflict. A conflict in one block never stops the others.
+fn upgrade_blocks(project_dir: &Path, apply: bool) -> Result<(String, usize), BlokError> {
     let (mut out, mut conflicts) = (String::new(), 0);
-    for path in manifests {
+    for path in block_manifests(project_dir) {
         let manifest = BlockInstallManifest::load(&path)?;
-        let Some(template) = find_builtin_block(&manifest.name) else {
+        let Some(template) = release_template(&manifest)? else {
             continue;
         };
-        // Only the optional features the project already has (ADR 0044), as `upgrade_one_block`.
-        let features = installed_features(&template.slug, manifest.files.keys());
-        let template = with_features(&template, &manifest.adapter, &features)?;
         if block_is_current(project_dir, &manifest, &template)? {
             let _ = writeln!(out, "  {} {}: up to date", manifest.name, manifest.version);
         } else if apply {

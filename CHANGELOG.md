@@ -16,6 +16,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **A query says which of its columns are never null (BLOK-747)**: `-- blok:not-null subscriber, total` in the comments at the top of `queries/<name>.sql`, for what the
   database cannot know, such as the `jsonb` answer of a SQL function. `blokctl check` then gives no `Null JSON` warning for them, types them so in `.blok/queries.d.ts` and
   `.blok/queries.json`, and refuses a name the query does not return. `blokctl test` fails a case in which one is null.
+- **`blokctl doctor` warns when an official block lacks a security fix (BLOK-756)**: which block, what was fixed and in which version, and the command to run. When you changed files of that block it says that it
+  cannot be sure, and which files to look at. It also names the files an upgrade left with a conflict, where a fix may not be in yet. The warnings show when `doctor` fails for another reason too, and never
+  make it fail. It asks no server: it knows the fixes released up to the version of the `blokctl` you run. See [the guide](docs/guides/catalog.md#security-fixes).
 
 ## [3.0.0-beta.50] — 2026-12-31
 
