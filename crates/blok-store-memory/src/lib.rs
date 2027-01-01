@@ -68,12 +68,12 @@ struct StoredSignal {
     taken_by: Option<String>,
 }
 
-/// The order of a list of runs: newest first; of one millisecond, the ones with a journal, then by
-/// id.
+/// The order of a list of runs: newest first; of one millisecond, the ones with a journal, then the
+/// later id, which came later.
 fn order(a: &RunCursor, b: &RunCursor) -> std::cmp::Ordering {
     (b.started_at_ms.cmp(&a.started_at_ms))
         .then(b.durable.cmp(&a.durable))
-        .then(a.run_id.cmp(&b.run_id))
+        .then(b.run_id.cmp(&a.run_id))
 }
 
 fn is_open(run: &RunRecord) -> bool {
@@ -1471,7 +1471,7 @@ impl TraceStore for MemoryStore {
         out.sort_by(|a, b| {
             b.started_at_ms
                 .cmp(&a.started_at_ms)
-                .then(a.run_id.cmp(&b.run_id))
+                .then(b.run_id.cmp(&a.run_id))
         });
         if query.limit > 0 {
             out.truncate(usize::try_from(query.limit).unwrap_or(usize::MAX));

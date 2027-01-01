@@ -511,3 +511,106 @@ async fn a_check_that_cannot_describe_typed_queries_keeps_their_types() {
     assert!(!out.contains("Query types:"), "{out}");
     assert!(!files()[0].contains("orders/get"), "{}", files()[0]);
 }
+
+/// BLOK-747: `-- blok:not-null` at the top of a query types its columns as never null, names a
+/// column the query has not, leaves the warning about the row itself, and `test` holds it true.
+#[tokio::test]
+async fn a_query_says_which_of_its_columns_are_never_null() {
+    let dir = project("not-null").await;
+    orders_query(&dir);
+    let query = |head: &str| {
+        let sql = "SELECT id, total, note FROM orders WHERE id = :id";
+        std::fs::write(dir.join("queries/orders/get.sql"), format!("{head}{sql}")).unwrap();
+    };
+    let route = json!({
+        "name": "Order", "version": "1.0.0",
+        "trigger": { "http": { "method": "GET", "path": "/orders/:id" } },
+        "steps": [{ "name": "order", "node": "db/query@1",
+            "inputs": { "query": "orders/get", "params": { "id": "${request.params.id}" } } }],
+        "result": { "note": "${order.rows.0.note}" }
+    });
+    write(&dir, "workflows/v1/order/order.json", &route);
+    let typed = || {
+        [".blok/queries.d.ts", ".blok/queries.json"]
+            .map(|rel| std::fs::read_to_string(dir.join(rel)).unwrap())
+    };
+    let before = run(&dir, &["check"]).await.unwrap();
+    assert!(before.contains("Empty queries: 1 warning(s)"), "{before}");
+    assert!(typed()[0].contains("\"note\": string | null;"));
+
+    query("-- One order.\n-- blok:not-null note\n");
+    assert_eq!(run(&dir, &["check"]).await.unwrap(), before);
+    let [ts, rows] = typed();
+    assert!(ts.contains("\"note\": string;"), "{ts}");
+    let rows: Value = serde_json::from_str(&rows).unwrap();
+    let note = &rows["orders/get"]["properties"]["note"];
+    assert_eq!(note, &json!({ "type": "string" }));
+
+    // The second case expects what the route answers: it fails for the null alone.
+    let tests = json!({
+        "setup": [{ "sql": "INSERT INTO orders (id, total, note) VALUES ('full', 1, 'x'), ('bare', 1, NULL)" }],
+        "cases": [
+            { "name": "there", "request": { "path": "/orders/full" }, "expect": { "status": 200 } },
+            { "name": "null", "request": { "path": "/orders/bare" }, "expect": { "status": 500 } }
+        ]
+    });
+    write(&dir, "workflows/v1/order/order.test.json", &tests);
+    let err = run(&dir, &["test", "workflows/order"]).await.unwrap_err();
+    assert!(err.message.contains("1 passed, 1 failed"), "{err:?}");
+    let why = "queries/orders/get.sql: column \"note\" is null in row 0";
+    assert!(err.message.contains(why), "{err:?}");
+
+    query("-- blok:not-null note, noet\n");
+    let err = run(&dir, &["check"]).await.unwrap_err();
+    let why = "queries/orders/get.sql: \"-- blok:not-null\" names \"noet\"";
+    assert!(err.message.contains(why), "{err:?}");
+}
+
+/// BLOK-747 on Postgres: the `jsonb` answer of a SQL function, which only the query's author knows
+/// is never null, is warned about without the comment (BLOK-741) and not with it.
+#[tokio::test]
+async fn a_function_answer_declared_not_null_is_not_warned_about() {
+    let Ok(server) = std::env::var("BLOK_TEST_POSTGRES_URL") else {
+        eprintln!("skipped: set BLOK_TEST_POSTGRES_URL to a login that may CREATE DATABASE");
+        return;
+    };
+    let dir = project("not-null-pg").await;
+    let sql = "SELECT card(:id) AS card";
+    let query = |head: &str| {
+        std::fs::write(dir.join("queries/card.sql"), format!("{head}{sql}")).unwrap();
+    };
+    std::fs::create_dir_all(dir.join("migrations")).unwrap();
+    std::fs::create_dir_all(dir.join("queries")).unwrap();
+    std::fs::write(
+        dir.join("migrations/0009_card.postgres.sql"),
+        "CREATE FUNCTION card(who text) RETURNS jsonb LANGUAGE sql AS $$ SELECT jsonb_build_object('name', who) $$;",
+    )
+    .unwrap();
+    let route = json!({
+        "name": "Card", "version": "1.0.0",
+        "trigger": { "http": { "method": "GET", "path": "/cards/:id" } },
+        "steps": [{ "name": "found", "node": "db/query@1",
+            "inputs": { "query": "card", "params": { "id": "${request.params.id}" } } }],
+        "result": { "name": "${found.rows.0.card.name}" }
+    });
+    write(&dir, "workflows/v1/card/card.json", &route);
+    let check = ["check", "--db", &server];
+    query("");
+    let out = run(&dir, &check).await.unwrap();
+    assert!(out.contains("Null JSON: 1 warning(s)"), "{out}");
+
+    query("-- blok:not-null card\n");
+    let out = run(&dir, &check).await.unwrap();
+    assert!(!out.contains("Null JSON"), "{out}");
+    let ts = std::fs::read_to_string(dir.join(".blok/queries.d.ts")).unwrap();
+    assert!(ts.contains("\"card\": NonNullable<unknown>;"), "{ts}");
+    let rows = std::fs::read_to_string(dir.join(".blok/queries.json")).unwrap();
+    assert!(
+        !rows.contains("null") && rows.contains("\"boolean\""),
+        "{rows}"
+    );
+
+    // SQLite has no such function: the check says it could not look at the name.
+    let out = run(&dir, &["check"]).await.unwrap();
+    assert!(out.contains("queries/card.sql were not checked"), "{out}");
+}

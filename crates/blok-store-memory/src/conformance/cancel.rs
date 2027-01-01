@@ -444,8 +444,11 @@ async fn assert_a_cancel_and_an_end_leave_one_state<S: RunJournal + 'static>(sto
     let bed = Bed::new(store);
     let engine = bed.engine();
     let mut completed = 0;
+    // A stop reaches every run of its id in the process (`stops()`), so the suites of two stores that
+    // run side by side need ids of their own here, where the moment counts.
+    let suite = blok_engine::fresh_id(0);
     for n in 0..40_u32 {
-        let id = format!("race-{n}");
+        let id = format!("race-{suite}-{n}");
         let call = engine.call_with_options("workflows/steps@1", json!({}), run_opts(&id));
         let request = async {
             tokio::time::sleep(Duration::from_micros(u64::from(n) * 300)).await;

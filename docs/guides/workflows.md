@@ -218,6 +218,17 @@ A step that was skipped has no output, so whatever reads it needs the same `if`,
 The same goes for a value that may be null. `blokctl check` refuses `${order.rows.0.customer.name}` when `customer` may be null, and with `--db`
 warns when `customer` is a `jsonb` column, whose type the database does not know. Test it with an `if` or a `fail`, or give the column a type in the step's `output`.
 
+Sometimes you know that a column is never null and the database cannot, as with the answer of a SQL function that always builds an object. Say so once, in the
+comments at the top of the query:
+
+```sql
+-- blok:not-null subscriber, total
+SELECT subscriber_card(id) AS subscriber, total FROM subscriptions WHERE id = :id
+```
+
+Every workflow that reads the query then takes those columns as never null, and so do the types in `.blok/queries.d.ts` and `.blok/queries.json`. Several such lines
+add up; one after the SQL begins does not count. `blokctl check` refuses a name the query does not return, and `blokctl test` fails a case in which a declared column is null.
+
 A query may also find nothing. `blokctl check` warns when a workflow reads a field of a row that may not be there, such as `${user.rows.0.email}` of a `SELECT` by id.
 Answer that case with a `fail` whose `if` is `${user.rows.0} == null`, put the read under `${user.rows.0} != null`, or set `"expect": 1` on the step, which then fails
 with `sql_expect_failed`. A total such as `count(*)` always returns a row, so it is not told.

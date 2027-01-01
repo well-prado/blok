@@ -524,11 +524,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// A run id unique across processes: time, 64 random bits per process (and per restore of its
-/// memory), and a counter.
+/// memory), and a counter, its digits filled up so that ids of one millisecond sort as they came.
 fn new_run_id(now_ms: u64) -> String {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    format!("run_{now_ms}_{:016x}_{seq}", blok_engine::freeze().salt())
+    format!(
+        "run_{now_ms}_{:016x}_{seq:010}",
+        blok_engine::freeze().salt()
+    )
 }
 
 fn replayed(mut ans: HttpAnswer) -> HttpAnswer {
@@ -617,6 +620,7 @@ mod tests {
 
     #[test]
     fn run_ids_do_not_repeat() {
-        assert_ne!(new_run_id(1), new_run_id(1));
+        let ids: Vec<String> = (0..120).map(|_| new_run_id(1)).collect();
+        assert!(ids.is_sorted_by(|a, b| a < b), "{ids:?}");
     }
 }
