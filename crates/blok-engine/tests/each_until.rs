@@ -149,9 +149,15 @@ async fn a_workflow_says_whether_it_may_do_something() {
         "result": "${said.workflows}" }));
     let (engine, _) = builder(&Arc::default())
         .workflow("workflows/writes@1", steps(json!([slug, off])))
-        .workflow("workflows/calls@1", steps(json!([call("workflows/writes@1")])))
+        .workflow(
+            "workflows/calls@1",
+            steps(json!([call("workflows/writes@1")])),
+        )
         .workflow("workflows/queues@1", steps(json!([slug, queue])))
-        .workflow("workflows/through@1", steps(json!([call("workflows/queues@1")])))
+        .workflow(
+            "workflows/through@1",
+            steps(json!([call("workflows/queues@1")])),
+        )
         // A node of the project may do more than its contract says.
         .workflow("workflows/own@1", steps(json!([own])))
         .workflow("workflows/asks@1", asks)
