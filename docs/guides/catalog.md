@@ -73,6 +73,24 @@ lists `CONFLICT <path>` and exits with an error, and you choose. A file you dele
 Read the notes: they say what a release asks of you. Then run `blokctl check` and `blokctl test`, and commit. To upgrade one
 thing only, `blokctl upgrade block <name>` or `blokctl upgrade connector <name>`.
 
+### Security fixes
+
+`blokctl doctor` warns when an official block (`@blok/*`) of the project lacks a security fix:
+
+```text
+Warning: @blok/auth 3.7.0 lacks 1 security fix(es):
+  - fixed in 3.7.1: Access from before a person proved their e-mail could outlive it (BLOK-755)
+  Run `blokctl upgrade`, then deploy.
+```
+
+- **You changed files of that block:** `doctor` names them and says that it cannot be sure, since a fix you made by hand does not
+  show in the block's version.
+- **An upgrade left a conflict:** `doctor` names each file until you resolve its `<<<<<<<` markers, or merge its new version from
+  `.blok/upgrade/` and delete that copy. Until then a fix may be missing, though the block has the new version.
+- **It is a warning:** `doctor` does not fail because of it.
+- **It asks no server.** It knows the fixes released up to the version of the `blokctl` you run, so an old `blokctl` says nothing
+  about a newer fix. `blokctl upgrade --check` looks for a newer release.
+
 [Versioning](../releases/versioning.md) says what may change between releases, and for how long each is supported.
 
 ## Share a node

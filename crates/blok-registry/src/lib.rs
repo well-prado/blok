@@ -45,5 +45,5 @@ pub use lockfile::{
     BlockInstallManifest, BlokLockfile, LockedConnector, LockedPackage, LockedProof, PackageKind,
     ProvenanceRecord,
 };
-pub use merge::{MergeOutcome, merge_three_way};
+pub use merge::{MergeOutcome, has_conflict_markers, merge_three_way};
 pub use released::released_block_errors;

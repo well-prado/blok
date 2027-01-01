@@ -115,3 +115,17 @@ The check of step 6 describes `queries/*.sql` on a scratch SQLite, where `*.post
 tables exist only on Postgres it wrote `.blok/queries.json` and `.blok/queries.d.ts` again with the few queries SQLite could run.
 A check without `--db` that would lose the row of a query the project still has now leaves both files as they are and says so, and
 `blokctl upgrade --db <postgres server>` describes them on Postgres, as `blokctl check --db` does.
+
+## Addendum: `doctor` warns about a security fix an official block lacks (BLOK-756)
+
+An app that nobody upgrades did not learn that a block it ejected had a security fix. `blokctl doctor` now compares the version in
+`blocks/<slug>.block.json` with a list of fixes (`commands/security_fixes.rs`): block, first fixed version, and the changelog item.
+
+- **The list is compiled in, not fetched.** `doctor` works offline and sends nothing about the app. The price: it knows only the
+  fixes released up to its own version, so an app whose `blokctl` is never updated learns nothing new.
+- **It warns and exits zero.** A new `blokctl` would otherwise break the CI of every app that is behind, for reasons its change did not
+  bring. The warning shows next to any other failure too.
+- **The version alone does not decide.** An upgrade with nothing to write leaves the old version in the manifest, so a block whose
+  files are already this release's is not behind. With files the app changed, `doctor` says it cannot be sure and names them.
+- **Changed files on a fixed version say nothing**: changing a block is what ejecting is for. The exception is what an upgrade left to
+  the developer (its conflict markers, or a copy in `.blok/upgrade/`), since the manifest has the new version by then.

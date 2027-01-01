@@ -109,6 +109,17 @@ pub(crate) fn notes_between(
     releases
 }
 
+/// Every item of the changelog's `Security` sections, with those of `[Unreleased]`, which count as
+/// this release's.
+pub(crate) fn security_items(changelog: &str) -> Vec<String> {
+    let next = format!("## [{CURRENT}]");
+    parse_changelog(&changelog.replacen("## [Unreleased]", &next, 1))
+        .into_iter()
+        .flat_map(|release| release.items)
+        .filter_map(|(section, text)| (section == "Security").then_some(text))
+        .collect()
+}
+
 /// Every `## [x.y.z]` release of the changelog with the bullets of the sections that matter.
 fn parse_changelog(changelog: &str) -> Vec<ReleaseNotes> {
     let mut releases: Vec<ReleaseNotes> = Vec::new();
@@ -167,7 +178,7 @@ pub(crate) fn render_notes(releases: &[ReleaseNotes]) -> String {
 }
 
 /// A bullet's bold lead (`**...**`), else its first sentence.
-fn headline(text: &str) -> String {
+pub(crate) fn headline(text: &str) -> String {
     if let Some(rest) = text.strip_prefix("**")
         && let Some((lead, _)) = rest.split_once("**")
     {

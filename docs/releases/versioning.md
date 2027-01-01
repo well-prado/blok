@@ -90,3 +90,7 @@ Each release section (`## [3.Y.Z] - YYYY-MM-DD`) has the headings `### Breaking`
 and the `Breaking`, `Security`, `Changed` and `Removed` headlines of every release a project moves
 through, so write each item as an instruction to the app's author. The first release after the beta
 also gets a guide from the [upgrade guide template](upgrade-guide-template.md).
+
+A `### Security` item about an official block names it (`@blok/auth`) and gets an entry in `SECURITY_FIXES`
+(`crates/blok-cli/src/commands/security_fixes.rs`) with the first version of the block that has the fix. `blokctl doctor` warns
+from that list, in the words of the item's headline; a test fails while an entry is missing.
