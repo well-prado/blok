@@ -557,14 +557,11 @@ impl EngineBuilder {
             parse_named_files(&self.workflows, &self.queries, &self.templates);
         let (queries, templates) = (Arc::new(queries), Arc::new(templates));
         self.register_system_nodes(Arc::clone(&queries), Arc::clone(&templates));
-        let nodes = self.nodes.iter();
-        let contracts: BTreeMap<String, NodeContract> = nodes
-            .map(|(id, h)| (id.clone(), h.contract().clone()))
-            .collect();
+        let contracts = contracts_of(&self.nodes);
         let (checked, shapes) = find_problems(&self.workflows, &contracts);
         problems.extend(checked);
-        let journaled = continuous_problems(&self.workflows, &contracts, &self.native);
-        problems.extend(journaled);
+        let native = &self.native;
+        problems.extend(continuous_problems(&self.workflows, &contracts, native));
         if !self.only_shown {
             self.no_problems(&problems)?;
         }
@@ -574,7 +571,8 @@ impl EngineBuilder {
         let kept = (self.ai_usage(), self.connection_health());
         let layers = self.step_layers(&spans, journal.as_ref(), journal_in_tx, &kept);
         let built_requests = Arc::new(std::mem::take(&mut self.built_requests));
-        self.cards.fill(&self.workflows, &shapes);
+        let cards = &self.cards;
+        cards.fill(&self.workflows, &shapes, &contracts, &self.native);
         let loaded = load_workflows(self.workflows, &built_requests, &shapes);
 
         let effects = |id: &str| does(&self.nodes, &self.native, id);
@@ -642,6 +640,13 @@ fn does(
 ) -> Option<Does> {
     let node = nodes.get(id)?;
     Some(Does::of(node.contract(), native.contains(id)))
+}
+
+fn contracts_of(nodes: &BTreeMap<String, Arc<dyn NodeHandler>>) -> BTreeMap<String, NodeContract> {
+    let nodes = nodes.iter();
+    nodes
+        .map(|(id, node)| (id.clone(), node.contract().clone()))
+        .collect()
 }
 
 /// How long after a worker's death the stop signal that caused it may arrive.
@@ -871,9 +876,7 @@ impl Engine {
         let mut problems = check_queries(&edited, &self.queries);
         problems.extend(check_templates(&edited, &self.templates));
         if workflows.iter().any(|(_, wf)| wf.continuous) {
-            let nodes = self.nodes.iter();
-            let contracts = nodes.map(|(id, node)| (id.clone(), node.contract().clone()));
-            let contracts = contracts.collect();
+            let contracts = contracts_of(&self.nodes);
             problems.extend(continuous_problems(workflows, &contracts, &self.native));
         }
         problems.append(&mut recheck.problems);
@@ -905,7 +908,9 @@ impl Engine {
         }
         let headers = credential_headers(&workflows);
         let (redactor, never_store) = hiding(&self.redactor, &self.never_store, &headers);
-        self.cards.fill(&workflows, &recheck.shapes);
+        let contracts = contracts_of(&self.nodes);
+        self.cards
+            .fill(&workflows, &recheck.shapes, &contracts, &self.native);
         let plans = self.plans_after(workflows, &recheck.rechecked, &recheck.shapes);
         let mut engine = self.with_plans(plans);
         engine.keeping.redactor = Arc::clone(&redactor);

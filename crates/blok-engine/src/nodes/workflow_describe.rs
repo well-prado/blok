@@ -2,7 +2,7 @@
 //! name, a sentence and the schema of what they take. It is how a list of workflow ids becomes a
 //! list of tools a model may call with `run/start@1`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::SystemDeps;
 use crate::context::NodeContext;
+use crate::plan::idle_workflows;
 use crate::ports::NodeHandler;
 use crate::stdlib::contract as parse;
 
@@ -32,12 +33,15 @@ impl Cards {
         &self,
         workflows: &[(String, Workflow)],
         shapes: &BTreeMap<String, WorkflowShape>,
+        contracts: &BTreeMap<String, NodeContract>,
+        native: &BTreeSet<String>,
     ) {
+        let idle = idle_workflows(workflows, contracts, native);
         let cards = workflows
             .iter()
             .map(|(id, wf)| {
                 let card = Card {
-                    says: card(id, wf, shapes.get(id)),
+                    says: card(id, wf, shapes.get(id), !idle.contains(id)),
                     never_store: wf.never_store,
                 };
                 (id.clone(), card)
@@ -67,7 +71,7 @@ impl Cards {
     }
 }
 
-fn card(id: &str, wf: &Workflow, shape: Option<&WorkflowShape>) -> Value {
+fn card(id: &str, wf: &Workflow, shape: Option<&WorkflowShape>, acts: bool) -> Value {
     let mcp = wf.trigger.as_ref().and_then(|t| t.mcp.as_ref());
     let description = mcp
         .and_then(|m| m.description.as_ref())
@@ -79,10 +83,11 @@ fn card(id: &str, wf: &Workflow, shape: Option<&WorkflowShape>) -> Value {
         "title": mcp.and_then(|m| m.title.clone()),
         "description": description,
         "input": tool_input(wf, shape),
+        "acts": acts,
     })
 }
 
-/// Input `{ids}`; output `{workflows: [{id, name, title, description, input}]}`, in that order.
+/// Input `{ids}`; output `{workflows: [{id, name, title, description, input, acts}]}`, in that order.
 pub fn contract() -> NodeContract {
     parse(
         ID,
@@ -96,13 +101,14 @@ pub fn contract() -> NodeContract {
             "output": { "type": "object", "additionalProperties": false, "required": ["workflows"],
                 "properties": { "workflows": { "type": "array", "items": {
                     "type": "object", "additionalProperties": false,
-                    "required": ["id", "name", "title", "description", "input"],
+                    "required": ["id", "name", "title", "description", "input", "acts"],
                     "properties": {
                         "id": { "type": "string" },
                         "name": { "type": "string", "description": "Its mcp trigger's tool, else its path with _ for -." },
                         "title": { "type": ["string", "null"] },
                         "description": { "type": "string", "description": "Its mcp trigger's, else the workflow's own." },
-                        "input": { "type": "object", "description": "The body its mcp or http trigger declares, else the fields its steps read." }
+                        "input": { "type": "object", "description": "The body its mcp or http trigger declares, else the fields its steps read." },
+                        "acts": { "type": "boolean", "description": "False when it surely does nothing but compute and read: each step is a built-in node with no other effect, in the workflows it calls too." }
                     } } } } },
             "errors": ["not_found"],
             "errorMeanings": { "not_found": "The project has no workflow by one of the ids." }

@@ -48,7 +48,9 @@
         "invalid_pending": 401,
         "invalid_input": 400,
         "too_many_requests": 429,
-        "code_not_sent": 502
+        "code_not_sent": 502,
+        "mail_not_set_up": 502,
+        "not_found": 500
       }
     }
   },
@@ -71,6 +73,20 @@
         "pendingToken": "${pendingCookie.token}",
         "email": "${request.body.email}"
       }
+    },
+    {
+      "name": "delivery",
+      "node": "workflow/describe@1",
+      "inputs": {
+        "ids": [
+          "workflows/auth/deliver-code@1"
+        ]
+      }
+    },
+    {
+      "fail": "mail_not_set_up",
+      "message": "No step of workflows/auth/deliver-code@1 sends the code: add one, such as mail/send-template@2.",
+      "if": "${delivery.workflows.0.acts} == false"
     },
     {
       "name": "perEmail",

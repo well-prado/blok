@@ -187,6 +187,7 @@ const MESSAGES = {
   unknown_provider: "This app does not sign people in that way.",
   unknown_user: "There is no account with this e-mail here.",
   code_not_sent: "The code could not be sent. Try again in a moment.",
+  mail_not_set_up: "This sign-in needs a code sent by e-mail, and this app cannot send e-mail yet. Tell whoever runs it, or sign in another way.",
   too_many_requests: "Too many codes asked for. Wait a few minutes.",
 };
 

@@ -305,6 +305,29 @@ try {
     const joined = await b.post(`${from}/auth/social/confirm`, { code });
     assert.ok(b.cookie(from, "blok_session"), joined.text);
   });
+  await test("an app that sends no e-mail says so, and promises no code", async () => {
+    const sends = readFileSync(deliver, "utf8");
+    writeFileSync(deliver, JSON.stringify({ ...wf, steps: wf.steps.filter((s) => s.name !== "send") }, null, 2));
+    try {
+      let page;
+      for (const until = Date.now() + 20_000; Date.now() < until; await new Promise((r) => setTimeout(r, 250))) {
+        fake.who.github = github(71, `nomail${Date.now()}@example.com`);
+        page = await browser().open(start("github"));
+        if (page.url !== `${app}/auth/social/confirm`) break;
+      }
+      assert.equal(page.url, `${app}/auth/social?error=mail_not_set_up`, page.text);
+      assert.match(page.text, /this app cannot send e-mail yet/);
+      // An account that shares no address is not asked for one either.
+      fake.who.github = github(72, null);
+      assert.equal((await browser().open(start("github"))).url, `${app}/auth/social?error=mail_not_set_up`);
+      // Who needs no code still enters.
+      fake.who.google = { sub: "g-ana", email: "ana@gmail.com", email_verified: true };
+      assert.equal((await browser().open(start("google"))).status, 200);
+      assert.equal(identities("71"), 0);
+    } finally {
+      writeFileSync(deliver, sends);
+    }
+  });
   await test("no secret in the log, in a page or in what the runs keep", async () => {
     await new Promise((r) => setTimeout(r, 1500));
     const kept = stored();
