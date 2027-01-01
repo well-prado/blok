@@ -1,6 +1,6 @@
 {
   "id": "auth/social-go@1",
-  "description": "The end of a step of a Google or GitHub sign-in: the path to go to (/ without one) and the values of its cookies, under host for the names with the __Host- prefix (https) or under plain (http, blokctl dev), for the workflow's response.",
+  "description": "The end of a step of a Google, GitHub or Apple sign-in: the path to go to (/ without one) and the values of its cookies, under host for the names with the __Host- prefix (https) or under plain (http, blokctl dev), for the workflow's response.",
   "input": {
     "type": "object",
     "properties": {

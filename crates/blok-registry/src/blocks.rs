@@ -22,7 +22,7 @@ use crate::layer2::{BlockFile, BlockTemplate};
 /// Built-in modular block catalog (14 official blocks).
 pub fn builtin_block_catalog() -> Vec<BlockTemplate> {
     vec![
-        auth_block_template("3.7.1"),
+        auth_block_template("3.8.0"),
         billing_block_template("3.0.1"),
         notifications_block_template("4.0.2"),
         storage_block_template("1.2.1"),
@@ -302,7 +302,7 @@ const AUTH_FILES: &[(&str, &str)] = auth_files![
     "workflows/v1/auth/oauth-revoke/oauth-revoke.json",
     "workflows/v1/auth/oauth-client-add/oauth-client-add.json",
     "workflows/v1/auth/oauth-rotate-keys/oauth-rotate-keys.json",
-    // --with social (Google and GitHub, CLOUD-661)
+    // --with social (Google, GitHub and Apple, CLOUD-661)
     "migrations/blok_auth_social.sql",
     "nodes/v1/auth/lib/social.mjs",
     "nodes/v1/auth/social-start/social-start.contract.json",
@@ -335,6 +335,7 @@ const AUTH_FILES: &[(&str, &str)] = auth_files![
     "workflows/v1/auth/social-page/social-page.json",
     "workflows/v1/auth/social-start/social-start.json",
     "workflows/v1/auth/social-callback/social-callback.json",
+    "workflows/v1/auth/social-return/social-return.json",
     "workflows/v1/auth/social-email/social-email.json",
     "workflows/v1/auth/social-code-page/social-code-page.json",
     "workflows/v1/auth/social-confirm/social-confirm.json",
@@ -495,7 +496,7 @@ fn auth_block_template(version: &str) -> BlockTemplate {
             "@blok/auth",
             "auth",
             version,
-            "Authentication modular block: login, refresh, /auth/me and auth/issue-session@1; --with code,magic-link,api-keys,totp,oidc,social,passkeys adds those sign-in modes (social: Google and GitHub); --with provider makes the app an OpenID Connect provider for other apps (SSO); --with tenants gives each tenant (reseller, store, company) its own users.",
+            "Authentication modular block: login, refresh, /auth/me and auth/issue-session@1; --with code,magic-link,api-keys,totp,oidc,social,passkeys adds those sign-in modes (social: Google, GitHub and Apple); --with provider makes the app an OpenID Connect provider for other apps (SSO); --with tenants gives each tenant (reseller, store, company) its own users.",
         ),
         &["memory", "sql", "drizzle"],
         AUTH_FILES,
@@ -2218,7 +2219,7 @@ mod tests {
         assert!(!report.added.iter().any(|p| p.contains("request-code")));
         assert_eq!(
             (report.from_version.as_str(), report.to_version.as_str()),
-            ("1.0.0", "3.7.1")
+            ("1.0.0", "3.8.0")
         );
         assert!(report.conflicts.is_empty(), "{:?}", report.conflicts);
         let merged = std::fs::read_to_string(&login).unwrap();

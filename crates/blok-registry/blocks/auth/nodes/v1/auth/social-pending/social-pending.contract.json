@@ -1,6 +1,6 @@
 {
   "id": "auth/social-pending@1",
-  "description": "A held Google or GitHub sign-in: the e-mail address it has to prove, for auth/request-code@1 and auth/verify-code@1, and the provider and account that wait, for the page that asks for the code. When the provider named no address, email is the one the person types; one the provider named is never replaced. challengeId ties the code auth/request-code@1 made to this sign-in: auth/social-confirm@1 takes no other.",
+  "description": "A held Google, GitHub or Apple sign-in: the e-mail address it has to prove, for auth/request-code@1 and auth/verify-code@1, and the provider and account that wait, for the page that asks for the code. When the provider named no address, email is the one the person types; one the provider named is never replaced. challengeId ties the code auth/request-code@1 made to this sign-in: auth/social-confirm@1 takes no other.",
   "input": {
     "type": "object",
     "properties": {

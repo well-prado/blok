@@ -1,6 +1,6 @@
 {
   "id": "auth/social-totp@1",
-  "description": "The second factor of a Google or GitHub sign-in that auth/social-link@1 or auth/social-confirm@1 held: the user's authenticator code or a recovery code links the account and opens the session auth/issue-session@1 opens. Each try spends one of five; the hold lives five minutes and opens one session.",
+  "description": "The second factor of a Google, GitHub or Apple sign-in that auth/social-link@1 or auth/social-confirm@1 held: the user's authenticator code or a recovery code links the account and opens the session auth/issue-session@1 opens. Each try spends one of five; the hold lives five minutes and opens one session.",
   "input": {
     "type": "object",
     "properties": {

@@ -1,6 +1,6 @@
 {
   "id": "auth/social-cookie@1",
-  "description": "Reads one cookie of a Google or GitHub sign-in under way from the request's Cookie header: state, pending or mfa. On https only the name with the __Host- prefix counts, and on http (blokctl dev) only the plain one. A cookie that is not there, or comes twice, fails.",
+  "description": "Reads one cookie of a Google, GitHub or Apple sign-in under way from the request's Cookie header: state, pending or mfa. On https only the name with the __Host- prefix counts, and on http (blokctl dev) only the plain one. A cookie that is not there, or comes twice, fails.",
   "input": {
     "type": "object",
     "properties": {

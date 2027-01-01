@@ -1,6 +1,6 @@
 {
   "id": "auth/social-link@1",
-  "description": "Says which user a checked Google or GitHub account is: the one it was linked to, else the user of its e-mail (a new passwordless one when nobody has it) when the provider answers for that mailbox (Google: @gmail.com, or a Workspace account, claim hd). For any other e-mail nothing is made or linked yet: confirm is email, and pendingToken holds the sign-in until the code sent there is typed (auth/social-confirm@1). confirm is address when the account brings no verified e-mail, and totp when the user has two-factor on: pendingToken then waits for auth/social-totp@1. Give claims (jwt/verify@1's) with the nonce, or profile.",
+  "description": "Says which user a checked Google, GitHub or Apple account is: the one it was linked to, else the user of its e-mail (a new passwordless one when nobody has it) when the provider answers for that mailbox (Google: @gmail.com, or a Workspace account, claim hd; Apple: its own domains, the ones that hide a person's address included). For any other e-mail nothing is made or linked yet: confirm is email, and pendingToken holds the sign-in until the code sent there is typed (auth/social-confirm@1). confirm is address when the account brings no verified e-mail, and totp when the user has two-factor on: pendingToken then waits for auth/social-totp@1. Give claims (jwt/verify@1's) with the nonce, or profile.",
   "input": {
     "type": "object",
     "properties": {
@@ -8,7 +8,8 @@
         "type": "string",
         "enum": [
           "google",
-          "github"
+          "github",
+          "apple"
         ]
       },
       "issuer": {
@@ -167,6 +168,10 @@
     {
       "name": "GitHub's word for an e-mail never makes or links an account",
       "holds": "input.provider != \"github\" || (!output.linked && !output.created)"
+    },
+    {
+      "name": "Apple's word joins or makes an account only for an address of its own",
+      "holds": "input.provider != \"apple\" || (!output.linked && !output.created) || contains(output.email, \"@privaterelay.appleid.com\") || contains(output.email, \"@icloud.com\")"
     }
   ]
 }

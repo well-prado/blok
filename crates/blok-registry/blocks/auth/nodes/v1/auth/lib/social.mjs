@@ -1,10 +1,13 @@
-// @blok/auth shared code of --with social (module auth/lib@1): Google and GitHub, side by side.
+// @blok/auth shared code of --with social (module auth/lib@1): Google, GitHub and Apple, side by side.
 // The `social` connection holds the app's own clients, `google.clientId`, `google.clientSecret`,
-// `github.clientId`, `github.clientSecret`. BLOK Cloud may give `test.url`, `test.clientId`,
+// `github.clientId`, `github.clientSecret`, and for Apple, which has no client secret but a key to sign
+// one with, `apple.clientId` (the Services ID), `apple.teamId`, `apple.keyId` and `apple.privateKey` (the
+// text of the .p8 file). BLOK Cloud may give `test.url`, `test.clientId`,
 // `test.clientSecret` and `test.providers` instead: its test sign-in, for a provider with no client
 // of the app's own. Either way a person is the provider's own number for them, so moving from the
 // test sign-in to the app's own client keeps every user.
-import { fail, isLocalPath, newSecret, nowSeconds, oidcJson, openPending, sha256 } from "./lib.mjs";
+import { createPrivateKey, sign } from "node:crypto";
+import { base64url, fail, isLocalPath, newSecret, nowSeconds, oidcJson, openPending, sha256 } from "./lib.mjs";
 
 export { isLocalPath };
 
@@ -28,23 +31,40 @@ const PROVIDERS = {
     // A GitHub App ignores these: its permission "Email addresses: read" says it.
     scopes: "read:user user:email",
   },
+  apple: {
+    label: "Apple",
+    issuer: "https://appleid.apple.com",
+    authorize: "https://appleid.apple.com/auth/authorize",
+    token: "https://appleid.apple.com/auth/token",
+    jwks: "https://appleid.apple.com/auth/keys",
+    // With any scope Apple comes back with a form its page posts, never with a plain address:
+    // POST /auth/social/apple/callback (workflows/v1/auth/social-return) turns it into the usual GET.
+    scopes: "email",
+    extra: { response_mode: "form_post" },
+  },
 };
 export const PROVIDER_NAMES = Object.keys(PROVIDERS);
 export const labelOf = (name) => PROVIDERS[name]?.label ?? name;
+
+/** The providers as a person reads them: "google, github or apple". */
+const NAMES = PROVIDER_NAMES.join(", ").replace(/, (?=[^,]*$)/, " or ");
+const needs = (name) => (name === "apple" ? ["clientId", "teamId", "keyId", "privateKey"] : ["clientId", "clientSecret"]);
 
 const isUrl = (value) => /^https?:\/\/[^\s/?#]+/.test(value);
 const trimmed = (value) => String(value ?? "").trim().replace(/\/+$/, "");
 
 /** A stand-in's endpoints under `base`: a fake provider in a test, or a GitHub Enterprise Server. */
 function endpointsAt(name, base) {
-  if (name === "google") return { issuer: base, authorize: `${base}/authorize`, token: `${base}/token`, jwks: `${base}/jwks` };
+  if (name !== "github") return { issuer: base, authorize: `${base}/authorize`, token: `${base}/token`, jwks: `${base}/jwks` };
   return { issuer: base, authorize: `${base}/login/oauth/authorize`, token: `${base}/login/oauth/access_token`, api: `${base}/api/v3` };
 }
 
 /** The mode `name` runs in with this connection: `own` client, BLOK Cloud's `test` sign-in, or null. */
 export function modeOf(ctx, name) {
   const conn = ctx?.connections?.social ?? {};
-  if (conn[`${name}.clientId`] && conn[`${name}.clientSecret`]) return "own";
+  if (needs(name).every((field) => conn[`${name}.${field}`])) return "own";
+  // Apple gives no sign-in to lend: its clients name one app.
+  if (name === "apple") return null;
   const offered = String(conn["test.providers"] ?? "").split(/[\s,]+/);
   return conn["test.url"] && conn["test.clientId"] && conn["test.clientSecret"] && offered.includes(name) ? "test" : null;
 }
@@ -60,19 +80,49 @@ export function siteOf(input) {
   return /^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/.test(host) ? `http://${host}` : null;
 }
 
+/** The text of a .p8 file as Node takes it: a connection typed on one line has `\\n` for its line ends, or lost them. */
+function applePem(value) {
+  const body = String(value).replace(/\\n/g, "\n").replace(/-----(BEGIN|END) PRIVATE KEY-----/g, "").replace(/\s+/g, "");
+  return `-----BEGIN PRIVATE KEY-----\n${body}\n-----END PRIVATE KEY-----\n`;
+}
+
+/**
+ * Apple's client secret: a token the app signs with its own key (ES256), here for five minutes and one
+ * sign-in, so nothing has to be renewed every six months. Dated a minute back, for clocks that differ.
+ */
+function appleSecret(ctx, conn, audience) {
+  const now = nowSeconds(ctx);
+  const part = (value) => base64url(JSON.stringify(value));
+  const head = part({ alg: "ES256", kid: String(conn["apple.keyId"]).trim(), typ: "JWT" });
+  const body = part({ iss: String(conn["apple.teamId"]).trim(), iat: now - 60, exp: now + 300, aud: audience, sub: String(conn["apple.clientId"]).trim() });
+  let key = null;
+  try {
+    key = createPrivateKey(applePem(conn["apple.privateKey"]));
+  } catch {
+    // What is wrong with a key is never quoted.
+  }
+  if (key?.asymmetricKeyDetails?.namedCurve !== "prime256v1") fail("social_not_configured", "apple.privateKey is not the text of the .p8 file Apple gave.");
+  return `${head}.${body}.${base64url(sign("sha256", Buffer.from(`${head}.${body}`), { key, dsaEncoding: "ieee-p1363" }))}`;
+}
+
 /** Everything a sign-in with `name` needs, checked. */
 export function socialConfig(ctx, input) {
   const name = String(input.provider ?? "");
-  if (!Object.hasOwn(PROVIDERS, name)) fail("unknown_provider", "Sign in with google or github.");
+  if (!Object.hasOwn(PROVIDERS, name)) fail("unknown_provider", `Sign in with ${NAMES}.`);
   const mode = modeOf(ctx, name);
-  if (!mode) fail("unknown_provider", `Sign-in with ${name} is not on in this app: give the social connection ${name}.clientId and ${name}.clientSecret.`);
+  if (!mode) fail("unknown_provider", `Sign-in with ${name} is not on in this app: give the social connection ${needs(name).map((field) => `${name}.${field}`).join(", ")}.`);
   const site = siteOf(input);
   if (!site) fail("social_not_configured", "Set BLOK_PUBLIC_URL to the address people open this app at.");
   const conn = ctx.connections.social;
   const base = trimmed(conn[`${name}.baseUrl`]);
   if (base && !isUrl(base)) fail("social_not_configured", `${name}.baseUrl is not a web address.`);
+  if (name === "apple" && !base && site.startsWith("http://")) fail("social_not_configured", "Apple signs people in only on an https address, never on localhost.");
   const at = { ...PROVIDERS[name], ...(base ? endpointsAt(name, base) : {}) };
   const redirectUri = `${site}/auth/social/${name}/callback`;
+  if (name === "apple") {
+    const client = { clientId: String(conn["apple.clientId"]).trim(), clientSecret: appleSecret(ctx, conn, at.issuer) };
+    return { name, mode, ...at, authority: at.issuer, redirectUri, ...client };
+  }
   const from = mode === "own" ? name : "test";
   const client = { clientId: String(conn[`${from}.clientId`]), clientSecret: String(conn[`${from}.clientSecret`]) };
   if (mode === "own") return { name, mode, ...at, authority: at.issuer, redirectUri, ...client };

@@ -1,7 +1,7 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "auth/social-start",
-  "description": "Sends the browser to Google or GitHub (GET /auth/social/google/start, /auth/social/github/start; authorization code with PKCE). ?returnTo=/path is where the person lands after signing in.",
+  "description": "Sends the browser to Google, GitHub or Apple (GET /auth/social/google/start, /auth/social/github/start, /auth/social/apple/start; authorization code with PKCE). ?returnTo=/path is where the person lands after signing in.",
   "version": "1.0.0",
   "trigger": {
     "http": {

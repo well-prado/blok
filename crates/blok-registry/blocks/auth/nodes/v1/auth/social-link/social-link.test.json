@@ -95,6 +95,12 @@
       "params": [
         "https://accounts.google.com"
       ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_identities (issuer, subject, user_id, email, created_at) VALUES ($1, 'a-tom', 'usr_bob', 'hidden@privaterelay.appleid.com', 1)",
+      "params": [
+        "https://appleid.apple.com"
+      ]
     }
   ],
   "cases": [
@@ -758,6 +764,179 @@
       "expect": {
         "error": "invalid_identity"
       }
+    },
+    {
+      "name": "apple answers for the address that hides a person's",
+      "input": {
+        "provider": "apple",
+        "issuer": "https://appleid.apple.com",
+        "nonce": "n",
+        "claims": {
+          "iss": "https://appleid.apple.com",
+          "sub": "a-1",
+          "nonce": "n",
+          "email": "abc123@privaterelay.appleid.com",
+          "email_verified": "true",
+          "is_private_email": "true"
+        }
+      },
+      "expect": {
+        "output": {
+          "created": true,
+          "linked": true,
+          "confirm": null,
+          "email": "abc123@privaterelay.appleid.com"
+        }
+      }
+    },
+    {
+      "name": "apple answers for its own mail",
+      "input": {
+        "provider": "apple",
+        "issuer": "https://appleid.apple.com",
+        "nonce": "n",
+        "claims": {
+          "iss": "https://appleid.apple.com",
+          "sub": "a-2",
+          "nonce": "n",
+          "email": "Eva@iCloud.com",
+          "email_verified": "true"
+        }
+      },
+      "expect": {
+        "output": {
+          "created": true,
+          "linked": true,
+          "confirm": null,
+          "email": "eva@icloud.com"
+        }
+      }
+    },
+    {
+      "name": "apple does not answer for anybody else's: the person proves it first",
+      "input": {
+        "provider": "apple",
+        "issuer": "https://appleid.apple.com",
+        "nonce": "n",
+        "claims": {
+          "iss": "https://appleid.apple.com",
+          "sub": "a-3",
+          "nonce": "n",
+          "email": "bob@example.com",
+          "email_verified": "true"
+        }
+      },
+      "expect": {
+        "output": {
+          "userId": null,
+          "confirm": "email",
+          "linked": false,
+          "created": false
+        }
+      }
+    },
+    {
+      "name": "nor for gmail.com",
+      "input": {
+        "provider": "apple",
+        "issuer": "https://appleid.apple.com",
+        "nonce": "n",
+        "claims": {
+          "iss": "https://appleid.apple.com",
+          "sub": "a-4",
+          "nonce": "n",
+          "email": "gil@gmail.com",
+          "email_verified": "true"
+        }
+      },
+      "expect": {
+        "output": {
+          "userId": null,
+          "confirm": "email"
+        }
+      }
+    },
+    {
+      "name": "an address that only ends like apple's does not pass for it",
+      "input": {
+        "provider": "apple",
+        "issuer": "https://appleid.apple.com",
+        "nonce": "n",
+        "claims": {
+          "iss": "https://appleid.apple.com",
+          "sub": "a-5",
+          "nonce": "n",
+          "email": "x@noticloud.com",
+          "email_verified": "true"
+        }
+      },
+      "expect": {
+        "output": {
+          "userId": null,
+          "confirm": "email"
+        }
+      }
+    },
+    {
+      "name": "an account of apple linked before needs no e-mail: apple may leave it out",
+      "input": {
+        "provider": "apple",
+        "issuer": "https://appleid.apple.com",
+        "nonce": "n",
+        "claims": {
+          "iss": "https://appleid.apple.com",
+          "sub": "a-tom",
+          "nonce": "n",
+          "email_verified": "true"
+        }
+      },
+      "expect": {
+        "output": {
+          "userId": "usr_bob",
+          "confirm": null
+        }
+      }
+    },
+    {
+      "name": "a new one with no e-mail is asked for one",
+      "input": {
+        "provider": "apple",
+        "issuer": "https://appleid.apple.com",
+        "nonce": "n",
+        "claims": {
+          "iss": "https://appleid.apple.com",
+          "sub": "a-6",
+          "nonce": "n",
+          "email_verified": "true"
+        }
+      },
+      "expect": {
+        "output": {
+          "userId": null,
+          "confirm": "address"
+        }
+      }
+    },
+    {
+      "name": "apple's word that the address is not verified counts",
+      "input": {
+        "provider": "apple",
+        "issuer": "https://appleid.apple.com",
+        "nonce": "n",
+        "claims": {
+          "iss": "https://appleid.apple.com",
+          "sub": "a-7",
+          "nonce": "n",
+          "email": "eva@icloud.com",
+          "email_verified": "false"
+        }
+      },
+      "expect": {
+        "output": {
+          "userId": null,
+          "confirm": "address"
+        }
+      }
     }
   ],
   "generate": {
@@ -772,7 +951,8 @@
       "provider": {
         "enum": [
           "google",
-          "github"
+          "github",
+          "apple"
         ]
       },
       "issuer": {
@@ -816,7 +996,9 @@
               "bob@example.com",
               "gil@gmail.com",
               "p1@example.com",
-              "p2@example.com"
+              "p2@example.com",
+              "p3@icloud.com",
+              "p4@privaterelay.appleid.com"
             ]
           },
           "emailVerified": {

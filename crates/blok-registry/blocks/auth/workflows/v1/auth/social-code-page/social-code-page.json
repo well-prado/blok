@@ -1,7 +1,7 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "auth/social-code-page",
-  "description": "The page that asks for the code of a held sign-in with Google or GitHub, at /auth/social/confirm: it names the provider, the account and the e-mail they are to be joined to, and what went wrong last time. Change templates/auth/social-code.html. The sign-in is the one held in the blok_social_pending cookie.",
+  "description": "The page that asks for the code of a held sign-in with Google, GitHub or Apple, at /auth/social/confirm: it names the provider, the account and the e-mail they are to be joined to, and what went wrong last time. Change templates/auth/social-code.html. The sign-in is the one held in the blok_social_pending cookie.",
   "version": "1.0.0",
   "trigger": {
     "http": {

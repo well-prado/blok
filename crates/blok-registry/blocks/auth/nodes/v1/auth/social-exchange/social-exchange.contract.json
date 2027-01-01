@@ -1,6 +1,6 @@
 {
   "id": "auth/social-exchange@1",
-  "description": "Finishes Google's or GitHub's redirect back (code, state): checks the state auth/social-start@1 kept for this provider is live, trades the code with the PKCE verifier and spends the state once. Google: answers idToken and Google's public keys, for jwt/verify@1 (issuer, audience = clientId). GitHub, and the platform's test sign-in: answers profile, the person's number and their main verified e-mail; GitHub's token never leaves this step. Follow with auth/social-link@1.",
+  "description": "Finishes the redirect back of Google, GitHub or Apple (code, state): checks the state auth/social-start@1 kept for this provider is live, trades the code with the PKCE verifier and spends the state once. Google and Apple: answers idToken and the provider's public keys, for jwt/verify@1 (issuer, audience = clientId). GitHub, and the platform's test sign-in: answers profile, the person's number and their main verified e-mail; GitHub's token never leaves this step. Follow with auth/social-link@1.",
   "input": {
     "type": "object",
     "properties": {
@@ -10,7 +10,7 @@
           "null"
         ],
         "maxLength": 32,
-        "description": "google or github."
+        "description": "google, github or apple."
       },
       "code": {
         "type": [
@@ -164,7 +164,7 @@
   ],
   "errorMeanings": {
     "invalid_state": "No live sign-in with this provider has this state (unknown, expired or used).",
-    "social_not_configured": "The app does not know its own address (BLOK_PUBLIC_URL), or an address in the social connection is not one.",
+    "social_not_configured": "The app does not know its own address (BLOK_PUBLIC_URL), an address in the social connection is not one, or Apple's key is not one.",
     "social_refused": "The person or the provider said no, or the answer was not for this sign-in.",
     "social_unreachable": "The provider did not answer; the state stays live for another try.",
     "unknown_provider": "The app does not sign people in with this provider: its client is not in the social connection."
@@ -190,7 +190,7 @@
       "http/request@1",
       "jwt/verify@1"
     ],
-    "why": "Spends the state only once the provider took the code, reads GitHub's profile and e-mail in the same step so its token is never a step's output, and leaves checking Google's token to jwt/verify@1."
+    "why": "Spends the state only once the provider took the code, reads GitHub's profile and e-mail in the same step so its token is never a step's output, and leaves checking Google's or Apple's token to jwt/verify@1."
   },
   "properties": [
     {

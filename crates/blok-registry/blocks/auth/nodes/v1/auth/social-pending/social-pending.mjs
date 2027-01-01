@@ -1,4 +1,4 @@
-// Official @blok/auth: a held Google or GitHub sign-in, as far as its page and its code need it
+// Official @blok/auth: a held Google, GitHub or Apple sign-in, as far as its page and its code need it
 // (adapter: {{ADAPTER}}). Answers the address to prove and the account that waits. When the provider
 // named no address, `email` is the one the person types; one the provider named is never replaced.
 // `challengeId` is the code auth/request-code@1 made for this sign-in: only that one ends it.

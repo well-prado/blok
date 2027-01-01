@@ -1,7 +1,7 @@
-// Official @blok/auth sign-in with Google or GitHub, step 2 (adapter: {{ADAPTER}}).
+// Official @blok/auth sign-in with Google, GitHub or Apple, step 2 (adapter: {{ADAPTER}}).
 // Takes the provider's redirect back: finds the live state auth/social-start@1 kept for this very
 // provider, trades the code with the PKCE verifier and spends the state (one callback wins). Google
-// answers an id_token, for jwt/verify@1 to check against its keys; GitHub has none, so its profile
+// and Apple answer an id_token, for jwt/verify@1 to check against their keys; GitHub has none, so its profile
 // and main verified e-mail are read here, and its token goes no further than this step.
 import { fail, normalizeEmail, nowSeconds, sameText, sha256 } from "../lib/lib.mjs";
 import { askProvider, socialConfig, stateProvider } from "../lib/social.mjs";
@@ -69,7 +69,7 @@ export default async function execute(input, ctx) {
   if (cfg.mode === "test") profile = testProfile(cfg, answer, row.nonce);
   else if (cfg.name === "github") profile = await githubProfile(cfg, answer.access_token);
   else {
-    if (typeof answer.id_token !== "string") fail("social_refused", "google answered no id_token.");
+    if (typeof answer.id_token !== "string") fail("social_refused", `${cfg.name} answered no id_token.`);
     idToken = answer.id_token;
     jwks = await askProvider(cfg, cfg.jwks);
   }
