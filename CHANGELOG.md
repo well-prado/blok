@@ -11,6 +11,15 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+## [3.0.0-beta.52] — 2027-01-01
+
+Answers to people who signed in stay out of caches, a run that is alive is no longer dropped after a busy database, and a sign-in says when the app cannot send its code.
+
+### Upgrade
+
+- **Nothing to do by hand, unless a browser or a CDN is to keep what a route with `auth` answers**: such an answer now leaves with `Cache-Control: private, no-store`, so say otherwise in that route's `response.headers`. No migration.
+  An app with `@blok/auth --with code`, `magic-link` or `social` that sends no e-mail gets a warning from `blokctl check`: add the sending step to `workflows/v1/auth/deliver-code`.
+
 ### Changed
 
 - **Answers to people who signed in stay out of caches (BLOK-762)**: a route with `auth` (`required` or `optional`) answers with `Cache-Control: private, no-store`, errors and pages too, and so does any answer that sets
