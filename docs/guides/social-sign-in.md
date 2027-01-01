@@ -114,7 +114,8 @@ The next times the button is enough. The page of the code says which account, at
 (change it in `templates/auth/social-code.html`), and the code works only for that sign-in, in that browser.
 
 **So the app has to send the code**, or nobody new gets in with GitHub, or with an e-mail the provider does not answer for:
-`workflows/v1/auth/deliver-code` only writes the message until you add the step that mails it. With [`@blok/mail`](mail.md), that is this step after `message`:
+`workflows/v1/auth/deliver-code` only writes the message until you add the step that mails it. Until then such a sign-in ends with "this app cannot send e-mail yet" instead of asking for a code, and
+`blokctl check` warns you (`Sign-in messages:`). With [`@blok/mail`](mail.md), that is this step after `message`:
 
 ```json
 {

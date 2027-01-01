@@ -13,6 +13,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Fixed
 
+- **A sign-in no longer promises a code nobody sends (BLOK-766)**: in an app whose `auth/deliver-code` has no step that sends, a sign-in with GitHub, Google or Apple that needs a code goes back to `/auth/social` and says
+  that this app cannot send e-mail yet. It said "We sent a code" and the person waited for nothing. `blokctl check` warns the owner too (`Sign-in messages:`), for `--with code` and `--with magic-link` as well. In `@blok/auth` 3.8.1.
+  `workflow/describe@1` answers `acts` for each workflow: false when it surely only computes and reads.
 - **A run that is still alive goes on after its database was too busy to answer, or its process was starved (BLOK-765)**: past the margin of its lease, the run asks the journal once more and stops only
   when another worker took it, or when nothing answers. It stopped without asking, so a step that works for minutes started again for nothing. And a process renews the runs and the jobs under way in it before it
   claims others whenever their leases are about to end by the clock, so it never takes its own a second time.

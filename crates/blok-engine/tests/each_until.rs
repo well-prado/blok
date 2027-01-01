@@ -133,3 +133,66 @@ async fn a_workflow_says_what_it_takes() {
     let unknown = ask(json!(["workflows/nope@1"])).await.err().unwrap();
     assert_eq!(unknown.code, "not_found");
 }
+
+/// BLOK-766: a caller learns that a workflow only computes, through the ones it calls too.
+#[tokio::test]
+async fn a_workflow_says_whether_it_may_do_something() {
+    let steps = |steps: Value| workflow(json!({ "name": "w", "steps": steps }));
+    let slug = json!({ "name": "s", "node": "text/slug@1", "inputs": { "text": "a b" } });
+    let own = json!({ "name": "own", "node": "t/look@1", "inputs": { "n": 1 } });
+    let mut off = own.clone();
+    off["off"] = json!(true);
+    let call = |id: &str| json!({ "name": "call", "node": id, "inputs": {} });
+    let queue = json!({ "name": "later", "node": "queue/enqueue@1", "inputs": { "queue": "mails", "payload": {} } });
+    let asks = workflow(json!({ "name": "asks",
+        "steps": [{ "name": "said", "node": "workflow/describe@1", "inputs": { "ids": "${request.body.ids}" } }],
+        "result": "${said.workflows}" }));
+    let (engine, _) = builder(&Arc::default())
+        .workflow("workflows/writes@1", steps(json!([slug, off])))
+        .workflow("workflows/calls@1", steps(json!([call("workflows/writes@1")])))
+        .workflow("workflows/queues@1", steps(json!([slug, queue])))
+        .workflow("workflows/through@1", steps(json!([call("workflows/queues@1")])))
+        // A node of the project may do more than its contract says.
+        .workflow("workflows/own@1", steps(json!([own])))
+        .workflow("workflows/asks@1", asks)
+        .build()
+        .unwrap();
+    for (id, acts) in [
+        ("writes", false),
+        ("calls", false),
+        ("queues", true),
+        ("through", true),
+        ("own", true),
+    ] {
+        let body = json!({ "body": { "ids": [format!("workflows/{id}@1")] } });
+        let said = engine.call_with_options("workflows/asks@1", body, CallOptions::default());
+        assert_eq!(said.await.unwrap()[0]["acts"], acts, "{id}");
+    }
+}
+
+/// What a built-in node does beyond computing is in its effects: `acts` counts on it.
+#[test]
+fn built_in_nodes_that_act_say_so() {
+    let quiet = |id: &str| {
+        let all = blok_engine::system_contracts();
+        let node = all.into_iter().find(|contract| contract.id == id).unwrap();
+        let mut effects = node.effects.iter();
+        effects.all(|e| e.rsplit('.').next() == Some("read"))
+    };
+    for id in [
+        "http/request@1",
+        "db/write@1",
+        "db/touch@1",
+        "queue/enqueue@1",
+        "stream/append@1",
+        "stream/append-batch@1",
+        "run/start@1",
+        "run/signal@1",
+        "run/cancel@1",
+        "realtime/publish@1",
+        "jwt/revoke@1",
+    ] {
+        assert!(!quiet(id), "{id}");
+    }
+    assert!(quiet("render/template@1") && quiet("db/query@1"));
+}

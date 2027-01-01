@@ -696,6 +696,44 @@ fn step_nodes<'a>(entries: &'a [Entry], out: &mut Vec<&'a str>) {
     }
 }
 
+/// The workflows that surely leave nothing behind and tell nobody anything: each of their steps is
+/// off, or a built-in node that only computes or reads, or another workflow of these. A node of the
+/// project is never taken for idle, since it may do more than its contract says.
+#[must_use]
+pub fn idle_workflows(
+    workflows: &[(String, Workflow)],
+    contracts: &BTreeMap<String, NodeContract>,
+    native: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let calm = |id: &str| {
+        native.contains(id)
+            && contracts.get(id).is_some_and(|contract| {
+                let mut effects = contract.effects.iter();
+                effects.all(|effect| effect.rsplit('.').next() == Some("read"))
+            })
+    };
+    let mut idle: BTreeSet<String> = workflows.iter().map(|(id, _)| id.clone()).collect();
+    loop {
+        let acting = workflows.iter().filter(|(id, _)| idle.contains(id));
+        let acting: Vec<&String> = acting
+            .filter(|(_, wf)| {
+                let mut acts = false;
+                crate::queries::visit(&wf.steps, &mut |step| {
+                    acts |= !(step.off || calm(&step.node) || idle.contains(&step.node));
+                });
+                acts
+            })
+            .map(|(id, _)| id)
+            .collect();
+        if acting.is_empty() {
+            return idle;
+        }
+        for id in acting {
+            idle.remove(id);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]

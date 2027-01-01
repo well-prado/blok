@@ -54,6 +54,9 @@ fn people_sign_in_with_google_github_and_apple_and_nobody_takes_another_account(
     run(&dir, BIN, &block);
     let checked = run(&dir, BIN, &["check"]);
     assert!(!checked.contains("Verify:"), "{checked}");
+    // As ejected the code reaches nobody, and the owner is told (BLOK-766).
+    let told = "workflows/auth/deliver-code@1: no step sends the sign-in code";
+    assert!(checked.contains(told), "{checked}");
     let driver = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/social_sign_in/driver.mjs");
     let args = [
         "--no-warnings",
@@ -63,4 +66,6 @@ fn people_sign_in_with_google_github_and_apple_and_nobody_takes_another_account(
     ];
     let said = run(&dir, "node", &args);
     assert!(said.contains("\"passed\""), "{said}");
+    let checked = run(&dir, BIN, &["check"]);
+    assert!(!checked.contains("Sign-in messages:"), "{checked}");
 }

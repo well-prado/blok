@@ -45,7 +45,9 @@
         "invalid_input": 400,
         "invalid_pending": 401,
         "totp_required": 401,
-        "invalid_totp": 401
+        "invalid_totp": 401,
+        "mail_not_set_up": 502,
+        "not_found": 500
       },
       "errorBody": {
         "codes": {
@@ -138,6 +140,18 @@
             "headers": {
               "location": "/auth/social?error=invalid_totp"
             }
+          },
+          "mail_not_set_up": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=mail_not_set_up"
+            }
+          },
+          "not_found": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=not_found"
+            }
           }
         }
       }
@@ -223,6 +237,21 @@
           ]
         }
       ]
+    },
+    {
+      "name": "delivery",
+      "node": "workflow/describe@1",
+      "if": "${user.userId} == null && ${user.confirm} != 'totp'",
+      "inputs": {
+        "ids": [
+          "workflows/auth/deliver-code@1"
+        ]
+      }
+    },
+    {
+      "fail": "mail_not_set_up",
+      "message": "No step of workflows/auth/deliver-code@1 sends the code: add one, such as mail/send-template@2.",
+      "if": "${user.userId} == null && ${user.confirm} != 'totp' && ${delivery.workflows.0.acts} == false"
     },
     {
       "conditions": [

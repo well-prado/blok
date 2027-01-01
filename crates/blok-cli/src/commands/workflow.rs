@@ -135,6 +135,7 @@ pub(crate) async fn check_project(
     page_head_report(project_dir, &loaded, &mut report);
     profile_report(project_dir, &loaded, &mut report)?;
     hidden_tags_report(project_dir, &loaded, &mut report);
+    undelivered_report(&loaded, &contracts, &mut report);
     crate::schema_notes::report(&loaded, &mut report);
     Ok(Checked {
         loaded,
@@ -406,6 +407,39 @@ fn continuous_problems(
     let native = blok_engine::system_contracts();
     let native = native.into_iter().map(|contract| contract.id).collect();
     blok_engine::continuous_problems(&loaded.workflows, contracts, &native)
+}
+
+/// The workflows `@blok/auth` ejects for the app to add its sending step to.
+const DELIVERIES: [(&str, &str); 2] = [
+    ("workflows/auth/deliver-code@1", "code"),
+    ("workflows/auth/deliver-link@1", "link"),
+];
+
+/// Sign-in codes and links that reach nobody, since their workflow only writes the message
+/// (BLOK-766).
+fn undelivered_report(
+    loaded: &LoadedProject,
+    contracts: &BTreeMap<String, NodeContract>,
+    report: &mut Report,
+) {
+    let native = blok_engine::system_contracts();
+    let native = native.into_iter().map(|contract| contract.id).collect();
+    let idle = blok_engine::idle_workflows(&loaded.workflows, contracts, &native);
+    let found: Vec<Problem> = DELIVERIES
+        .into_iter()
+        .filter(|(id, _)| idle.contains(*id))
+        .map(|(id, what)| {
+            let line = format!(
+                "{id}: no step sends the sign-in {what}, so nobody receives it. Add one after \"message\", such as mail/send-template@2 of @blok/mail."
+            );
+            let hint = "Add the step that sends the message (docs/guides/social-sign-in.md).";
+            let mut problem = Problem::new("not-delivered", hint, line);
+            problem.workflow = Some(id.to_owned());
+            problem
+        })
+        .collect();
+    let head = format!("\nSign-in messages: {} warning(s).\n", found.len());
+    report.findings(false, &head, found);
 }
 
 /// Tags no run will ever keep, because they show what the project hides (BLOK-423).
