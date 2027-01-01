@@ -1845,7 +1845,10 @@ impl Engine {
             // The journal may know the run from before: a queue job delivered again.
             options.ends = timeout::ends(wf, options, self.clock.now_ms());
         }
-        options.cancel_seen = Some(cancel::flag(options));
+        // A called workflow keeps its caller's flag: it is the one a stop raises (BLOK-759).
+        if options.parent.is_none() || options.cancel_seen.is_none() {
+            options.cancel_seen = Some(cancel::flag(options));
+        }
         // Effect-free steps of this run ride its next durable write (`deferred.rs`).
         let _deferring = self.track_run(options);
         let body = self.execute_workflow_body(wf, scope, options);

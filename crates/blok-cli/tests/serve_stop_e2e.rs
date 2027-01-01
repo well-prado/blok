@@ -136,3 +136,47 @@ async fn dev_does_not_wait() {
     signal(&served, "-TERM");
     assert!(exited(&mut served, Instant::now()).await < Duration::from_secs(10));
 }
+
+/// A port somebody else has ends the server with its error, whatever it had started meanwhile
+/// (BLOK-758).
+#[tokio::test]
+async fn a_taken_port_ends_serve_at_once() {
+    let served = serve("taken", "serve", "0").await;
+    let db = format!(
+        "sqlite://{}?mode=rwc",
+        served.dir.join("b.sqlite").display()
+    );
+    for more in [&[][..], &["--workers"][..]] {
+        let log = served.dir.join("second.log");
+        let mut second = Command::new(env!("CARGO_BIN_EXE_blokctl"))
+            .arg("--cwd")
+            .arg(&served.dir)
+            .args(["serve", "--host", "127.0.0.1", "--db", &db])
+            .args(["--port", &served.port.to_string()])
+            .args(more)
+            .env("BLOK_JWT_SECRET", "stop-test-secret-0123456789abcdef")
+            // What a platform that puts apps to sleep sets; nobody answers there.
+            .env("BLOK_WAKE_URL", "http://127.0.0.1:9/wake")
+            .env("BLOK_WAKE_TOKEN", "stop-test-wake")
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        let since = Instant::now();
+        let ended = loop {
+            if let Some(status) = second.try_wait().unwrap() {
+                break Some(status);
+            }
+            if since.elapsed() > Duration::from_secs(15) {
+                let _ = second.kill();
+                let _ = second.wait();
+                break None;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let said = std::fs::read_to_string(&log).unwrap();
+        assert!(ended.is_some_and(|s| !s.success()), "{more:?}: {said}");
+        assert!(said.contains("error [server_bind_failed]"), "{said}");
+    }
+    assert_eq!(status(served.port, "/health"), 200);
+}

@@ -203,7 +203,7 @@ impl Table {
             (true, false) => sql.and(format!("{at} <= {ms}")),
             _ => {
                 let run = sql.text(&after.run_id);
-                sql.and(format!("{at} <= {ms} AND ({at} < {ms} OR {id} > {run})"));
+                sql.and(format!("{at} <= {ms} AND ({at} < {ms} OR {id} < {run})"));
             }
         }
     }
@@ -478,7 +478,8 @@ fn counted(source: &Source, state: &str, conditions: &str) -> String {
     )
 }
 
-/// The page's part of one table, read through an index that has its order.
+/// The page's part of one table, read through an index that has its order but for the runs of one
+/// millisecond, which the database sorts: the later id first, since it came later.
 fn paged(source: &Source, columns: &str, conditions: &str, most: u64) -> String {
     let Source { with, from, at, id } = source;
     let conditions = if conditions.is_empty() {
@@ -488,7 +489,7 @@ fn paged(source: &Source, columns: &str, conditions: &str, most: u64) -> String 
     };
     format!(
         "{with} SELECT {columns} FROM {from} WHERE {conditions}
-         ORDER BY {at} DESC, {id} ASC LIMIT {most}"
+         ORDER BY {at} DESC, {id} DESC LIMIT {most}"
     )
 }
 

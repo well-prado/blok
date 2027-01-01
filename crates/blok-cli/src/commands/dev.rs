@@ -767,7 +767,7 @@ pub async fn cmd_serve(
     let _releases = release_task(project_dir, opts, &app)?;
     app.router = super::workers_notice::mount(app.router, opts.enable_workers);
     app.router = super::frozen::mount(app.router, &parts.stores.sql, &trace, crons);
-    let draining = drain_on_signal(readiness);
+    let (ended, draining) = drain_on_signal(readiness);
     let asks = super::studio_asks::start(desk, opts, &parts, draining.clone());
     let wake = spawn_wake_hints(&parts.stores.sql, opts.memory, draining)?;
     let _listen = connection_tasks(&parts, &project, opts, connections.as_ref());
@@ -788,6 +788,7 @@ pub async fn cmd_serve(
         app,
     )
     .await;
+    let _ = ended.send(true);
     if let Some(task) = retention {
         task.abort();
     }
@@ -925,15 +926,18 @@ async fn finish_edge(edge: Option<Front>, clean: bool) {
 }
 
 /// `/ready` answers 503 from the first SIGTERM while in-flight requests finish; the receiver
-/// turns true then too.
-fn drain_on_signal(readiness: Readiness) -> watch::Receiver<bool> {
+/// turns true then too, and when the caller sends it: a server that could not take its port ends
+/// without a signal (BLOK-758).
+fn drain_on_signal(readiness: Readiness) -> (Arc<watch::Sender<bool>>, watch::Receiver<bool>) {
     let (tx, rx) = watch::channel(false);
+    let ended = Arc::new(tx);
+    let told = Arc::clone(&ended);
     tokio::spawn(async move {
         shutdown_signal().await;
         readiness.drain();
-        let _ = tx.send(true);
+        let _ = told.send(true);
     });
-    rx
+    (ended, rx)
 }
 
 type WakeTask = (

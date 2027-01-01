@@ -249,7 +249,8 @@ pub async fn assert_run_search_conformance<S: RunJournal + TraceStore>(store: &S
         .unwrap();
     store.flush().await.unwrap();
     all.sort_by(|a, b| {
-        let order = |run: &Known| (std::cmp::Reverse(run.at), !run.durable, run.id.clone());
+        use std::cmp::Reverse;
+        let order = |run: &Known| (Reverse(run.at), !run.durable, Reverse(run.id.clone()));
         order(a).cmp(&order(b))
     });
     for search in searches() {
@@ -497,7 +498,7 @@ async fn assert_deletes<S: RunJournal + TraceStore>(store: &S) {
     };
     let left = store.search_runs(&left).await.unwrap().runs;
     let left: Vec<&str> = left.iter().map(|row| row.id.as_str()).collect();
-    assert_eq!(left, ["gone_child", "gone_keyed", "gone_open"]);
+    assert_eq!(left, ["gone_open", "gone_keyed", "gone_child"]);
     // A day later nothing asks for the key's answer anymore.
     let later = NOW + 25 * 3_600_000;
     let gone = store
