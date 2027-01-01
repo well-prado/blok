@@ -1,7 +1,7 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "auth/social-callback",
-  "description": "Google's or GitHub's redirect back, only in the browser that started (cookie blok_social_state): trades the code, checks who it is, finds or makes the user and opens the session in the blok_session cookie, then goes to returnTo. An account with an e-mail the provider does not answer for gets a code by e-mail first, new here or not (/auth/social/confirm); one with no verified e-mail is asked for one (/auth/social/email). A user with two-factor on goes by /auth/social/totp. An error goes back to /auth/social, which says it in words. To let in only people who already have an account, give the user step allowSignup false, here and in auth/social-confirm@1.",
+  "description": "The redirect back of Google, GitHub or Apple (Apple's by auth/social-return), only in the browser that started (cookie blok_social_state): trades the code, checks who it is, finds or makes the user and opens the session in the blok_session cookie, then goes to returnTo. An account with an e-mail the provider does not answer for gets a code by e-mail first, new here or not (/auth/social/confirm); one with no verified e-mail is asked for one (/auth/social/email). A user with two-factor on goes by /auth/social/totp. An error goes back to /auth/social, which says it in words. To let in only people who already have an account, give the user step allowSignup false, here and in auth/social-confirm@1.",
   "version": "1.0.0",
   "trigger": {
     "http": {

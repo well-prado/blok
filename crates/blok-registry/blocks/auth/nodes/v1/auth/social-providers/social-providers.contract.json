@@ -1,6 +1,6 @@
 {
   "id": "auth/social-providers@1",
-  "description": "Which of Google and GitHub the app signs people in with, to draw their buttons: name, label, mode (own, or test for the platform's test sign-in) and href, the address of the button. message says in words what went wrong last time, from the error /auth/social was opened with. Never a client id or a secret.",
+  "description": "Which of Google, GitHub and Apple the app signs people in with, to draw their buttons: name, label, mode (own, or test for the platform's test sign-in) and href, the address of the button. message says in words what went wrong last time, from the error /auth/social was opened with. Apple is left out on plain http (blokctl dev), where it signs nobody in, when publicUrl or host says so. Never a client id or a secret.",
   "input": {
     "type": "object",
     "properties": {
@@ -18,6 +18,22 @@
           "null"
         ],
         "maxLength": 64
+      },
+      "publicUrl": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 2048,
+        "description": "This app's own address (BLOK_PUBLIC_URL)."
+      },
+      "host": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 260,
+        "description": "The request's Host header, used only without publicUrl."
       }
     },
     "required": [],

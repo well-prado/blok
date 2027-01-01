@@ -1,5 +1,5 @@
-//! `@blok/auth --with social` (CLOUD-661): people sign in with stand-ins of Google and GitHub in a
-//! real app under `blokctl dev`. `social_sign_in/driver.mjs` holds the cases.
+//! `@blok/auth --with social` (CLOUD-661): people sign in with stand-ins of Google, GitHub and
+//! Apple in a real app under `blokctl dev`. `social_sign_in/driver.mjs` holds the cases.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::path::Path;
@@ -29,7 +29,7 @@ fn node_major() -> Option<u32> {
 }
 
 #[test]
-fn people_sign_in_with_google_and_github_and_nobody_takes_another_account() {
+fn people_sign_in_with_google_github_and_apple_and_nobody_takes_another_account() {
     if node_major().is_none_or(|major| major < 22) {
         eprintln!("skipped: Node.js 22+ is not on PATH");
         return;

@@ -1,0 +1,88 @@
+{
+  "$schema": "../../../../.blok/project-workflow.schema.json",
+  "name": "auth/social-return",
+  "description": "Apple's way back: Apple posts code and state in a form of its own page, a request that brings none of this site's cookies. Nothing is opened here: the browser goes on to GET /auth/social/apple/callback with the same values, where the cookie of the browser that started is back and auth/social-callback checks it.",
+  "version": "1.0.0",
+  "trigger": {
+    "http": {
+      "method": "POST",
+      "path": "/auth/social/:provider/callback",
+      "fromAnySite": true,
+      "rateLimit": {
+        "limit": 30,
+        "per": "1m",
+        "by": "ip"
+      },
+      "maxBodyBytes": 65536,
+      "body": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "code": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "state": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "error": {
+            "type": "string",
+            "maxLength": 256
+          }
+        }
+      },
+      "errors": {
+        "invalid_request": 400,
+        "missing_param": 400,
+        "unknown_provider": 404
+      },
+      "errorBody": {
+        "codes": {
+          "invalid_request": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=social_refused"
+            }
+          },
+          "unknown_provider": {
+            "status": 303,
+            "headers": {
+              "location": "/auth/social?error=unknown_provider"
+            }
+          }
+        }
+      }
+    }
+  },
+  "neverStore": true,
+  "steps": [
+    {
+      "fail": "unknown_provider",
+      "message": "Only Apple answers with a form.",
+      "if": "${request.params.provider} != 'apple'"
+    },
+    {
+      "name": "back",
+      "node": "url/build@1",
+      "inputs": {
+        "base": "/auth/social/apple/callback",
+        "query": {
+          "code": "${request.body.code}",
+          "state": "${request.body.state}",
+          "error": "${request.body.error}"
+        }
+      }
+    }
+  ],
+  "result": {
+    "ok": true
+  },
+  "response": {
+    "redirect": "${back.url}",
+    "headers": {
+      "referrer-policy": "no-referrer",
+      "cache-control": "no-store"
+    }
+  }
+}

@@ -1,4 +1,4 @@
-// Official @blok/auth sign-in with Google or GitHub, step 1 (adapter: {{ADAPTER}}).
+// Official @blok/auth sign-in with Google, GitHub or Apple, step 1 (adapter: {{ADAPTER}}).
 // Builds the address to send the browser to (authorization code flow, PKCE S256, a state and a
 // nonce) and keeps the state's hash, the verifier and the nonce for ten minutes, for
 // auth/social-exchange@1 to spend once. The way back is always this app's own address.
@@ -22,7 +22,7 @@ export default async function execute(input, ctx) {
   const url = new URL(cfg.authorize);
   const params = {
     response_type: "code", client_id: cfg.clientId, redirect_uri: cfg.redirectUri, scope: cfg.scopes,
-    state, nonce, code_challenge: pkceChallenge(verifier), code_challenge_method: "S256",
+    state, nonce, code_challenge: pkceChallenge(verifier), code_challenge_method: "S256", ...cfg.extra,
     ...(cfg.mode === "test" ? { provider: cfg.name } : {}),
   };
   for (const [name, value] of Object.entries(params)) url.searchParams.set(name, value);

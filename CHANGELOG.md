@@ -19,6 +19,9 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 - **`blokctl doctor` warns when an official block lacks a security fix (BLOK-756)**: which block, what was fixed and in which version, and the command to run. When you changed files of that block it says that it
   cannot be sure, and which files to look at. It also names the files an upgrade left with a conflict, where a fix may not be in yet. The warnings show when `doctor` fails for another reason too, and never
   make it fail. It asks no server: it knows the fixes released up to the version of the `blokctl` you run. See [the guide](docs/guides/catalog.md#security-fixes).
+- **Sign in with Apple, beside Google and GitHub (CLOUD-661)**: `blokctl add block @blok/auth --db sql --with social`, in `@blok/auth` 3.8.0. Put `apple.clientId` (the Services ID), `apple.teamId`, `apple.keyId` and
+  `apple.privateKey` (the text of the `.p8` file) in the connection `social`, and the button is there. The app signs Apple's client secret at each sign-in, so nothing is renewed every six months. An address of Apple's own, the
+  ones that hide a person's included, enters at once; any other is proved with a code. Apple works on `https` only. See [the guide](docs/guides/social-sign-in.md#apple).
 
 ### Fixed
 

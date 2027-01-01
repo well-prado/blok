@@ -1,6 +1,6 @@
 {
   "id": "auth/social-confirm@1",
-  "description": "Ends a held Google or GitHub sign-in once auth/verify-code@1 proved its e-mail with the code made for it: spends the hold once and links the account to the user of that e-mail, or to a new passwordless one. Answers userId for auth/issue-session@1; for a user with two-factor on it links nothing yet and answers mfaToken for auth/social-totp@1 instead.",
+  "description": "Ends a held Google, GitHub or Apple sign-in once auth/verify-code@1 proved its e-mail with the code made for it: spends the hold once and links the account to the user of that e-mail, or to a new passwordless one. Answers userId for auth/issue-session@1; for a user with two-factor on it links nothing yet and answers mfaToken for auth/social-totp@1 instead.",
   "input": {
     "type": "object",
     "properties": {

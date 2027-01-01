@@ -1,7 +1,7 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "auth/social-email",
-  "description": "For a GitHub or Google account that brings no verified e-mail: a form at /auth/social/email asks for the address, sends it a code (3 per e-mail and 20 per IP in 10 minutes) and goes on to /auth/social/confirm. The sign-in is the one held in the blok_social_pending cookie.",
+  "description": "For a GitHub, Google or Apple account that brings no verified e-mail: a form at /auth/social/email asks for the address, sends it a code (3 per e-mail and 20 per IP in 10 minutes) and goes on to /auth/social/confirm. The sign-in is the one held in the blok_social_pending cookie.",
   "version": "1.0.0",
   "trigger": {
     "http": {

@@ -1,7 +1,7 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "auth/social-confirm",
-  "description": "The code sent by e-mail to end a held sign-in with Google or GitHub, from the form of /auth/social/confirm: 10 tries per e-mail and 30 per IP in 15 minutes, 5 per code, and only the code made for this very sign-in. The right one links the account to the user of that e-mail and opens the session in the blok_session cookie; a user with two-factor on goes by /auth/social/totp first. The sign-in is the one held in the blok_social_pending cookie. To let in only people who already have an account, give the user step allowSignup false, here and in auth/social-callback.",
+  "description": "The code sent by e-mail to end a held sign-in with Google, GitHub or Apple, from the form of /auth/social/confirm: 10 tries per e-mail and 30 per IP in 15 minutes, 5 per code, and only the code made for this very sign-in. The right one links the account to the user of that e-mail and opens the session in the blok_session cookie; a user with two-factor on goes by /auth/social/totp first. The sign-in is the one held in the blok_social_pending cookie. To let in only people who already have an account, give the user step allowSignup false, here and in auth/social-callback.",
   "version": "1.0.0",
   "trigger": {
     "http": {

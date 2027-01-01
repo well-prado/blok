@@ -74,6 +74,69 @@
           "message": "This sign-in expired. Try again."
         }
       }
+    },
+    {
+      "name": "apple, on an https address",
+      "input": {
+        "publicUrl": "https://app.example"
+      },
+      "connections": {
+        "social": {
+          "apple.clientId": "x",
+          "apple.teamId": "x",
+          "apple.keyId": "x",
+          "apple.privateKey": "x"
+        }
+      },
+      "expect": {
+        "output": {
+          "providers": [
+            {
+              "name": "apple",
+              "label": "Apple",
+              "mode": "own",
+              "href": "/auth/social/apple/start"
+            }
+          ],
+          "test": false
+        }
+      }
+    },
+    {
+      "name": "apple has no button on localhost, where it signs nobody in",
+      "input": {
+        "host": "localhost:3000"
+      },
+      "connections": {
+        "social": {
+          "apple.clientId": "x",
+          "apple.teamId": "x",
+          "apple.keyId": "x",
+          "apple.privateKey": "x"
+        }
+      },
+      "expect": {
+        "output": {
+          "providers": []
+        }
+      }
+    },
+    {
+      "name": "apple with half of its fields has no button",
+      "input": {
+        "publicUrl": "https://app.example"
+      },
+      "connections": {
+        "social": {
+          "apple.clientId": "x",
+          "apple.privateKey": "x"
+        }
+      },
+      "expect": {
+        "output": {
+          "providers": []
+        }
+      }
     }
   ],
   "generate": {

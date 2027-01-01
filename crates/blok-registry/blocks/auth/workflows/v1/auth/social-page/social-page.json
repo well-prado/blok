@@ -29,7 +29,9 @@
       "node": "auth/social-providers@1",
       "inputs": {
         "returnTo": "${request.query.returnTo}",
-        "error": "${request.query.error}"
+        "error": "${request.query.error}",
+        "publicUrl": "${env.BLOK_PUBLIC_URL}",
+        "host": "${request.headers.host}"
       },
       "connect": {
         "social": "social"
