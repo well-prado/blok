@@ -2,7 +2,7 @@
 #
 #   irm https://raw.githubusercontent.com/well-prado/blok/main/install.ps1 | iex
 #
-# $env:BLOK_VERSION = "v3.0.0-beta.51" pins a release; $env:BLOK_INSTALL_DIR sets the folder
+# $env:BLOK_VERSION = "v3.0.0-beta.52" pins a release; $env:BLOK_INSTALL_DIR sets the folder
 # (default %USERPROFILE%\.local\bin), which is added to your PATH.
 & {
 	$ErrorActionPreference = "Stop"
@@ -21,7 +21,7 @@
 		try {
 			$releases = Invoke-RestMethod "https://api.github.com/repos/$repo/releases?per_page=30"
 		} catch {
-			throw "blok install: could not list the releases (GitHub API rate limit?); set `$env:BLOK_VERSION, e.g. `"v3.0.0-beta.51`". $_"
+			throw "blok install: could not list the releases (GitHub API rate limit?); set `$env:BLOK_VERSION, e.g. `"v3.0.0-beta.52`". $_"
 		}
 		# The newest release that ships this binary, betas included, as install.sh does.
 		$url = $releases | ForEach-Object { $_.assets } | Where-Object { $_.name -eq "$asset.exe" } |
