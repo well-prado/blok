@@ -8,7 +8,12 @@
       "google.baseUrl": "{{http}}",
       "github.clientId": "client-h",
       "github.clientSecret": "secret-h",
-      "github.baseUrl": "{{http}}/ghe"
+      "github.baseUrl": "{{http}}/ghe",
+      "apple.clientId": "com.shop.web",
+      "apple.teamId": "TEAM000001",
+      "apple.keyId": "KEY0000001",
+      "apple.privateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgYDksH8H1leCGOEWpuBwNoUpeDA4M6QKO3x7Ou1EJDnehRANCAASsZgkLhQrx9rkD9C9nla44ySksvq/9sai0ITOgsW37LryaMSmA2w6DRgvUnDOtcHYrh5FiNdhUnlqv5we9fD+0",
+      "apple.baseUrl": "{{http}}"
     }
   },
   "setup": [
@@ -195,6 +200,28 @@
         "{{http}}",
         "google",
         "n-oidc-google",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, '/app', $5, 1767225000, $6)",
+      "params": [
+        "09183a30a06f591be4352e0cdbcfabc77f48290995c7e81af4b81b272f6e5930",
+        "{{http}}",
+        "social:apple",
+        "n-live-apple-1",
+        1767226000,
+        null
+      ]
+    },
+    {
+      "sql": "INSERT INTO blok_auth_oidc_states (state_hash, issuer, provider, code_verifier, nonce, return_to, expires_at, created_at, used_at) VALUES ($1, $2, $3, 'v', $4, '/app', $5, 1767225000, $6)",
+      "params": [
+        "beedac9ddaca74b64ccafa084612d9cc9935fed08b3caf490eab8eb6951eb634",
+        "{{http}}",
+        "social:apple",
+        "n-live-apple-2",
         1767226000,
         null
       ]
@@ -674,6 +701,64 @@
       "expect": {
         "error": "social_not_configured"
       }
+    },
+    {
+      "name": "apple: the id_token and its keys, for jwt/verify@1; the state is spent",
+      "input": {
+        "provider": "apple",
+        "code": "c",
+        "state": "live-apple-1",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "output": {
+          "provider": "apple",
+          "mode": "own",
+          "issuer": "{{http}}",
+          "clientId": "com.shop.web",
+          "nonce": "n-live-apple-1",
+          "idToken": "google-id-token",
+          "profile": null,
+          "returnTo": "/app"
+        },
+        "sql": [
+          {
+            "sql": "SELECT used_at FROM blok_auth_oidc_states WHERE state_hash = $1",
+            "params": [
+              "09183a30a06f591be4352e0cdbcfabc77f48290995c7e81af4b81b272f6e5930"
+            ],
+            "rows": [
+              {
+                "used_at": 1767225600
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a state of google does not end a sign-in at apple's callback",
+      "input": {
+        "provider": "apple",
+        "code": "c",
+        "state": "live-google-2",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "error": "invalid_state"
+      }
+    },
+    {
+      "name": "the person closed apple's page",
+      "input": {
+        "provider": "apple",
+        "error": "user_cancelled_authorize",
+        "state": "live-apple-2",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "error": "social_refused"
+      }
     }
   ],
   "http": [
@@ -853,7 +938,8 @@
       "provider": {
         "enum": [
           "google",
-          "github"
+          "github",
+          "apple"
         ]
       },
       "code": {
@@ -886,7 +972,9 @@
           "spent-google",
           "expired-google",
           "oidc-google",
-          "nope"
+          "nope",
+          "live-apple-1",
+          "live-apple-2"
         ]
       }
     }

@@ -46,7 +46,7 @@ right after an e-mail is proved, run it with `BLOK_JWT_SECRET` set. An app that 
 without `sid`, must not have its sign-in page send a person already signed in straight back during those 20 minutes: the
 browser would go back and forth.
 
-"Continue with Google" and "Continue with GitHub" are `--with social`: [sign in with Google and GitHub](social-sign-in.md).
+"Continue with Google", "GitHub" and "Apple" are `--with social`: [sign in with Google, GitHub and Apple](social-sign-in.md).
 
 An e-mail is one account in the whole app. When the app serves many shops or resellers, each with its own
 people, add `--with tenants`: [users per tenant](auth-tenants.md).

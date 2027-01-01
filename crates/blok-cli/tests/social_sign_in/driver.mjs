@@ -1,5 +1,5 @@
-// Signs people in with Google and GitHub in a real app under `blokctl dev`, against stand-ins of
-// both: `node driver.mjs <blokctl> <app folder>`. The app has @blok/auth --with social,totp and the
+// Signs people in with Google, GitHub and Apple in a real app under `blokctl dev`, against stand-ins of
+// them: `node driver.mjs <blokctl> <app folder>`. The app has @blok/auth --with social,totp and the
 // mails it sends in .mail (one JSON a line). With BLOK_SOCIAL_DB, a Postgres URL, it runs there.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -7,7 +7,7 @@ import { createServer } from "node:net";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { browser, fakeProviders, given } from "./providers.mjs";
+import { apple, browser, fakeProviders, formOf, given } from "./providers.mjs";
 
 const [, , blokctl, dir] = process.argv;
 const SECRET = "client-secret-never-shown";
@@ -17,7 +17,7 @@ const freePort = () => new Promise((done) => {
 const port = await freePort();
 const app = `http://127.0.0.1:${port}`;
 const PUBLIC = "https://shop.example";
-const fake = await fakeProviders({ clientId: "client-1", clientSecret: SECRET, redirectUris: () => [app, PUBLIC].flatMap((at) => ["google", "github"].map((p) => `${at}/auth/social/${p}/callback`)) });
+const fake = await fakeProviders({ clientId: "client-1", clientSecret: SECRET, redirectUris: () => [app, PUBLIC].flatMap((at) => ["google", "github", "apple"].map((p) => `${at}/auth/social/${p}/callback`)) });
 
 mkdirSync(join(dir, "workflows/v1/probe/me"), { recursive: true });
 mkdirSync(join(dir, "nodes/v1/probe/mail"), { recursive: true });
@@ -27,7 +27,7 @@ const deliver = join(dir, "workflows/v1/auth/deliver-code/deliver-code.json");
 const wf = JSON.parse(readFileSync(deliver, "utf8"));
 if (!wf.steps.some((s) => s.name === "send")) wf.steps.push({ name: "send", node: "probe/mail@1", inputs: { to: "${request.body.email}", code: "${request.body.secret}" } });
 writeFileSync(deliver, JSON.stringify(wf, null, 2));
-const fields = { "google.clientId": "client-1", "google.clientSecret": SECRET, "google.baseUrl": `${fake.base}/google`, "github.clientId": "client-1", "github.clientSecret": SECRET, "github.baseUrl": `${fake.base}/github` };
+const fields = { "google.clientId": "client-1", "google.clientSecret": SECRET, "google.baseUrl": `${fake.base}/google`, "github.clientId": "client-1", "github.clientSecret": SECRET, "github.baseUrl": `${fake.base}/github`, "apple.baseUrl": `${fake.base}/apple`, ...Object.fromEntries(Object.entries(apple).map(([k, v]) => [`apple.${k}`, v])) };
 writeFileSync(join(dir, ".blok/connections.secret.json"), JSON.stringify({ connections: { social: { provider: "social", fields } } }));
 
 const PG = process.env.BLOK_SOCIAL_DB;
@@ -86,7 +86,7 @@ try {
     fake.who.google = { sub: "g-ana", email: "ana@gmail.com", email_verified: true };
     const b = browser();
     const page = await b.visit(`${app}/auth/social?returnTo=/auth/me`);
-    assert.match(page.text, /Continue with Google[\s\S]*Continue with GitHub/);
+    assert.match(page.text, /Continue with Google[\s\S]*Continue with GitHub[\s\S]*Continue with Apple/);
     assert.ok(!page.text.includes("Test sign-in"));
     const href = /href="(\/auth\/social\/google[^"]+)"/.exec(page.text)[1];
     const end = await b.open(`${app}${href}`);
@@ -193,6 +193,53 @@ try {
     const said = await no.open(`${app}/auth/social/google/callback?error=access_denied&state=${state}`);
     assert.match(said.text, /canceled or refused/);
   });
+  /** Goes to Apple and sends its form back, without the cookies a browser keeps from another site's post. */
+  const fromApple = async (b, url = start("apple")) => {
+    const page = await b.open(url);
+    const { action, fields, headers } = formOf(page);
+    return { action, fields, headers, back: await browser().post(action, fields, headers) };
+  };
+  await test("Apple: a hidden address comes in at once, and the second sign-in, with no e-mail, is the same user", async () => {
+    fake.who.apple = { sub: "a-eva", email: "x1@privaterelay.appleid.com", email_verified: "true", is_private_email: "true" };
+    const b = browser();
+    const { back } = await fromApple(b);
+    assert.equal(new URL(back.location).pathname, "/auth/social/apple/callback", back.text);
+    const end = await b.open(back.location);
+    assert.equal(end.status, 200, end.text);
+    const eva = me(end);
+    fake.who.apple = { sub: "a-eva" };
+    const again = browser();
+    assert.deepEqual(me(await again.open((await fromApple(again)).back.location)), eva);
+  });
+  await test("Apple: an address of somebody else's mail is proved with a code", async () => {
+    fake.who.apple = { sub: "a-gil", email: "gil@example.com", email_verified: true };
+    const b = browser();
+    const page = await b.open((await fromApple(b)).back.location);
+    assert.equal(page.url, `${app}/auth/social/confirm`, page.text);
+    for (const named of ["Apple", "gil@example.com"]) assert.ok(page.text.includes(named), named);
+    assert.equal(identities("a-gil"), 0);
+    const joined = await confirm(b, mails().at(-1).code);
+    assert.equal(joined.location, `${app}/auth/me`, joined.text);
+    assert.equal(identities("a-gil"), 1);
+  });
+  await test("Apple's answer in another browser, forged or refused opens nothing", async () => {
+    fake.who.apple = { sub: "a-thief", email: "thief@icloud.com", email_verified: true };
+    const mine = browser();
+    const { action, fields, headers, back } = await fromApple(mine);
+    const trades = fake.seen.trades;
+    const other = await browser().visit(back.location);
+    assert.equal(other.location, `${app}/auth/social?error=invalid_state`, `${other.status} ${other.text}`);
+    assert.equal(fake.seen.trades, trades);
+    const odd = await browser().post(action, { state: "s&error=x#", code: "https://evil.example/?a=b" }, headers);
+    const at = new URL(odd.location);
+    assert.deepEqual([at.origin, at.pathname, at.searchParams.get("code"), at.searchParams.get("error")], [app, "/auth/social/apple/callback", "https://evil.example/?a=b", null]);
+    const long = await browser().post(action, { ...fields, code: "c".repeat(5000) }, headers);
+    assert.equal(long.location, `${app}/auth/social?error=social_refused`);
+    const no = await browser().post(action, { state: fields.state, error: "user_cancelled_authorize" }, headers);
+    assert.match((await mine.open(no.location)).text, /canceled or refused/);
+    assert.equal((await browser().post(action.replace("/apple/", "/google/"), fields, headers)).location, `${app}/auth/social?error=unknown_provider`);
+    assert.equal(identities("a-thief"), 0);
+  });
   const { totpAt } = await import(join(dir, "nodes/v1/auth/lib/lib.mjs"));
   const totpNow = (ahead = 0) => totpAt("JBSWY3DPEHPK3PXP", Math.floor(Date.now() / 30000) + ahead);
   const key = { "idempotency-key": "0123456789abcdef0123456789abcdef" };
@@ -261,7 +308,7 @@ try {
     const kept = stored();
     assert.ok(given.size > 10);
     const codes = mails().map((m) => `"${m.code}"`);
-    for (const secret of [SECRET, "ghu_", "ya29.", ...given, ...codes]) {
+    for (const secret of [SECRET, apple.privateKey.split("\n")[1], "ghu_", "ya29.", ...given, ...codes]) {
       assert.ok(!log.includes(secret), `${secret.slice(0, 6)}.. is in the log`);
       const where = kept.indexOf(secret);
       assert.ok(where < 0, `${secret.slice(0, 6)}.. is in the database: ${kept.slice(Math.max(0, where - 160), Math.max(0, where)).replace(/[^ -~]/g, ".")}`);

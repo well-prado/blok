@@ -95,7 +95,7 @@ const AUTH_FEATURES: &[BlockFeature] = &[
     },
     BlockFeature {
         name: "social",
-        description: "sign-in with Google and GitHub, side by side: GET /auth/social (a page with their buttons), GET /auth/social/<google|github>/start and /callback, a code by e-mail when the provider does not answer for the address (connection social; not together with tenants)",
+        description: "sign-in with Google, GitHub and Apple, side by side: GET /auth/social (a page with their buttons), GET /auth/social/<google|github|apple>/start and /callback, a code by e-mail when the provider does not answer for the address (connection social; not together with tenants)",
         paths: &[
             "migrations/blok_auth_social",
             "nodes/v1/auth/lib/social.mjs",
@@ -151,7 +151,7 @@ pub fn feature_access(slug: &str, with: &[String]) -> Option<&'static str> {
 }
 
 /// The workflows of the features `with` whose finding of `blokctl check` is meant, with its rule: they
-/// go in blok.json `verifyAllow`. The sign-in with Google or GitHub stores none of its values, so one
+/// go in blok.json `verifyAllow`. The sign-in with Google, GitHub or Apple stores none of its values, so one
 /// a crash cuts short is not resumed: the person presses the button again.
 pub fn feature_verify_allow(
     slug: &str,
@@ -263,7 +263,7 @@ fn refuse_together(template: &BlockTemplate, with: &[String]) -> Result<(), Blok
     }
     if template.slug == "auth" && has("social") && has("tenants") {
         return Err(BlokError::invalid_input(
-            "@blok/auth takes --with social or --with tenants, not both yet: a Google or GitHub account would be one user in the whole app. With tenants, use --with oidc.",
+            "@blok/auth takes --with social or --with tenants, not both yet: a Google, GitHub or Apple account would be one user in the whole app. With tenants, use --with oidc.",
             "registry.layer2",
         ));
     }
@@ -383,6 +383,7 @@ mod tests {
             "nodes/v1/auth/verify-code/verify-code.mjs",
             "workflows/v1/auth/deliver-code/deliver-code.json",
             "workflows/v1/auth/social-callback/social-callback.json",
+            "workflows/v1/auth/social-return/social-return.json",
             "templates/auth/login-code.txt",
             "templates/auth/social.html",
             "templates/auth/social-code.html",
@@ -448,7 +449,7 @@ mod tests {
             .map(|f| f.name.to_owned())
             .collect();
         assert_eq!(
-            paths(&[]).len() + 10 + 10 + 13 + 16 + 18 + 21 + 46 + 38,
+            paths(&[]).len() + 10 + 10 + 13 + 16 + 18 + 21 + 46 + 39,
             paths(&all.iter().map(String::as_str).collect::<Vec<_>>()).len()
         );
     }

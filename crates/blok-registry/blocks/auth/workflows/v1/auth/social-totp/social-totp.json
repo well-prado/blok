@@ -1,7 +1,7 @@
 {
   "$schema": "../../../../.blok/project-workflow.schema.json",
   "name": "auth/social-totp",
-  "description": "The second factor of a sign-in with Google or GitHub: a form at /auth/social/totp takes the authenticator or a recovery code (five tries, five minutes), links the account when it is a new one and opens the session in the blok_session cookie. The sign-in is the one held in the blok_social_mfa cookie.",
+  "description": "The second factor of a sign-in with Google, GitHub or Apple: a form at /auth/social/totp takes the authenticator or a recovery code (five tries, five minutes), links the account when it is a new one and opens the session in the blok_session cookie. The sign-in is the one held in the blok_social_mfa cookie.",
   "version": "1.0.0",
   "trigger": {
     "http": {

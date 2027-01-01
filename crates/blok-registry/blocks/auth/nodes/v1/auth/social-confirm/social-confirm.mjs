@@ -1,4 +1,4 @@
-// Official @blok/auth: ends a held Google or GitHub sign-in once its e-mail is proved (adapter: {{ADAPTER}}).
+// Official @blok/auth: ends a held Google, GitHub or Apple sign-in once its e-mail is proved (adapter: {{ADAPTER}}).
 // `email` and `challengeId` are what auth/verify-code@1 answered. They must be the held sign-in's own;
 // the hold is spent once, and the identity joins the user of that e-mail (a new passwordless one when
 // nobody has it). A user with two-factor on gives the second factor first: nothing is linked before.

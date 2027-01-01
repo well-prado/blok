@@ -1,7 +1,8 @@
-// Official @blok/auth sign-in with Google or GitHub, step 3 (adapter: {{ADAPTER}}).
+// Official @blok/auth sign-in with Google, GitHub or Apple, step 3 (adapter: {{ADAPTER}}).
 // Says which user a checked identity is. One linked before is its user, whatever e-mail it brings.
 // A new one makes or joins the user of its e-mail by itself only when the provider answers for that
-// mailbox: Google for @gmail.com and for a Workspace account (hd). Anything else says "verified" about
+// mailbox: Google for @gmail.com and for a Workspace account (hd), Apple for
+// its own domains, the ones that hide a person's address included. Anything else says "verified" about
 // a day in the past, and an address changes hands, so the person proves it with a code first
 // (`confirm: "email"`). An identity with no verified e-mail asks for one (`confirm: "address"`). A user
 // with two-factor on gives the second factor before anything is linked (`confirm: "totp"`).
@@ -22,7 +23,12 @@ function personOf(input) {
   };
 }
 
-const answersFor = (provider, email, hd) => provider === "google" && (email.endsWith("@gmail.com") || (typeof hd === "string" && hd !== ""));
+const APPLE_MAIL = ["@privaterelay.appleid.com", "@icloud.com", "@me.com", "@mac.com"];
+
+function answersFor(provider, email, hd) {
+  if (provider === "google") return email.endsWith("@gmail.com") || (typeof hd === "string" && hd !== "");
+  return provider === "apple" && APPLE_MAIL.some((domain) => email.endsWith(domain));
+}
 
 export default async function execute(input, ctx) {
   const { provider, issuer } = input;

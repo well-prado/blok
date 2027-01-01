@@ -1,4 +1,4 @@
-// Official @blok/auth: where the browser goes next in a Google or GitHub sign-in, and under which
+// Official @blok/auth: where the browser goes next in a Google, GitHub or Apple sign-in, and under which
 // names its cookies are set (adapter: {{ADAPTER}}): `host` holds the values of the `__Host-` cookies,
 // for https, and `plain` those of http (`blokctl dev`). Only one of the two has values.
 import { plainHttp } from "../lib/social.mjs";

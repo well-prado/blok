@@ -1,4 +1,4 @@
-// Official @blok/auth: the second factor of a Google or GitHub sign-in (adapter: {{ADAPTER}}).
+// Official @blok/auth: the second factor of a Google, GitHub or Apple sign-in (adapter: {{ADAPTER}}).
 // Ends what auth/social-link@1 or auth/social-confirm@1 held for it: each try spends one of the hold's
 // five first, the authenticator or a recovery code is checked as at every sign-in, and only then is
 // the account linked and the session opened, once.

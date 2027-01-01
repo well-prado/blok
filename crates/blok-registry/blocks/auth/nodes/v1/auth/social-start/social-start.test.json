@@ -6,7 +6,11 @@
       "google.clientId": "client-g",
       "google.clientSecret": "secret-g",
       "github.clientId": "client-h",
-      "github.clientSecret": "secret-h"
+      "github.clientSecret": "secret-h",
+      "apple.clientId": "com.shop.web",
+      "apple.teamId": "TEAM000001",
+      "apple.keyId": "KEY0000001",
+      "apple.privateKey": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgYDksH8H1leCGOEWpuBwNoUpeDA4M6QKO3x7Ou1EJDnehRANCAASsZgkLhQrx9rkD9C9nla44ySksvq/9sai0ITOgsW37LryaMSmA2w6DRgvUnDOtcHYrh5FiNdhUnlqv5we9fD+0"
     }
   },
   "generate": {
@@ -234,6 +238,133 @@
         "output": {
           "mode": "own"
         }
+      }
+    },
+    {
+      "name": "apple: its own address, kept as a sign-in of apple",
+      "input": {
+        "provider": "apple",
+        "returnTo": "/app",
+        "publicUrl": "https://app.example"
+      },
+      "expect": {
+        "output": {
+          "mode": "own",
+          "expiresIn": 600
+        },
+        "sql": [
+          {
+            "sql": "SELECT issuer, provider, return_to FROM blok_auth_oidc_states WHERE provider = 'social:apple'",
+            "rows": [
+              {
+                "issuer": "https://appleid.apple.com",
+                "provider": "social:apple",
+                "return_to": "/app"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "apple signs nobody in on localhost",
+      "input": {
+        "provider": "apple",
+        "host": "localhost:3000"
+      },
+      "expect": {
+        "error": "social_not_configured"
+      }
+    },
+    {
+      "name": "apple with no key is off",
+      "input": {
+        "provider": "apple",
+        "publicUrl": "https://app.example"
+      },
+      "connections": {
+        "social": {
+          "apple.clientId": "com.shop.web",
+          "apple.teamId": "TEAM000001",
+          "apple.keyId": "KEY0000001"
+        }
+      },
+      "expect": {
+        "error": "unknown_provider"
+      }
+    },
+    {
+      "name": "a key with the lines of its file, or with \\n typed for them, is the same key",
+      "input": {
+        "provider": "apple",
+        "publicUrl": "https://app.example"
+      },
+      "connections": {
+        "social": {
+          "apple.clientId": "com.shop.web",
+          "apple.teamId": "TEAM000001",
+          "apple.keyId": "KEY0000001",
+          "apple.privateKey": "-----BEGIN PRIVATE KEY-----\\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgYDksH8H1leCGOEWp\nuBwNoUpeDA4M6QKO3x7Ou1EJDnehRANCAASsZgkLhQrx9rkD9C9nla44ySksvq/9sai0ITOgsW37LryaMSmA2w6DRgvUnDOtcHYrh5FiNdhUnlqv5we9fD+0\\n-----END PRIVATE KEY-----\n"
+        }
+      },
+      "expect": {
+        "output": {
+          "mode": "own"
+        }
+      }
+    },
+    {
+      "name": "a text that is no key is said before anybody is sent to apple",
+      "input": {
+        "provider": "apple",
+        "publicUrl": "https://app.example"
+      },
+      "connections": {
+        "social": {
+          "apple.clientId": "com.shop.web",
+          "apple.teamId": "TEAM000001",
+          "apple.keyId": "KEY0000001",
+          "apple.privateKey": "bm90IGEga2V5"
+        }
+      },
+      "expect": {
+        "error": "social_not_configured"
+      }
+    },
+    {
+      "name": "a key of another kind is not apple's",
+      "input": {
+        "provider": "apple",
+        "publicUrl": "https://app.example"
+      },
+      "connections": {
+        "social": {
+          "apple.clientId": "com.shop.web",
+          "apple.teamId": "TEAM000001",
+          "apple.keyId": "KEY0000001",
+          "apple.privateKey": "MC4CAQAwBQYDK2VwBCIEIERRKyw6e+oQkns/zuO7WRaSe2+2dtxoeVs9naMlzmVY"
+        }
+      },
+      "expect": {
+        "error": "social_not_configured"
+      }
+    },
+    {
+      "name": "the test sign-in never answers for apple",
+      "input": {
+        "provider": "apple",
+        "publicUrl": "https://app.example"
+      },
+      "connections": {
+        "social": {
+          "test.url": "https://test.example",
+          "test.clientId": "env-1",
+          "test.clientSecret": "s",
+          "test.providers": "google github apple"
+        }
+      },
+      "expect": {
+        "error": "unknown_provider"
       }
     }
   ]
