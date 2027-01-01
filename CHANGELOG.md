@@ -11,6 +11,12 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A run that is still alive goes on after its database was too busy to answer, or its process was starved (BLOK-765)**: past the margin of its lease, the run asks the journal once more and stops only
+  when another worker took it, or when nothing answers. It stopped without asking, so a step that works for minutes started again for nothing. And a process renews the runs and the jobs under way in it before it
+  claims others whenever their leases are about to end by the clock, so it never takes its own a second time.
+
 ## [3.0.0-beta.51] — 2027-01-01
 
 Sign in with Apple, queries that say which columns are never null, a `doctor` that warns about missing security fixes, and stops that reach workflows called by another.

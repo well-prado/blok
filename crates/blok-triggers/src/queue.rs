@@ -1,6 +1,6 @@
 //! Durable Queue / Outbox worker consuming `DispatchStore` with lease release on retryable failure.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -91,9 +91,8 @@ pub struct QueueWorker {
     /// Jobs of this queue wait with their runs.
     has_waiting: AtomicBool,
     last_settle_ms: AtomicU64,
-    /// The jobs under way here, whose claims a thaw renews before another is claimed.
-    holding: Mutex<BTreeSet<String>>,
-    renewed_at_thaw: AtomicU64,
+    /// The jobs under way here, and until when each one's claim lasts.
+    holding: Mutex<BTreeMap<String, u64>>,
 }
 
 impl std::fmt::Debug for QueueWorker {
@@ -137,7 +136,6 @@ impl QueueWorker {
             has_waiting: AtomicBool::new(false),
             last_settle_ms: AtomicU64::new(0),
             holding: Mutex::default(),
-            renewed_at_thaw: AtomicU64::new(freeze().thaws()),
         }
     }
 
@@ -184,14 +182,23 @@ impl QueueWorker {
                 () = tokio::time::sleep(every) => {},
                 Ok(()) = phase.changed() => {},
             }
-            let now = self.clock.now_ms();
-            let beat = self
-                .dispatch
-                .heartbeat(job_id, &self.worker_id, self.lease_ms, now);
-            if let Ok(false) = beat.await {
+            if let Ok(false) = self.renew(job_id).await {
                 return BlokError::lease_lost(job_id, "queue");
             }
         }
+    }
+
+    /// Renews the claim of a job under way here; false when it is another worker's.
+    async fn renew(&self, job_id: &str) -> Result<bool, BlokError> {
+        let now = self.clock.now_ms();
+        let kept = self
+            .dispatch
+            .heartbeat(job_id, &self.worker_id, self.lease_ms, now)
+            .await?;
+        if let (true, Some(until)) = (kept, self.holding().get_mut(job_id)) {
+            *until = now.saturating_add(self.lease_ms);
+        }
+        Ok(kept)
     }
 
     /// Claims and executes at most one pending job from `queue`.
@@ -210,14 +217,15 @@ impl QueueWorker {
     /// Claims jobs for up to `free` slots: a queue with dead letters takes several in one go
     /// (CLOUD-221), any other one at a time.
     pub async fn claim_many(&self, free: usize) -> Result<Claimed, BlokError> {
-        self.renew_after_thaw().await?;
+        // Read first: what runs here is renewed past this moment, so the claim cannot take it.
+        let now = self.clock.now_ms();
+        self.renew_held(now).await?;
         if self.engine.is_paused(&self.workflow_id).await {
             return Ok(Claimed {
                 jobs: Vec::new(),
                 more: false,
             });
         }
-        let now = self.clock.now_ms();
         let (queue, worker_id) = (&self.queue, &self.worker_id);
         if !self.dead_letter {
             if now < self.paused_until_ms.load(Ordering::Relaxed) {
@@ -271,25 +279,19 @@ impl QueueWorker {
         Ok(())
     }
 
-    /// After a freeze the claims held here may have run out by the clock while their jobs are
-    /// under way: they are renewed first, or this worker would claim its own jobs again (BLOK-241).
-    async fn renew_after_thaw(&self) -> Result<(), BlokError> {
-        let thaws = freeze().thaws();
-        if self.renewed_at_thaw.load(Ordering::Acquire) == thaws {
-            return Ok(());
+    /// The claims held here may have run out by the clock while their jobs are under way (a pause,
+    /// a computer that slept, a busy database): they are renewed first, or this worker would claim
+    /// its own jobs again (BLOK-241, BLOK-765).
+    async fn renew_held(&self, now: u64) -> Result<(), BlokError> {
+        let soon = now.saturating_add(self.lease_ms / 6);
+        let held = self.holding().clone();
+        for (job_id, _) in held.iter().filter(|(_, until)| **until <= soon) {
+            self.renew(job_id).await?;
         }
-        let held: Vec<String> = self.holding().iter().cloned().collect();
-        for job_id in &held {
-            let now = self.clock.now_ms();
-            self.dispatch
-                .heartbeat(job_id, &self.worker_id, self.lease_ms, now)
-                .await?;
-        }
-        self.renewed_at_thaw.store(thaws, Ordering::Release);
         Ok(())
     }
 
-    fn holding(&self) -> MutexGuard<'_, BTreeSet<String>> {
+    fn holding(&self) -> MutexGuard<'_, BTreeMap<String, u64>> {
         self.holding.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -469,7 +471,8 @@ struct HeldJob<'a>(&'a QueueWorker, String);
 
 impl<'a> HeldJob<'a> {
     fn new(worker: &'a QueueWorker, job_id: &str) -> Self {
-        worker.holding().insert(job_id.to_owned());
+        let until = worker.clock.now_ms().saturating_add(worker.lease_ms);
+        worker.holding().insert(job_id.to_owned(), until);
         Self(worker, job_id.to_owned())
     }
 }
@@ -1067,6 +1070,20 @@ mod tests {
         assert_eq!((first.jobs.len(), first.more), (2, true));
         let second = worker.claim_many(8).await.unwrap();
         assert_eq!((second.jobs.len(), second.more), (1, false));
+    }
+
+    /// BLOK-765: a claim that ran out by the clock while its job is under way here (a computer that
+    /// slept, a busy database) is renewed, not claimed a second time by the worker that runs it.
+    #[tokio::test]
+    async fn a_worker_does_not_claim_the_job_it_is_running() {
+        let (worker, clock, _) = failing(json!({}), false).await;
+        let job = worker.claim().await.unwrap().unwrap();
+        let held = HeldJob::new(&worker, &job.id);
+        clock.advance_ms(LEASE_MS * 3);
+        assert!(worker.claim().await.unwrap().is_none(), "it runs here");
+        drop(held);
+        clock.advance_ms(LEASE_MS * 3);
+        assert!(worker.claim().await.unwrap().is_some(), "nobody runs it");
     }
 
     #[test]

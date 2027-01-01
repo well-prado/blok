@@ -69,8 +69,10 @@ rules the control plane needs, with `path:line` for each. About half are met. Th
   conditional on it: step outputs, events, undo entries, suspensions and the end.
 - **Stale writers:** a stale writer gets `lease_lost` and stops. No `process::exit`: the fence makes a late
   write harmless.
-- **Lease renewal:** the engine renews each lease every third of its length. When a renewal fails, or the
-  lease is within the stop margin of expiry, the run's future is cancelled.
+- **Lease renewal:** the engine renews each lease every third of its length. When a renewal is
+  refused, the run's future is cancelled. Within the stop margin of expiry, or past it (a busy database, a
+  starved or paused process), it asks the journal one last time, and is cancelled when nothing answers
+  (BLOK-765). Before a claim, the leases held here that are about to end by the clock are renewed.
 - **Step rows are first-write-wins** (`ON CONFLICT DO NOTHING`).
 - **Events:** a new append-only `blok_run_events` table records started, succeeded, failed, suspended,
   `undo_started`, `undo_finished` and `undo_failed`, written insert-or-ignore. A consumed signal
