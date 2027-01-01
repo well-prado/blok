@@ -65,15 +65,27 @@ fn workflows(dir: &Path) {
                 "params": { "id": "${request.body.id}", "done": "${parts.done}" } } }]
         }] }),
     );
+    // The same work, by a workflow that calls it as a step (BLOK-759).
     workflow(
         dir,
-        "start",
-        &json!({ "trigger": http("POST", "/jobs"), "steps": [{
-            "name": "started", "node": "run/start@1",
-            "inputs": { "workflow": "workflows/jobs/work@1", "input": "${request.body}",
-                "key": "job:${request.body.id}", "wait": false }
-        }], "result": { "ok": true } }),
+        "outer",
+        &json!({ "steps": [{
+            "name": "called", "node": "workflows/jobs/work@1",
+            "inputs": { "id": "${request.body.id}", "parts": "${request.body.parts}",
+                "heeds": "${request.body.heeds}" }
+        }] }),
     );
+    for (name, path, runs) in [("start", "/jobs", "work"), ("nest", "/nested", "outer")] {
+        workflow(
+            dir,
+            name,
+            &json!({ "trigger": http("POST", path), "steps": [{
+                "name": "started", "node": "run/start@1",
+                "inputs": { "workflow": format!("workflows/jobs/{runs}@1"),
+                    "input": "${request.body}", "key": "job:${request.body.id}", "wait": false }
+            }], "result": { "ok": true } }),
+        );
+    }
     workflow(
         dir,
         "stop",
@@ -229,13 +241,16 @@ impl Server {
 
 /// `holder` works on each run; `other` is asked to start it and to stop it.
 async fn a_step_hears_of_the_stop(holder: &Server, other: &Server) {
-    let job = json!({ "id": "heeds", "parts": 1200, "heeds": true });
-    other.post("/jobs", &job).await;
-    tokio::time::sleep(Duration::from_millis(800)).await;
-    other.post("/jobs/heeds/stop", &json!({})).await;
-    let (took, done) = holder.until_undone("heeds").await;
-    assert!(took < Duration::from_secs(1), "{took:?}\n{}", holder.log());
-    assert!((1..1200).contains(&done), "it was told of {done} parts");
+    for (id, path) in [("heeds", "/jobs"), ("called", "/nested")] {
+        let job = json!({ "id": id, "parts": 1200, "heeds": true });
+        other.post(path, &job).await;
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        other.post(&format!("/jobs/{id}/stop"), &json!({})).await;
+        let (took, done) = holder.until_undone(id).await;
+        let log = holder.log();
+        assert!(took < Duration::from_secs(1), "{id}: {took:?}\n{log}");
+        assert!((1..1200).contains(&done), "{id} was told of {done} parts");
+    }
 
     let job = json!({ "id": "ignores", "parts": 60, "heeds": false });
     other.post("/jobs", &job).await;

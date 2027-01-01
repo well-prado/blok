@@ -34,7 +34,7 @@ use blok_domain::{BlokError, DB_READ, DB_TOUCH, ErrorCategory, NodeContract};
 use blok_engine::streams_source::{MessageSink, SourceFeed, SourceMessage};
 use blok_engine::{
     CallOptions, EngineBuilder, MemorySecretStore, Pieces, RunJournal, SecretStore, SqlGateway,
-    SqlStatement, StreamOut,
+    SqlStatement, StepLayer, StreamOut,
 };
 use blok_store_sql::{ScratchDatabase, SqlStore};
 use serde::{Deserialize, Serialize};
@@ -43,7 +43,8 @@ use serde_json::{Value, json};
 use crate::commands::engine_loader::{SharedWorkers, assemble_engine};
 use crate::commands::live_report::Live;
 use crate::commands::node_properties::{PropertyRun, check_properties};
-use crate::project::{BlokProjectConfig, cli_io, load_project_units};
+use crate::commands::not_null::NotNullWatch;
+use crate::project::{BlokProjectConfig, cli_io, load_project_units, load_queries};
 
 const SCOPE: &str = "cli.test";
 
@@ -753,6 +754,7 @@ pub(crate) struct TestBench {
     database: Arc<SqlStore>,
     db: BenchDb,
     polyglot: Option<Arc<blok_triggers::PolyglotWorkers>>,
+    not_null: Arc<NotNullWatch>,
 }
 
 /// What a bench adds to its engine, given the bench's database.
@@ -784,7 +786,12 @@ impl TestBench {
                 return Err(err);
             }
         };
-        let bench = Self::assemble(site, file, migrate, &database, configure).await;
+        // A query that does not read fails the bench below, with its file.
+        let not_null = NotNullWatch::new(&load_queries(site.dir).unwrap_or_default());
+        let watched = |builder: EngineBuilder, database: &Arc<SqlStore>| {
+            configure(builder, database).layer(Arc::clone(&not_null) as Arc<dyn StepLayer>)
+        };
+        let bench = Self::assemble(site, file, migrate, &database, &watched).await;
         match bench {
             Ok(assembled) => Ok(Self {
                 engine: Arc::new(assembled.engine),
@@ -793,6 +800,7 @@ impl TestBench {
                 database,
                 db,
                 polyglot: assembled.polyglot,
+                not_null,
             }),
             Err(err) => {
                 drop(database);
@@ -861,7 +869,8 @@ impl TestBench {
         case: &NodeTestCase,
     ) -> CaseReport {
         let started = Instant::now();
-        let message = self.case_outcome(node, file, index, case).await.err();
+        let outcome = self.case_outcome(node, file, index, case).await;
+        let message = self.judge(outcome).err();
         CaseReport {
             name: case.name.clone(),
             ok: message.is_none(),
@@ -946,6 +955,11 @@ impl TestBench {
                 json!(rows)
             ))
         })
+    }
+
+    /// A case's outcome, or the declared not-null columns its queries returned null in.
+    pub(crate) fn judge(&self, outcome: Result<(), String>) -> Result<(), String> {
+        self.not_null.judge(outcome)
     }
 
     /// Calls a node on this bench's engine.

@@ -289,6 +289,7 @@ async fn query_types_report(
     db: Option<&str>,
     out: &mut Report,
 ) -> Vec<String> {
+    use crate::commands::not_null::unknown_columns;
     use crate::commands::query_types::{
         check_query_steps, describe_project, lost_types, null_json_reads, type_query_steps,
         write_query_types,
@@ -297,6 +298,9 @@ async fn query_types_report(
         Ok(report) => {
             let mut problems =
                 check_query_steps(project_dir, &loaded.workflows, &report, db.is_some());
+            let (unknown, note) = unknown_columns(&loaded.queries, &loaded.workflows, &report);
+            problems.extend(unknown);
+            out.text.push_str(&note);
             if db.is_some() {
                 let contracts = with_system_contracts(&loaded.contracts);
                 let workflows = loaded.workflows.clone();
@@ -318,7 +322,7 @@ async fn query_types_report(
                 return problems;
             }
             if !report.columns.is_empty() {
-                let written = write_query_types(project_dir, &report.columns);
+                let written = write_query_types(project_dir, &report.columns, &loaded.queries);
                 problems.extend(written.err().map(|e| e.message));
             }
             problems

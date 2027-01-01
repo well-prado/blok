@@ -18,6 +18,7 @@ use blok_store_sql::{
 use serde_json::json;
 
 use crate::commands::dev_generation::Generation;
+use crate::commands::not_null::{self, not_null_columns};
 use crate::workflow_types::ts_type;
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -26,6 +27,16 @@ static NEXT: AtomicU32 = AtomicU32::new(0);
 /// was described (a migration the scratch database refused): the check then goes on with untyped
 /// rows.
 pub(crate) async fn describe_project(
+    project_dir: &Path,
+    texts: &BTreeMap<String, String>,
+    server: Option<&str>,
+) -> Result<DescribedQueries, String> {
+    let mut described = describe_scratch(project_dir, texts, server).await?;
+    not_null::mark(&mut described.columns, texts);
+    Ok(described)
+}
+
+async fn describe_scratch(
     project_dir: &Path,
     texts: &BTreeMap<String, String>,
     server: Option<&str>,
@@ -79,6 +90,10 @@ pub(crate) async fn write_dev_page_types(
     let described = match dsn {
         Some(url) => describe_queries_report(url, &statements(&texts))
             .await
+            .map(|mut found| {
+                not_null::mark(&mut found.columns, &texts);
+                found
+            })
             .map_err(|e| e.message),
         None => describe_project(project_dir, &texts, None).await,
     };
@@ -273,7 +288,7 @@ fn function_of(text: &str, name: &str) -> Option<String> {
     Some(head[word.map_or(0, |at| at + 1)..].to_owned())
 }
 
-fn step_query_name(step: &Step) -> Option<&str> {
+pub(crate) fn step_query_name(step: &Step) -> Option<&str> {
     if !matches!(
         step.node.as_str(),
         "db/query@1" | "db/write@1" | "db/touch@1"
@@ -467,10 +482,12 @@ pub(crate) fn visit_mut(entries: &mut [Entry], each: &mut impl FnMut(&mut Step))
 }
 
 /// `.blok/queries.d.ts`: `QueryRow<"orders/get">` is the row `queries/orders/get.sql` returns, a
-/// nullable column `T | null`, for a TypeScript handler that runs the query's text itself.
+/// nullable column `T | null`, for a TypeScript handler that runs the query's text itself. `texts`
+/// are the queries, which may declare a column never null.
 pub(crate) fn write_query_types(
     project_dir: &Path,
     described: &BTreeMap<String, Vec<DescribedColumn>>,
+    texts: &BTreeMap<String, String>,
 ) -> Result<(), BlokError> {
     let mut out = String::from(
         "// Written by `blokctl check` from the migrated database (ADR 0046). Do not edit.\n\
@@ -478,11 +495,15 @@ pub(crate) fn write_query_types(
     );
     for (name, columns) in described {
         let _ = writeln!(out, "  {}: {{", json!(name));
+        let declared = declared_in(texts, name);
         for column in columns {
-            let ty = column.kind.map_or_else(
-                || "unknown".to_owned(),
-                |kind| ts_type(&json!({ "type": kind })),
-            );
+            let ty = match column.kind {
+                Some(kind) => ts_type(&json!({ "type": kind })),
+                None if declared.contains(column.name.as_str()) => {
+                    "NonNullable<unknown>".to_owned()
+                }
+                None => "unknown".to_owned(),
+            };
             let ty = if column.nullable == Some(false) {
                 ty
             } else {
@@ -494,8 +515,13 @@ pub(crate) fn write_query_types(
     }
     out.push_str("}\nexport type QueryRow<Q extends keyof QueryRows> = QueryRows[Q];\n");
     crate::inside::write(project_dir, ".blok/queries.d.ts", &out)?;
-    let rows = rows_json(described);
+    let rows = rows_json(described, texts);
     crate::inside::write(project_dir, &format!(".blok/{QUERIES_JSON}"), &rows).map(drop)
+}
+
+fn declared_in<'a>(texts: &'a BTreeMap<String, String>, name: &str) -> BTreeSet<&'a str> {
+    let text = texts.get(name);
+    text.map(|text| not_null_columns(text)).unwrap_or_default()
 }
 
 /// The file the compiled languages' row types come from (BLOK-215): written by `check`, read at
@@ -503,15 +529,21 @@ pub(crate) fn write_query_types(
 const QUERIES_JSON: &str = "queries.json";
 
 /// `.blok/queries.json`: each query's row as a JSON schema, every column present, a nullable one
-/// `[type, "null"]` and one the database cannot type any value.
-fn rows_json(described: &BTreeMap<String, Vec<DescribedColumn>>) -> String {
+/// `[type, "null"]` and one the database cannot type any value, but null when it is declared so.
+fn rows_json(
+    described: &BTreeMap<String, Vec<DescribedColumn>>,
+    texts: &BTreeMap<String, String>,
+) -> String {
+    let not_null = json!({ "type": ["object", "array", "string", "number", "boolean"] });
     let rows: serde_json::Map<String, serde_json::Value> = described
         .iter()
         .map(|(name, columns)| {
+            let declared = declared_in(texts, name);
             let properties: serde_json::Map<String, serde_json::Value> = columns
                 .iter()
                 .map(|c| {
                     let schema = match (c.kind, c.nullable) {
+                        (None, _) if declared.contains(c.name.as_str()) => not_null.clone(),
                         (None, _) => json!({}),
                         (Some(kind), Some(false)) => json!({ "type": kind }),
                         (Some(kind), _) => json!({ "type": [kind, "null"] }),
@@ -618,5 +650,24 @@ mod tests {
         let proven = json!([{ "fail": "not_found", "status": 404, "message": "None.",
             "if": "${q.rows.0.slot} == null" }]);
         assert_eq!(reads(&proven, SUBSELECT, None), Vec::<String>::new());
+    }
+
+    /// BLOK-747: neither told nor typed as null, whatever the database says of it.
+    #[test]
+    fn a_jsonb_column_declared_not_null_is_not_told() {
+        let sql = "-- blok:not-null slot\nSELECT card(1) AS slot";
+        let texts = BTreeMap::from([("quote".to_owned(), sql.to_owned())]);
+        let mut described = BTreeMap::from([("quote".to_owned(), vec![json_column(Some(true))])]);
+        not_null::mark(&mut described, &texts);
+        let contracts = crate::project::with_system_contracts(&BTreeMap::new());
+        let found = null_json_reads(route(&json!([])), &contracts, &texts, &described);
+        assert!(found.is_empty(), "{found:?}");
+
+        let rows = rows_json(&described, &texts);
+        assert!(
+            rows.contains("\"boolean\"") && !rows.contains("null"),
+            "{rows}"
+        );
+        assert!(!rows_json(&described, &BTreeMap::new()).contains("\"boolean\""));
     }
 }

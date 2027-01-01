@@ -203,7 +203,8 @@ async fn run_cases(
     let mut reports = Vec::new();
     for case in &file.cases {
         let started = Instant::now();
-        let message = run_case(bench, router, route, case).await.err();
+        let outcome = run_case(bench, router, route, case).await;
+        let message = bench.judge(outcome).err();
         let report = CaseReport {
             name: case.name.clone(),
             ok: message.is_none(),

@@ -13,12 +13,22 @@ stays at the [`v2.5.5`](https://github.com/well-prado/blok/tree/v2.5.5) tag.
 
 ### Added
 
+- **A query says which of its columns are never null (BLOK-747)**: `-- blok:not-null subscriber, total` in the comments at the top of `queries/<name>.sql`, for what the
+  database cannot know, such as the `jsonb` answer of a SQL function. `blokctl check` then gives no `Null JSON` warning for them, types them so in `.blok/queries.d.ts` and
+  `.blok/queries.json`, and refuses a name the query does not return. `blokctl test` fails a case in which one is null.
 - **`blokctl doctor` warns when an official block lacks a security fix (BLOK-756)**: which block, what was fixed and in which version, and the command to run. When you changed files of that block it says that it
   cannot be sure, and which files to look at. It also names the files an upgrade left with a conflict, where a fix may not be in yet. The warnings show when `doctor` fails for another reason too, and never
   make it fail. It asks no server: it knows the fixes released up to the version of the `blokctl` you run. See [the guide](docs/guides/catalog.md#security-fixes).
 - **Sign in with Apple, beside Google and GitHub (CLOUD-661)**: `blokctl add block @blok/auth --db sql --with social`, in `@blok/auth` 3.8.0. Put `apple.clientId` (the Services ID), `apple.teamId`, `apple.keyId` and
   `apple.privateKey` (the text of the `.p8` file) in the connection `social`, and the button is there. The app signs Apple's client secret at each sign-in, so nothing is renewed every six months. An address of Apple's own, the
   ones that hide a person's included, enters at once; any other is proved with a code. Apple works on `https` only. See [the guide](docs/guides/social-sign-in.md#apple).
+
+### Fixed
+
+- **Stopping a run reaches a step of a workflow called by another (BLOK-759)**: `ctx.signal` (and each other language's form) aborts there at once too. It stayed silent inside a called workflow, so a long step
+  worked to its end.
+- **`blokctl serve` ends when its port is taken (BLOK-758)**: it says `server_bind_failed` and exits with a failure. It waited for a stop signal that nobody sends, and the error never showed.
+- **Runs that start in one millisecond are listed in the order they came (BLOK-757)**: newest first, like the others. Their ids now sort as they were made, and lists put the later id first.
 
 ## [3.0.0-beta.50] — 2026-12-31
 

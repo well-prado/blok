@@ -833,7 +833,7 @@ impl TraceStore for SqlStore {
                AND ($3 = 0 OR ok = $4)
                AND ($5 = 0 OR run_id = $6)
                AND ($7 = 0 OR trace_id = $8)
-             ORDER BY started_at_ms DESC, run_id ASC
+             ORDER BY started_at_ms DESC, run_id DESC
              LIMIT $9",
         )
         .bind(has_wf)

@@ -85,7 +85,8 @@ What BLOK is matters here:
 - With `--db`, a read of a field inside a `jsonb` column that may be null is a warning (BLOK-741): the
   column has no type, so the read passes and the run fails on the first null. Prove it is there, or
   type the column in the step's `output`. A column that is a `coalesce(..)` or a `jsonb_build_object(..)`
-  is never null.
+  is never null. The query declares any other one its author knows of, `-- blok:not-null <column>, ..` in
+  its leading comments (BLOK-747), and `blokctl test` fails a case in which it is null.
 - `.blok/queries.d.ts`: `QueryRows` / `QueryRow<"name">`, nullable columns `T | null`, for
   `ctx.sql<QueryRow<"orders/get">>(text, params)`.
 - Checked on HybridPay's gateway (357 workflows, Postgres migrations, `--db`): passes, 303 query

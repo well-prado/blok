@@ -79,11 +79,12 @@ pub(crate) fn inside_traced_run() -> bool {
     RUN_COLLECTOR.try_with(|_| ()).is_ok()
 }
 
-/// Generates a unique, sortable, multi-replica-safe run id when the caller supplied none.
+/// Generates a unique, sortable, multi-replica-safe run id when the caller supplied none:
+/// the ids of one process sort as they were made, those of one millisecond too.
 pub(crate) fn next_run_id(now_ms: u64) -> String {
     let seq = RUN_SEQ.fetch_add(1, Ordering::Relaxed);
     let salt = crate::freeze().salt() & 0xffff_ffff;
-    format!("run_{now_ms}_{salt:08x}_{seq}")
+    format!("run_{now_ms}_{salt:08x}_{seq:010}")
 }
 
 /// A text no other call returns, in any process: a name for something that has no key of its own.
